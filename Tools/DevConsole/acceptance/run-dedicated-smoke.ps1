@@ -146,6 +146,10 @@ function Save-Snapshot([string] $Client, [string] $Name, [uint32[]] $Items = @()
     [pscustomobject]@{ File=$file; Value=$shot }
 }
 
+function Get-BeltIds([string] $Client) {
+    foreach ($row in (Game $Client Snapshot).belt) { if ($row -match "\bid (\d+)\b") { [uint32]$Matches[1] } }
+}
+
 function Compare-Shots($Left, $Right, [string] $Mode, [System.Collections.Generic.List[string]] $Problems) {
     $raw = & (Join-Path $PSScriptRoot "compare-snapshots.ps1") -Left $Left.File -Right $Right.File -Mode $Mode
     $answer = try { ConvertFrom-Json ($raw -join "`n") } catch { throw "The comparison failed: $raw" }
@@ -250,9 +254,19 @@ try {
 
         Scenario 'S2' 'Belt and deck survive a server restart' {
             param($problems)
-            $loose = @(Game B Discover | Where-Object { $_.sold -and !$_.nailed -and !$_.big -and $_.slot -lt 0 -and !$_.holderNetId })
-            $ids = @($loose | Select-Object -First 2 -ExpandProperty id)
-            if ($ids.Count -gt 0) {
+            $ids = @(Game B Discover | Where-Object { $_.sold -and !$_.nailed -and !$_.big -and $_.slot -lt 0 -and !$_.holderNetId } |
+                Select-Object -First 2 -ExpandProperty id)
+            $wornByA = @()
+            if ($ids.Count -lt 2) {
+                # A new world has nothing on the pier, but each player starts with a belt item:
+                # B lays its own down, and A keeps its own on the belt through the restart.
+                $wornByA = @(Get-BeltIds A | Select-Object -First 1)
+                $ids = @(Get-BeltIds B | Select-Object -First 1)
+                if ($ids.Count) {
+                    Game B Retrieve @{ ItemId=$ids[0] } | Out-Null
+                    Game B Drop @{ ItemId=$ids[0] } | Out-Null
+                }
+            } else {
                 Game B Take @{ ItemId=$ids[0] } | Out-Null
                 Game B Belt @{ ItemId=$ids[0] } | Out-Null
             }
@@ -261,18 +275,19 @@ try {
                 Game B Drop @{ ItemId=$ids[1] } | Out-Null
             }
             Start-Sleep -Seconds $SettleSeconds
-            $a, $b = (Save-Snapshot A 's2-before' $ids), (Save-Snapshot B 's2-before' $ids)
+            $a, $b = (Save-Snapshot A 's2-before' $wornByA), (Save-Snapshot B 's2-before' $ids)
             $script:notes.Add((Send-Server 'save' '\[Admin\] .*'))
             Stop-Server
             foreach ($client in 'A','B') { Exit-StoppedWorld $client }
             Start-Server
             foreach ($client in 'A','B') { Enter-World $client }
             Start-Sleep -Seconds $SettleSeconds
-            $a2, $b2 = (Save-Snapshot A 's2-after' $ids), (Save-Snapshot B 's2-after' $ids)
-            # A cannot see into B's belt, so items are judged by B and the rest by both.
+            $a2, $b2 = (Save-Snapshot A 's2-after' $wornByA), (Save-Snapshot B 's2-after' $ids)
+            # Nobody sees into the belt of another player, so each one judges its own items.
             Compare-Shots $b $b2 Rejoin $problems
+            if ($wornByA.Count) { Compare-Shots $a $a2 Rejoin $problems }
             Compare-Shots (Save-Snapshot A 's2-peer') (Save-Snapshot B 's2-peer') Peers $problems
-            if ($ids.Count -lt 2) { $script:notes.Add("Only $($ids.Count) loose item(s) within 3 m of B; two are needed. Move B and repeat."); 'NOT RUN' }
+            if ($ids.Count + $wornByA.Count -lt 2) { $script:notes.Add("One item on a belt and one on the ground are needed: none within 3 m of B, and a belt is empty."); 'NOT RUN' }
         }
 
         Scenario 'S3a' 'Purchase, server killed at once' { param($problems) Buy-AndKill $problems 's3a' 0 }

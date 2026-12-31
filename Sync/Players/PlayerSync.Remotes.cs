@@ -200,6 +200,7 @@ namespace SailwindCoop.Sync
             if (!CoordSpace.Ready) return;
             double localNow = _clock.LocalTimeMs;
             double now = localNow + _clock.OffsetMs;
+            Camera eye = CoopBehaviour.Instance?.AdminObservationActive == true ? null : PickRenderCamera();
             foreach (var a in _remotes.Values)
             {
                 if (a.Go == null || a.Poses.Count == 0) continue;
@@ -245,8 +246,19 @@ namespace SailwindCoop.Sync
                     }
                 }
                 ApplyAvatarPolish(a);
+                HideAroundCamera(a, eye);
             }
             RetryPendingNpcSkins();
+        }
+
+        // The body keeps its shadow and everything it holds; only this machine stops drawing it.
+        private static void HideAroundCamera(RemoteAvatar a, Camera eye)
+        {
+            bool inside = eye != null && CoopSettingsLogic.CameraInsideAvatar(a.InsideCamera,
+                Vector3.Distance(eye.transform.position, GetAvatarShiftedHeadLocal(a)));
+            if (inside == a.InsideCamera) return;
+            a.InsideCamera = inside;
+            a.Renderers?.SetShadowOnly(inside);
         }
 
         internal bool TryGetRenderTick(uint netId, double localNow, double serverNow, out double tick)

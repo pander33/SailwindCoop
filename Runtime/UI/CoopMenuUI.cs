@@ -842,9 +842,9 @@ namespace SailwindCoop.Runtime
             if (joinProgress.Length > 0)
                 _viewConnectingText = joinProgress;
             else if (dedicatedCheckingMods)
-                _viewConnectingText = "Checking mod compatibility with " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "dedicated server") + "...";
+                _viewConnectingText = "Checking mod compatibility with " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "the server") + "...";
             else if (dedicatedActive)
-                _viewConnectingText = "Connecting to dedicated server " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "...") +
+                _viewConnectingText = "Connecting to " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "...") +
                     (_coop.Dedicated != null ? " (" + _coop.Dedicated.State + ")" : "") + "...";
             else
                 _viewConnectingText = "Connecting to " + _viewJoinDestination + "...";

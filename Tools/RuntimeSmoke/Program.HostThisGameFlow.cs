@@ -348,14 +348,14 @@ internal static partial class Program
                 body(asm, f, binding, new SlotLinkApi(asm));
             }));
         object Call(object b, string name, params object[] args) => b.GetType().GetMethod(name, AnyMember).Invoke(b, args);
-        Case("native indices 0 and 5 keep their physical slot, numbered links 1 and 6; reserved index 6 is refused", (asm, f, b, api) =>
+        Case("native indices 0 to 5 keep their physical slot, numbered links 1 to 6 and own house file; reserved index 6 is refused", (asm, f, b, api) =>
         {
             var selectionType = asm.GetType("SailwindCoop.Runtime.HostThisGameSelection", true);
             var leaseType = asm.GetType("SailwindCoop.Runtime.LocalInstanceSlot+Lease", true);
             object lease = Activator.CreateInstance(leaseType, AnyMember, null, new object[] { 2, null, "fixture" }, null);
             var factory = b.GetType().GetMethod("ForSelection", AnyMember);
             Assert(factory != null, "Native slot indices must be mapped once to T05/T09 display numbers.");
-            foreach (int i in new[] { 0, 5, 6 })
+            foreach (int i in new[] { 0, 1, 2, 3, 4, 5, 6 })
             {
                 object scope = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(selectionType);
                 string physical = Path.Combine(Path.GetDirectoryName(f.Slot), "slot" + i + ".save");
@@ -379,6 +379,15 @@ internal static partial class Program
                     (string)f.Get(target, "SourceDigest") == f.SourceDigest &&
                     api.Field<Guid>(api.Read(f.Config, i + 1, 2), "WorldId") == world &&
                     File.ReadAllBytes(physical).SequenceEqual(f.Original), "wrong physical path, backup number, link, profile, or digest");
+                var hold = controller.GetType().GetMethod("HoldPlayerHomeFile", AnyMember);
+                Assert(hold.Invoke(null, new[] { target }) == null, "Save and stop refused an ordinary slot " + i);
+                string house = Path.Combine(Path.GetDirectoryName(physical), "slot" + i, "com.yourname.playerhome.save");
+                Directory.CreateDirectory(Path.GetDirectoryName(house));
+                File.WriteAllBytes(house, new byte[] { 1 });
+                bool refused = false;
+                try { hold.Invoke(null, new[] { target }); }
+                catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { refused = true; }
+                Assert(refused, "the house file of this exact slot was not noticed: " + i);
             }
         });
         Case("a native save with quests starts with its exact personal source and pre-exit count", (asm, f, b, api) =>

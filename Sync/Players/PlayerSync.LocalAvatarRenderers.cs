@@ -5,7 +5,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
-        // Only the original local body renderers belong here, never held world items, belt copies or FX.
+        // Only the original body renderers belong here (the local avatar, or a remote one around the camera), never held world items, belt copies or FX.
         // Include inactive outfit parts: native restyling switches them on and off without replacing them.
         private sealed class LocalAvatarRenderers
         {

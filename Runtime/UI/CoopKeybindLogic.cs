@@ -364,6 +364,11 @@ namespace SailwindCoop.Runtime
         internal static string FormatNoiseFilter(bool enabled, bool nativeReady) =>
             !enabled ? "OFF" : nativeReady ? "ON (RNNoise)" : "ON (Gate)";
 
+        /// <summary>A guest starts exactly where the host stands, and avatars have no collision: do not draw one from inside.</summary>
+        internal static bool CameraInsideAvatar(bool alreadyHidden, float headDistance) =>
+            headDistance < (alreadyHidden ? AvatarShowDistance : AvatarHideDistance);
+        internal const float AvatarHideDistance = 0.45f, AvatarShowDistance = 0.55f;
+
         internal enum LocalAvatarView { Hidden, ShadowOnly, Visible }
 
         internal static LocalAvatarView ResolveLocalAvatarView(bool playing, bool loading, bool hasBody,

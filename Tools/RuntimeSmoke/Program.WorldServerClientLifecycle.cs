@@ -35,7 +35,7 @@ partial class Program
 
             SetDedicated(dedicated);
             Phase("Connecting");
-            Assert(!SoloTicks() && Progress() == "Connecting to dedicated server", "ordinary Dedicated connect must reserve the scene");
+            Assert(!SoloTicks() && Progress() == "Connecting to the server", "ordinary Dedicated connect must reserve the scene");
             Phase("CheckingMods");
             Assert(!SoloTicks() && Progress().StartsWith("Checking compatibility:", StringComparison.Ordinal),
                 "Dedicated checking mods is not a legacy prompt");
@@ -43,7 +43,7 @@ partial class Program
             Assert(!SoloTicks() && Progress().StartsWith("Waiting for the server", StringComparison.Ordinal),
                 "server publication must not be inferred from native scene or transport state");
             Phase("Playing");
-            Assert(!SoloTicks() && Progress() == "Joined dedicated server", "ready Dedicated is not Solo");
+            Assert(!SoloTicks() && Progress() == "Joined the co-op world", "ready Dedicated is not Solo");
 
             Phase("Failed");
             SetFlag("_sessionIsDedicated", true);

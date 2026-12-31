@@ -324,6 +324,16 @@ namespace SailwindCoop.RuntimeSmoke
                     "no shadow rig when disabled, loading, in menus or missing the body");
             });
 
+            test("A remote avatar around the camera hides its body with hysteresis", () =>
+            {
+                assert(CoopSettingsLogic.CameraInsideAvatar(false, 0f) && CoopSettingsLogic.CameraInsideAvatar(false, 0.44f),
+                    "a guest who starts on the host must not cover the view");
+                assert(!CoopSettingsLogic.CameraInsideAvatar(false, 0.5f) && CoopSettingsLogic.CameraInsideAvatar(true, 0.5f),
+                    "no flicker between the two distances");
+                assert(!CoopSettingsLogic.CameraInsideAvatar(true, 0.6f) && !CoopSettingsLogic.CameraInsideAvatar(false, 2f),
+                    "a player standing next to you stays visible");
+            });
+
             test("NpcAppearance.NormalizeNpcSelection migrates legacy bundle/malformed selections to npc:auto and OutfitStore enforces valid outfit keys", () =>
             {
                 assert(NpcAppearance.NormalizeNpcSelection(null) == NpcAppearance.AutoKey, "null should normalize to npc:auto");

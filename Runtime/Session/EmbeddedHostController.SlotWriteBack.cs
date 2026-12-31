@@ -10,7 +10,8 @@ namespace SailwindCoop.Runtime
     internal sealed class HostedSlotTarget
     {
         internal PlayerHomeSoloPin Home { get; set; }
-        internal int Slot { get; set; }
+        internal int Slot { get; set; }                  // the number on the slot button, 1 to 6: backups and links use it
+        internal int NativeSlot => HostThisGameFlow.NativeSlot(Slot); // the number in the file name, 0 to 5
         internal int Profile { get; set; }
         internal string Path { get; set; }
         internal string ConfigRoot { get; set; }
@@ -86,7 +87,7 @@ namespace SailwindCoop.Runtime
         private static IDisposable HoldPlayerHomeFile(HostedSlotTarget target)
         {
             if (target.Home != null) return target.Home.OpenWitness(target.Path);
-            PlayerHomeSoloPin.RequireAbsent(target.Path, target.Slot);
+            PlayerHomeSoloPin.RequireAbsent(target.Path, target.NativeSlot);
             return null;
         }
 
@@ -120,7 +121,7 @@ namespace SailwindCoop.Runtime
                     staged.HoldExternalWitness = () => HoldPlayerHomeFile(target);
                     // An absent file cannot be opened FileShare.Read. Re-check immediately
                     // before replacing the native slot, including after the link callback.
-                    if (target.Home == null) staged.VerifyExternalWitness = () => PlayerHomeSoloPin.RequireAbsent(target.Path, target.Slot);
+                    if (target.Home == null) staged.VerifyExternalWitness = () => PlayerHomeSoloPin.RequireAbsent(target.Path, target.NativeSlot);
                     staged.Publishing = target.Publishing;
                     staged.Published = () => FinishHostedSlotWrite(target);
                     return staged;

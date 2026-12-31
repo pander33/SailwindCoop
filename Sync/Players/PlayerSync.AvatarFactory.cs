@@ -259,6 +259,7 @@ namespace SailwindCoop.Sync
             if (npc != null)
             {
                 _npcRetryAt.Remove(netId);
+                npc.Renderers = new LocalAvatarRenderers(npc, null);
                 return npc;
             }
 
@@ -274,7 +275,9 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[PlayerSync] Failed to build NPC avatar for NetId=" + netId +
                                          "; using primitive fallback");
             }
-            return CreatePrimitiveAvatar(netId, isLocal: false);
+            RemoteAvatar primitive = CreatePrimitiveAvatar(netId, isLocal: false);
+            primitive.Renderers = new LocalAvatarRenderers(primitive, null);
+            return primitive;
         }
 
         private RemoteAvatar CreatePrimitiveAvatar(uint netId, bool isLocal)

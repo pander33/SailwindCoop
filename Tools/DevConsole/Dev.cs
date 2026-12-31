@@ -107,14 +107,27 @@ namespace SailwindCoop.DevConsole
             throw new MissingMemberException(TypeOf(target).Name, name);
         }
 
+        /// <summary>Calls a method by name. Optional parameters may be left out; an exact match goes first.</summary>
         public static object Call(object target, string name, params object[] args)
         {
             BindingFlags flags = MemberFlags(target);
+            int given = args?.Length ?? 0;
+            MethodInfo best = null;
             for (Type type = TypeOf(target); type != null; type = type.BaseType)
                 foreach (var method in type.GetMethods(flags))
-                    if (method.Name == name && method.GetParameters().Length == (args?.Length ?? 0))
-                        return method.Invoke(method.IsStatic ? null : target, args);
-            throw new MissingMethodException(TypeOf(target).Name, name);
+                {
+                    if (method.Name != name) continue;
+                    var parameters = method.GetParameters();
+                    if (parameters.Length == given) return method.Invoke(method.IsStatic ? null : target, args);
+                    if (best == null && parameters.Length > given && parameters[given].IsOptional) best = method;
+                }
+            if (best == null) throw new MissingMethodException(TypeOf(target).Name, name);
+            var all = best.GetParameters();
+            var full = new object[all.Length];
+            for (int i = 0; i < all.Length; i++) full[i] = i < given ? args[i] : all[i].DefaultValue;
+            object result = best.Invoke(best.IsStatic ? null : target, full);
+            if (given > 0) Array.Copy(full, args, given); // ref and out values, as in the exact match
+            return result;
         }
 
         /// <summary>Every instance field of the object, inherited private ones included.</summary>

@@ -221,15 +221,15 @@ namespace SailwindCoop.Runtime
                 {
                     switch (Dedicated.State)
                     {
-                        case DedicatedClientState.Connecting: return "Connecting to dedicated server";
-                        case DedicatedClientState.Handshaking: return "Handshaking with dedicated server";
+                        case DedicatedClientState.Connecting: return "Connecting to the server";
+                        case DedicatedClientState.Handshaking: return "Signing in to the server";
                         case DedicatedClientState.CheckingMods: return "Checking compatibility: review the mod differences";
-                        case DedicatedClientState.FetchingTemplate: return "Caching dedicated world template";
+                        case DedicatedClientState.FetchingTemplate: return "Receiving the world";
                         case DedicatedClientState.WaitingSpawnSelection: return "Choose starting location";
-                        case DedicatedClientState.LoadingBootstrap: return "Synthesizing dedicated world";
+                        case DedicatedClientState.LoadingBootstrap: return "Preparing the world";
                         case DedicatedClientState.WaitingCatchUp: return "Synchronizing bubble catch-up";
                         case DedicatedClientState.WaitingLiveGrant: return "Waiting for the server to activate this world";
-                        case DedicatedClientState.Playing: return "Joined dedicated server";
+                        case DedicatedClientState.Playing: return "Joined the co-op world";
                     }
                 }
                 return "";

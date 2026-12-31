@@ -72,7 +72,7 @@ DLL as its body. This needs the .NET SDK on the machine (`curl` is only required
 | `Dev.AllLoaded<T>()` | also inactive objects and assets |
 | `Dev.Type("Name")` | a type by short or full name |
 | `Dev.Get(obj, "field")`, `Dev.Get<T>(obj, "field")`, `Dev.TryGet(obj, "field", out val)`, `Dev.Set(obj, "field", value)` | reads or writes a field or property, private or not; pass a `Type` for a static one |
-| `Dev.Call(obj, "Method", args)` | calls a method, private or not |
+| `Dev.Call(obj, "Method", args)` | calls a method, private or not; optional parameters may be left out |
 | `Dev.Dump(obj)` | all instance fields, inherited private ones included |
 | `Dev.Path(component\|gameObject\|transform)` | the transform path from the scene root |
 | `Dev.Needs(food: 75, sleep: 60, water: 90)` | sets the supplied needs and returns all three values |

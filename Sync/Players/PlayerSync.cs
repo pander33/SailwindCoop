@@ -91,6 +91,8 @@ namespace SailwindCoop.Sync
             public Vector3 LastSampleVel;
             public float CheersAt = -99f;
             public Vector3 PlacedZeroLocal;
+            public LocalAvatarRenderers Renderers; // body only, captured before belts, coins and effects are attached
+            public bool InsideCamera;
         }
 
         private sealed class PoseSegment

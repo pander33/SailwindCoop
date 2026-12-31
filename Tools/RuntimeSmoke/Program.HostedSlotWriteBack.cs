@@ -28,7 +28,7 @@ internal static partial class Program
             var external=Path.Combine(Path.GetDirectoryName(f.Slot),"slot3","com.yourname.playerhome.save");
             Directory.CreateDirectory(Path.GetDirectoryName(external));
             var originalSidecar=new byte[]{11,24,71,0,45}; File.WriteAllBytes(external,originalSidecar);
-            var prior=HostedSlotBackup.Create(f.Config,3,f.Slot);
+            var prior=HostedSlotBackup.Create(f.Config,4,f.Slot);
             bool published=false; f.Publishing=_=>published=true;
             Assert(!f.Stop(out var reason) && reason.Contains("Player Home") && reason.Contains("World Pack"),
                 "Decline the native slot before publishing a wallet without its purchased deed: "+reason);
@@ -142,7 +142,7 @@ internal static partial class Program
                 var prior = Enumerable.Range(0, HostedSlotBackup.Keep).Select(i =>
                 {
                     File.WriteAllBytes(stagedSource, new byte[] { (byte)i, 255 });
-                    return HostedSlotBackup.CreateAt(f.Config, 3, stagedSource, start.AddMinutes(i));
+                    return HostedSlotBackup.CreateAt(f.Config, 4, stagedSource, start.AddMinutes(i));
                 }).ToArray();
                 f.Publishing = _ => throw new IOException("injected link failure");
                 Assert(!f.Stop(out _) && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && prior.All(File.Exists),
@@ -811,7 +811,7 @@ internal static partial class Program
             if (UseTarget && _target == null)
             {
                 object target = _target = Activator.CreateInstance(_plugin.GetType("SailwindCoop.Runtime.HostedSlotTarget", true), true);
-                Set(target, "Slot", 3);
+                Set(target, "Slot", 4); // the number on the button: slot3.save is slot 4, as HostThisGameLink sets it
                 Set(target, "Path", Slot);
                 Set(target, "ConfigRoot", Config);
                 Set(target, "SourceDigest", SourceDigest);

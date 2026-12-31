@@ -36,6 +36,11 @@ uint myNetId = session != null ? session.AssignedNetId : 0u;
 var online = session != null && session.LatestCrewRoster != null
     ? session.LatestCrewRoster.OnlinePlayers.Where(p => p.NetId != 0u).Select(p => p.NetId).OrderBy(id => id).ToList()
     : new List<uint>();
+// A leader also keeps far hulls of other bubbles in its list; a follower tracks only this bubble.
+Func<ushort, bool> inBubble = i => (bool)Dev.Call(Dev.Type("SessionGateway"), "IsDedicatedBubbleBoat", i);
+Func<IEnumerable<ushort>, string> csv = ids => string.Join(",", ids.OrderBy(i => i).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray());
+string bubbleBoats = csv(BoatLocator.FindBoats().Where(b => b != null).Select(b => BoatLocator.IndexOf(b)).Where(inBubble));
+string trackedBoats = c.Boats == null ? "" : csv(((IDictionary)Dev.Get(c.Boats, following ? "_clientBoats" : "_hostBoats")).Keys.Cast<ushort>());
 '@
 
 $Snippets = [ordered]@{
@@ -90,6 +95,8 @@ return new Dictionary<string, object>
     { "itemCount", itemCount },
     { "boatCount", boatCount },
     { "foundBoatCount", foundBoatCount },
+    { "bubbleBoats", bubbleBoats },
+    { "trackedBoats", trackedBoats },
     { "worldPaused", worldPaused },
     { "anySuspended", anySuspended },
     { "clientIsSlaving", clientIsSlaving },
@@ -284,7 +291,9 @@ for (int i = 0; i < owned.Count; i++)
 {
     var b = owned[i];
     if (b == null) continue;
-    sorted.Add(new KeyValuePair<ushort, Transform>(BoatLocator.IndexOf(b), b));
+    ushort boatIndex = BoatLocator.IndexOf(b);
+    if (!inBubble(boatIndex)) continue; // nothing here drives it, so its state may differ
+    sorted.Add(new KeyValuePair<ushort, Transform>(boatIndex, b));
 }
 sorted.Sort((a, b) => a.Key.CompareTo(b.Key));
 
@@ -390,6 +399,8 @@ return new Dictionary<string, object>
 {
     { "boatCount", c.Boats.BoatCount },
     { "foundBoatCount", owned.Count },
+    { "bubbleBoats", bubbleBoats },
+    { "trackedBoats", trackedBoats },
     { "isSlaving", c.Boats.IsSlaving },
     { "worldPaused", worldPaused },
     { "anySuspended", anySuspended },
@@ -425,6 +436,7 @@ var cachedIds = cachedSet != null ? new List<int>(cachedSet) : new List<int>();
 cachedIds.Sort();
 
 var sharedIds = new List<int>(byId.Count);
+var beltIds = new List<int>(); // a player's own belt: others see it through PlayerBelt, never as a world item
 var inFlightClientIds = new List<int>();
 int puppetChecked = 0;
 foreach (DictionaryEntry de in byId)
@@ -460,7 +472,8 @@ foreach (DictionaryEntry de in byId)
         }
     }
 
-    if (localClaimed == null || !localClaimed.Contains(id))
+    if (Dev.Get<int>(entry, "InventorySlot") >= 0) beltIds.Add(id);
+    else if (localClaimed == null || !localClaimed.Contains(id))
     {
         sharedIds.Add(id);
         if (following && (hostIdsSet == null || !hostIdsSet.Contains(id)))
@@ -479,6 +492,7 @@ foreach (DictionaryEntry de in byId)
     }
 }
 sharedIds.Sort();
+beltIds.Sort();
 inFlightClientIds.Sort();
 
 var views = Dev.Get<IDictionary>(c.Belts, "_views");
@@ -512,7 +526,7 @@ if (sentPrefabs != null)
 }
 bool sentOnce = Dev.Get<bool>(c.Belts, "_sentOnce");
 
-Dev.Print("items=" + itemsList.Count + " shared=" + sharedIds.Count + " cached=" + cachedIds.Count +
+Dev.Print("items=" + itemsList.Count + " shared=" + sharedIds.Count + " ownBelt=" + beltIds.Count + " cached=" + cachedIds.Count +
           " baselineReady=" + baselineReady + " inFlightClientIds=" + inFlightClientIds.Count +
           " puppetProxiesChecked=" + puppetChecked + " beltViews=" + viewIds.Count +
           " sentOnce=" + sentOnce + " localBeltItems=" + hasLocalBeltItems);
@@ -522,6 +536,7 @@ return new Dictionary<string, object>
     { "totalCount", itemsList.Count },
     { "sharedCount", sharedIds.Count },
     { "sharedIds", string.Join(",", sharedIds.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()) },
+    { "beltIds", string.Join(",", beltIds.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()) },
     { "cachedIds", string.Join(",", cachedIds.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()) },
     { "inFlightClientIds", string.Join(",", inFlightClientIds.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()) },
     { "baselineReady", baselineReady },
@@ -889,6 +904,22 @@ function Write-SnippetOut($Result) {
     }
 }
 
+# Both copies share one bubble: the same hulls belong to it, and each copy tracks every one of them.
+function Assert-BubbleBoats([string]$Label, $HostProbe, $ClientProbe, [bool]$Settled) {
+    $problems = @()
+    if ($HostProbe.bubbleBoats -ne $ClientProbe.bubbleBoats) {
+        $problems += "bubble boats differ (host=$($HostProbe.bubbleBoats), client=$($ClientProbe.bubbleBoats))"
+    }
+    foreach ($probe in @(@("host", $HostProbe), @("client", $ClientProbe))) {
+        $tracked = @("$($probe[1].trackedBoats)" -split ",")
+        $missing = @("$($probe[1].bubbleBoats)" -split "," | Where-Object { $_ -and $_ -notin $tracked })
+        if ($missing.Count) { $problems += "$($probe[0]) does not track $($missing -join ",")" }
+    }
+    if (-not $problems.Count) { return }
+    if ($Settled) { throw "${Label}: $($problems -join "; ")" }
+    Write-Warning "${Label}, while paused/suspended/unslaved: $($problems -join "; ")."
+}
+
 function Compare-FloatArray([string]$Label, [string]$HostCsv, [string]$ClientCsv, [double]$Tolerance, [switch]$WarnOnly) {
     $hArr = @(if (-not [string]::IsNullOrEmpty($HostCsv)) { $HostCsv -split ',' })
     $cArr = @(if (-not [string]::IsNullOrEmpty($ClientCsv)) { $ClientCsv -split ',' })
@@ -977,12 +1008,8 @@ if ($CheckClient) {
             if ([int]$hostSession.foundBoatCount -ne [int]$clientSession.foundBoatCount) {
                 throw "BoatLocator count mismatch in connected session (host=$($hostSession.foundBoatCount), client=$($clientSession.foundBoatCount))"
             }
-            if ([int]$hostSession.boatCount -ne [int]$clientSession.boatCount) {
-                if (-not $hostSession.worldPaused -and -not $hostSession.anySuspended -and $clientSession.clientIsSlaving) {
-                    throw "BoatCount mismatch in connected session (host=$($hostSession.boatCount), client=$($clientSession.boatCount))"
-                }
-                Write-Warning "Transient BoatSync.BoatCount difference while paused/suspended/unslaved (host=$($hostSession.boatCount), client=$($clientSession.boatCount))."
-            }
+            Assert-BubbleBoats "Connected session" $hostSession $clientSession `
+                (-not $hostSession.worldPaused -and -not $hostSession.anySuspended -and $clientSession.clientIsSlaving)
             if ([int]$hostSession.itemCount -ne [int]$clientSession.itemCount) {
                 Write-Warning "Item count differs between host ($($hostSession.itemCount)) and client ($($clientSession.itemCount)) — inspect guest-only or unspawned items if unexpected."
             }
@@ -1011,12 +1038,7 @@ if ($ExerciseBoats) {
             if ([int]$hb.foundBoatCount -ne [int]$cb.foundBoatCount) {
                 throw "BoatsProbe BoatLocator count mismatch (host=$($hb.foundBoatCount), client=$($cb.foundBoatCount))"
             }
-            if ([int]$hb.boatCount -ne [int]$cb.boatCount) {
-                if (-not $hb.worldPaused -and -not $hb.anySuspended -and $cb.isSlaving) {
-                    throw "BoatsProbe BoatCount mismatch (host=$($hb.boatCount), client=$($cb.boatCount))"
-                }
-                Write-Warning "Transient BoatsProbe BoatCount difference (host=$($hb.boatCount), client=$($cb.boatCount))."
-            }
+            Assert-BubbleBoats "BoatsProbe" $hb $cb (-not $hb.worldPaused -and -not $hb.anySuspended -and $cb.isSlaving)
             $hRows = @(if (-not [string]::IsNullOrEmpty($hb.records)) { $hb.records -split "`n" })
             $cRows = @(if (-not [string]::IsNullOrEmpty($cb.records)) { $cb.records -split "`n" })
             if ($hRows.Count -ne $cRows.Count) {
@@ -1097,7 +1119,7 @@ if ($ExerciseItems) {
                     if ($isCheckedClient -and (-not $hostSession.worldPaused) -and (-not $hi.timeScaleZero) -and (-not $ci.timeScaleZero) -and [bool]$ci.sentOnce) {
                         throw "Host PlayerBelt missing view for ready peer NetId=$rp"
                     }
-                    Write-Warning "Host PlayerBelt has not yet received initial scan for ready peer NetId=$rp (worldPaused=$($hostSession.worldPaused), isCheckedClient=$isCheckedClient)."
+                    Write-Warning "Host PlayerBelt has not yet received initial scan for ready peer NetId=$rp (another bubble is normal; worldPaused=$($hostSession.worldPaused), isCheckedClient=$isCheckedClient)."
                 }
             }
         }
@@ -1124,6 +1146,11 @@ if ($ExerciseItems) {
                 foreach ($id in @($ci.inFlightClientIds -split ',')) { if ($id) { [void]$cInFlightSet.Add($id) } }
             }
 
+            $hBelt = @("$($hi.beltIds)" -split "," | Where-Object { $_ })
+            $cBelt = @("$($ci.beltIds)" -split "," | Where-Object { $_ })
+            $leaked = @($hBelt | Where-Object { $cSet.Contains($_) -or $cBelt -contains $_ }) + @($cBelt | Where-Object { $hSet.Contains($_) })
+            if ($leaked.Count -gt 0) { throw "A belt item of one player is also in the other game: [$($leaked -join ',')]" }
+
             if (-not ($hi.baselineReady -and $ci.baselineReady)) {
                 Write-Warning "Skipping strict ItemSync ID parity during initial baseline settle window."
             } elseif ([int]$ci.pendingSpawns -eq 0) {
@@ -1134,19 +1161,20 @@ if ($ExerciseItems) {
                 }
             }
             if ($hi.hasLocalBeltItems) {
+                $leaderId = [string]$hi.myNetId
                 $cViews = @(if (-not [string]::IsNullOrEmpty($ci.viewIds)) { $ci.viewIds -split ',' })
-                if ($cViews -notcontains '1') {
+                if ($cViews -notcontains $leaderId) {
                     if ($hostSession.worldPaused -or $hi.timeScaleZero -or $ci.timeScaleZero) {
                         Write-Warning "Client PlayerBelt has not yet received host belt view while paused (worldPaused=$($hostSession.worldPaused))."
                     } else {
-                        for ($attempt = 0; $attempt -lt 11 -and ($cViews -notcontains '1'); $attempt++) {
+                        for ($attempt = 0; $attempt -lt 11 -and ($cViews -notcontains $leaderId); $attempt++) {
                             Start-Sleep -Milliseconds 500
                             $ciRes = Invoke-DevSnippet $ClientPort "ItemsAndBeltsProbe" $Snippets["ItemsAndBeltsProbe"] -NoCache
                             $ci = $ciRes.value
                             $cViews = @(if (-not [string]::IsNullOrEmpty($ci.viewIds)) { $ci.viewIds -split ',' })
                         }
-                        if ($cViews -notcontains '1') {
-                            throw "Client PlayerBelt missing view for host NetId=1 while host has belt items"
+                        if ($cViews -notcontains $leaderId) {
+                            throw "Client PlayerBelt missing view for leader NetId=$leaderId while host has belt items"
                         }
                     }
                 }

@@ -18,6 +18,8 @@ namespace SailwindCoop.Runtime
             slot >= CoopSettingsLogic.MinSaveSlot && slot <= CoopSettingsLogic.MaxVanillaSaveSlot;
         internal static int NumberedSlot(int nativeSlot) => IsNativeSoloSlot(nativeSlot)
             ? nativeSlot + 1 : throw new ArgumentOutOfRangeException(nameof(nativeSlot));
+        internal static int NativeSlot(int numberedSlot) => IsNativeSoloSlot(numberedSlot - 1)
+            ? numberedSlot - 1 : throw new ArgumentOutOfRangeException(nameof(numberedSlot));
 
         internal struct Conditions
         {
