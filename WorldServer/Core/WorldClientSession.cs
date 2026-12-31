@@ -188,6 +188,7 @@ namespace SailwindCoop.WorldServer
         public float LossRate;
         public long JoinedPlayingAtMs;
         public long SpawnChoiceStartedMs;
+        internal VanillaOwnerImport.FreshSpawnKind PrivateImportSpawnOffer;
         internal ScopedInitialSpawn? DeferredInitialSpawn;
         internal ulong DeferredReturningBootstrapOrder;
         internal long DeferredReturningBootstrapAtMs;

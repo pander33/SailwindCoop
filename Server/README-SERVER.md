@@ -534,6 +534,8 @@ Who receives the ships, houses, money, belt and character of the save:
 - otherwise the first operator from `AdminIds` to join;
 - if there are no operators, the first player to join. On a public server, set an operator or a passcode before you start it.
 
+On the first spawn of a new private import, the recipient restores the saved balance without extra starter money. If the import contains ships, the recipient chooses a regional pier and receives the imported fleet without an additional starter boat or starter set. If no ships were imported, the normal starter boat and set remain available. Other new players receive the usual starter options.
+
 Not carried over: hull dirt and paint textures, and the port prices the player had already seen. Exchange rates come from the game of the first player who simulates the market. A save made by the co-op mod itself can be refused if it contains extra copies of a boat.
 
 > **World Pack version compatibility:** Use the same updated Co-op build for transfer, activation and the first start. Checkpoints written by builds with generation creation timestamps include that timestamp in the verified activation fingerprint. An older reader that omits it can refuse a newly activated World Pack while its current checkpoint is still the activation cut, even if the required feature bits otherwise match. Do not downgrade that world in place; update the receiving build or use a pre-transfer backup compatible with the older build. Older manifests without the timestamp retain their original fingerprint when read by the updated build.

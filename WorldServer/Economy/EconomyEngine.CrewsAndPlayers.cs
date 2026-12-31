@@ -257,6 +257,24 @@ namespace SailwindCoop.WorldServer
                 }
 
                 var host = HostCrewRecord.Read(_db);
+                var privateSpawn = claimPrivateImport && directedEmbeddedOwner == Guid.Empty &&
+                    (host == null || host.OwnerPlayerId == playerId)
+                    ? VanillaOwnerImport.ReadFreshOrdinarySpawn(_db, playerId) : VanillaOwnerImport.FreshSpawnKind.None;
+                if (privateSpawn != VanillaOwnerImport.FreshSpawnKind.None)
+                {
+                    if (kind != 0 || requestedVesselId != Guid.Empty) return false;
+                    // The imported private balance is applied below, once, in the spawn WAL.
+                    // Do not seed personal starter funds or overwrite an existing shared treasury.
+                    chosenCurrency = new int[4];
+                    if (isSingle)
+                        foreach (var team in _db.Crews.Values)
+                            if (team.IsGlobalSingleCrew)
+                            {
+                                chosenCurrency = (int[])team.Treasury.Clone();
+                                break;
+                            }
+                    preserveExistingWorldSpawn = false;
+                }
                 if (directedEmbeddedOwner != Guid.Empty)
                 {
                     // The auth path supplied a live exact owner publication, not a
@@ -406,6 +424,13 @@ namespace SailwindCoop.WorldServer
                     if (spawnAboardVessel) _db.Vessels.TryGetValue(spawnVesselId, out affectedVessel);
                     chosenCurrency = new int[4]; // Private wallet is restored by the same WAL operation, with no starter money.
                     grantStarterBoat = true; // An existing character has no new starter grant.
+                }
+                else if (privateSpawn == VanillaOwnerImport.FreshSpawnKind.RestoreProfileAndVessels)
+                {
+                    // Ordinary private imports still choose a regional pier. The
+                    // original escrow hull(s) and belt are delivered by Apply,
+                    // not by a second starter vessel or starter-set transaction.
+                    grantStarterBoat = true;
                 }
                 else if (!_db.IsNewWorld && preserveExistingWorldSpawn && _db.Vessels.Count > 0)
                 {

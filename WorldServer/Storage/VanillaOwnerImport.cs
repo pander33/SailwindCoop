@@ -29,7 +29,31 @@ namespace SailwindCoop.WorldServer
             public readonly List<MissionEntry> Journal = new List<MissionEntry>(5);
         }
 
+        internal enum FreshSpawnKind { None, RestoreProfile, RestoreProfileAndVessels }
+
         internal static bool HasPending(WorldDatabase db) => db.Sidecars.ContainsKey(Key);
+
+        // Separate the private, first-spawn claim from the already-consumed
+        // legacy public spawn currency. The caller must independently verify
+        // MayClaimPrivateImport on the authenticated session.
+        internal static FreshSpawnKind ReadFreshOrdinarySpawn(WorldDatabase db, Guid playerId)
+        {
+            if (db.IsNewWorld || playerId == Guid.Empty) return FreshSpawnKind.None;
+            var pending = Read(db);
+            if (pending == null || !pending.PrivateWallet || !pending.RestoreProfile || pending.HostResume ||
+                (pending.Profile.PlayerId != Guid.Empty && pending.Profile.PlayerId != playerId) ||
+                pending.PendingAssetCrewId == Guid.Empty ||
+                !db.Crews.TryGetValue(pending.PendingAssetCrewId, out var escrow) ||
+                escrow.MemberPlayerIds.Count != 0 || escrow.LeaderPlayerId != Guid.Empty || escrow.IsGlobalSingleCrew)
+                return FreshSpawnKind.None;
+
+            // Match the exact custody that ReleaseAssets will transfer in the
+            // existing spawn WAL. No escrow vessel means a real starter may still be needed.
+            foreach (var vessel in db.Vessels.Values)
+                if (vessel != null && vessel.OwnerCrewId == escrow.CrewId && vessel.OriginalOwnerPlayerId == escrow.CrewId)
+                    return FreshSpawnKind.RestoreProfileAndVessels;
+            return FreshSpawnKind.RestoreProfile;
+        }
 
         // The crew without members that holds the imported boats and houses until their owner joins, or Guid.Empty.
         internal static Guid PendingAssetCrew(WorldDatabase db) =>

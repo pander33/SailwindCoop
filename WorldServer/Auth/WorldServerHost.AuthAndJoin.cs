@@ -1904,6 +1904,19 @@ namespace SailwindCoop.WorldServer
             BeginBootstrapForSession(session, logicNowMs);
         }
 
+        // Private restore options use a disjoint range so a stale click cannot
+        // become a regular starter grant after an open claim changes recipient.
+        private const byte PrivateImportRegionOption = 0x90;
+
+        private VanillaOwnerImport.FreshSpawnKind ClaimablePrivateSpawn(WorldClientSession session, PlayerRecord joiner)
+        {
+            if (session == null || joiner == null || joiner.HasCompletedInitialSpawn || session.PlayerId != joiner.PlayerId ||
+                !MayClaimPrivateImport(joiner.PlayerId, session.IdentityPubKeyHex) ||
+                (HostCrewRecord.Read(Database) is HostCrewRecord host && host.OwnerPlayerId != joiner.PlayerId))
+                return VanillaOwnerImport.FreshSpawnKind.None;
+            return VanillaOwnerImport.ReadFreshOrdinarySpawn(Database, joiner.PlayerId);
+        }
+
         private SpawnOptionsMsg BuildSpawnOptionsMsgForSession(WorldClientSession session, PlayerRecord joiner)
         {
             if (IsDirectedEmbeddedGuest(session))
@@ -1912,6 +1925,10 @@ namespace SailwindCoop.WorldServer
             bool isSingle = Config.IsSingleCrewMode;
             var host = HostCrewRecord.Read(Database);
             bool hostGuest = host != null && host.OwnerPlayerId != joiner.PlayerId && Config.EmbeddedGuestsStartInHostCrew;
+            var privateImport = ClaimablePrivateSpawn(session, joiner);
+            if (session != null) session.PrivateImportSpawnOffer = privateImport;
+            bool privateRestore = privateImport != VanillaOwnerImport.FreshSpawnKind.None;
+            bool restoresVessels = privateImport == VanillaOwnerImport.FreshSpawnKind.RestoreProfileAndVessels;
             byte nextOptId = 1;
 
             bool anySpawned = false;
@@ -1924,7 +1941,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if (hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld) && Database.Vessels.Count > 0))
+            if (!privateRestore && (hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld) && Database.Vessels.Count > 0)))
             {
                 var vesselsSorted = new List<VesselRecord>(Database.Vessels.Values);
                 vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
@@ -1948,7 +1965,7 @@ namespace SailwindCoop.WorldServer
                     });
                 }
             }
-            else if (!isSingle)
+            else if (!privateRestore && !isSingle)
             {
                 var onlineBoatHostNames = new Dictionary<Guid, string>();
                 var onlineVessels = new List<VesselRecord>();
@@ -2029,7 +2046,11 @@ namespace SailwindCoop.WorldServer
                     out string hullName);
 
                 string subtitle;
-                if (isSingle || hostGuest)
+                if (restoresVessels)
+                {
+                    subtitle = portName + " pier - Restore imported character and ships";
+                }
+                else if (isSingle || hostGuest)
                 {
                     subtitle = portName + " pier";
                 }
@@ -2047,16 +2068,17 @@ namespace SailwindCoop.WorldServer
                             : portName + " - Cloned " + hullName + " anchored in harbour";
                 }
 
-                int amount = globalTreasurySeeded ? 0 : starterCur[r];
-                bool hideStarterBoatInfo = hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld));
+                if (privateRestore && !restoresVessels) subtitle += " (imported character)";
+                int amount = privateRestore || globalTreasurySeeded ? 0 : starterCur[r];
+                bool hideStarterBoatInfo = restoresVessels || hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld));
                 options.Add(new SpawnOptionDto
                 {
-                    OptionId = nextOptId++,
+                    OptionId = privateRestore ? (byte)(PrivateImportRegionOption + r) : nextOptId++,
                     Kind = 0,
                     Region = (byte)r,
                     VesselId = Guid.Empty,
                     BoatIndex = hideStarterBoatInfo ? (ushort)0 : primaryBoatIndex,
-                    Title = regionTitle,
+                    Title = privateRestore ? regionTitle + " - Restore save" : regionTitle,
                     Subtitle = subtitle,
                     HullName = hideStarterBoatInfo ? "" : hullName,
                     StarterAmount = amount,
@@ -2064,7 +2086,7 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
-            bool allowOld = CanOfferOldCharacterImport(session, joiner);
+            bool allowOld = !privateRestore && CanOfferOldCharacterImport(session, joiner);
             return new SpawnOptionsMsg
             {
                 CrewMode = (byte)(isSingle ? 1 : 0),
@@ -2109,6 +2131,22 @@ namespace SailwindCoop.WorldServer
             {
                 RefuseDirectedGuestSpawn(session, "No lossless Embedded legacy spawn was offered.");
                 return;
+            }
+            if (Database.Players.TryGetValue(session.PlayerId, out var selecting) && !selecting.HasCompletedInitialSpawn)
+            {
+                var currentImport = ClaimablePrivateSpawn(session, selecting);
+                bool privateOption = msg.OptionId >= PrivateImportRegionOption && msg.OptionId < PrivateImportRegionOption + 3;
+                // Repeated after a queued initial-spawn cut. Another entitled
+                // player may have received the open import while this one waited.
+                if (currentImport != session.PrivateImportSpawnOffer ||
+                    (currentImport == VanillaOwnerImport.FreshSpawnKind.None ? privateOption :
+                        !privateOption || msg.Kind != 0 || msg.Region > 2 || msg.VesselId != Guid.Empty ||
+                        msg.LegacyCharacter != null || msg.OptionId != PrivateImportRegionOption + msg.Region))
+                {
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                        BuildSpawnOptionsMsgForSession(session, selecting));
+                    return;
+                }
             }
             int kind = msg.Kind == 1 ? 1 : 0;
             int region;

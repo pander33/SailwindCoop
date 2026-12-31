@@ -334,6 +334,7 @@ internal static partial class Program
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
         Test("Raw single-player save becomes a new playable world in one server launch", () => TestRawSaveImportCli(tempRoot));
         Test("Imported ships and belt go to the configured owner, an operator or the first player", () => TestRawSaveImportClaim(tempRoot));
+        RunH09PrivateImportSpawnTests(tempRoot);
         Test("Explicit owner imports private profile, belt and crew mission once through WAL", () => TestVanillaOwnerImportClaim(tempRoot));
         Test("Portable world transfer exact replay and no source writes", () => TestPortableWorldTransfer(tempRoot));
         Test("Vanilla import fresh private wallet and fail-closed raw boot", () => TestPrivateVanillaImportTransfer(tempRoot));
