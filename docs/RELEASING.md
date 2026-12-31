@@ -36,11 +36,11 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    - `Server/SailwindCoop.Server.csproj` — `<Version>`, and `Server/Program.cs` fallback version string;
    - `CHANGELOG.md` — rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; if the protocol changed, the
      first line says that everyone must update;
-   - `README.md` — `Current Version`, `Wire Protocol`, the overlay title example and the
-     "early development (vX.Y.Z)" line;
-   - `MULTIPLAYER_GUIDE.md` — the "current build (X.Y.Z) uses protocol N" line and the overlay
-     title example;
-   - `CLAUDE.md`, `DESIGN.md`, `docs/README.md`, and `docs/RUNTIME_REFERENCE.md` — their current-version/protocol lines;
+   - `README.md` — `Current version`, `Requirements` (protocol), installation and troubleshooting version/protocol lines, and the overlay title example;
+   - `MULTIPLAYER_GUIDE.md` — the current version/protocol lines and the overlay title example;
+   - `MOD_COMPATIBILITY.md`, `Server/README-SERVER.md`, `docs/dedicated/README.md`, `docs/mod-api/README.md` — version/protocol lines;
+   - `docs/mod-api/VERSIONS.md` — regenerate with `pwsh Tools/ModApiSdk/Get-SdkVersions.ps1 -Write`;
+   - `website/downloads/Sailwind-Player-Guide.html` — regenerate/sync from `MULTIPLAYER_GUIDE.md` (with `vX.Y.Z` GitHub doc links);
    - Local status notes — the header line and the release section.
    Then run `pwsh Tools/verify-all.ps1`.
 
@@ -101,7 +101,7 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
      (keep the local `website/downloads/Sailwind-Player-Guide.html` copy in sync if used);
    - replace `downloads/SailwindCoop-X.Y.Z.zip` with the released Full archive and update
      `clientVersion` / `protocol` in `build.mjs` and the expected archive name in
-     `.github/workflows/deploy-site.yml`;
+     `.github/workflows/deploy-site.yml`, `deploy.ps1`, `deploy/site-install.sh`, and `README.md`;
    - push to `SailwindWebsite` `main` (which triggers `deploy-site.yml` to build, deploy to VPS,
      and verify SHA-256 on `https://sailwind-mp.online/downloads/Sailwind-Player-Guide.html` and
      `/guide`).

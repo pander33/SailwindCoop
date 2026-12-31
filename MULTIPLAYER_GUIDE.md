@@ -4,14 +4,14 @@ This guide is for SailwindCoop 0.20.2. It explains what changes when you sail wi
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
-builds (protocol **156**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
+builds (protocol **158**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
 ## Start Here
 
 1. Get the same version as the server or host, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.2** builds (protocol **156**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.20.2** builds (protocol **158**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -258,6 +258,12 @@ Mooring is synchronized through the bubble leader.
 - Mooring to a dock is matched by dock position.
 - Rope length changes are mirrored.
 - The anchor's position and set state are driven by the bubble leader.
+- **Boat recovery & port mooring:** recovering a boat to a port (or an admin port move) moors small
+  and medium hulls automatically at a free surveyed pier berth when one is available, avoiding
+  unowned `FOR SALE` starter boats. Large hulls (such as the Ganja and Jong), or ports where every
+  berth is occupied, anchor safely at the port's surveyed anchorage instead. By default on Dedicated
+  servers, passing out from needs on a floating boat wakes you in place on deck for a reduced fee
+  unless the operator enables port recovery (`PassOutRecoverToPort = true`).
 
 Edge cases to watch:
 
@@ -383,7 +389,8 @@ Player position is synchronized in either boat-local or world-real coordinates.
   broom/oakum tool strokes, oar rowing, fishing rod cast/reel, rigging climb, item catching,
   instrument playing, and mooring hauling).
 - Customize 17 body, hair and clothing slots plus whole-body and per-part colors, and save/load
-  presets in `BepInEx/config/SailwindCoop/outfits.txt`.
+  presets in `outfits.txt` inside your co-op profile folder (`%LocalAppData%\SailwindCoop\profile\SailwindCoop\`
+  on new installs, or `BepInEx/config/SailwindCoop/` on existing packs).
 - Skin and color changes update live on other players in place during a session. If the game's
   shared NPC template has not loaded yet, players temporarily appear as a simple capsule proxy
   until the template is captured.
@@ -427,8 +434,9 @@ Spatial voice travels with your Co-op session. You do not need a separate Steam 
   gear, and voice chat are muffled smoothly through ship decks, cabin walls, closed hatches/doors,
   and island buildings.
 - **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` under **F8 -> Crew**, or choose any player in **Co-op -> Players** and use **Mute** and **Voice
-  volume** (`50%` to `200%`); preferences persist in
-  `BepInEx/config/SailwindCoop/voice_peers.txt`.
+  volume** (`50%` to `200%`); preferences persist in `voice_peers.txt` inside your co-op profile
+  folder (`%LocalAppData%\SailwindCoop\profile\SailwindCoop\` on new installs, or
+  `BepInEx/config/SailwindCoop/` on existing packs).
 - **Speaking visuals:** speaking crewmates show subtle head micro-nods, cold-weather speech vapor,
   underwater air bubbles when speaking submerged, and optional mouth sound-wave rings
   (`Voice.VoiceVisualMode`: `Always`, `Shout only`, or `Off`, also **Avatar waves** in settings).
@@ -488,6 +496,10 @@ names what the pick-up button and the use button do on the part of the table you
 - The Dedicated server's world save is the source of truth for the shared world.
 - Your character progress belongs to the Dedicated server and survives reconnecting with the same
   identity.
+- New player profiles (your co-op identity key, saved outfits, voice peer volumes, known servers and
+  bookmarks) are stored outside `BepInEx` under `%LocalAppData%\SailwindCoop\profile\`, so updating
+  or reinstalling the mod does not reset your character. Existing independent mod packs or hosted
+  worlds keep using their original profile folder.
 - Choose **Disconnect** from **Co-op** or **F8** when you finish, so your character is saved on the
   server and your session ends cleanly.
 - While disconnected, the F8 window shows **Client** with **New Client** to select an empty local
@@ -565,12 +577,14 @@ or kick team members, and leave the crew.
 ## Server Operators
 
 Dedicated server operators manage the live server from the server console, from the web management
-panel (including world inspection, unknown-mod reporting, and server notices), from remote admin
-commands, or in-game from **F8 -> Session -> SERVER ADMIN**. Listed operators see the controls
-immediately; if you use a token instead, select **Admin token...** to reveal them. In-game controls
-include **Status**, **Save**, **Pause / Resume**, **Drain**, **Kick**, **Ban** and a command
-field. Ordinary players do not need these controls. Setup, configuration, backups and the full
-command reference are in the [Dedicated Server Guide](Server/README-SERVER.md).
+panel (including world inspection, unknown-mod reporting, support tickets, and server notices), from
+remote admin commands, or in-game from **F8 -> Session -> SERVER ADMIN** and **Escape -> Co-op ->
+Admin tools**. Listed operators see the controls immediately; if you use a token instead, select
+**Admin token...** to reveal them. In-game controls include **Status**, **Save**, **Pause / Resume**,
+**Drain**, **Kick**, **Ban** and a command field. Operator notices and warnings appear to players as
+a non-blocking centered banner on screen, and admin teleport invitations can be accepted or declined
+under **Escape -> Co-op**. Ordinary players do not need admin controls. Setup, configuration, backups
+and the full command reference are in the [Dedicated Server Guide](Server/README-SERVER.md).
 
 ## Other Mods
 
@@ -619,9 +633,10 @@ Details:
 - A downloaded folder contains `.coop-installed.json`, which lists what was installed and from
   which server. Delete the folder to remove the mod.
 <!--/full-->
-- When a mod pack lives outside the game folder, the co-op profile (player identity, avatar, known
-  servers and hosted worlds) is kept in `BepInEx/config` of the game folder and shared by all such
-  packs. A pack that already had its own profile keeps using it.
+- New co-op profiles (player identity, avatar, voice preferences and known servers) are kept outside
+  `BepInEx` under `%LocalAppData%\SailwindCoop\profile\` and shared across mod packs so updating or
+  reinstalling mods does not reset your character. A pack that already had its own profile or hosted
+  worlds keeps using it.
 - `ModSyncExclude` does not override server requirements. It lists optional plugins to skip when comparing mods<!--full--> or
   offering them to other players<!--/full-->. By default it holds the XUnity translator, and `SailwindCoop` also
   automatically skips `BuiltInExcludes` (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`,
@@ -739,6 +754,14 @@ stopped, check with its operator before retrying.
 If you cannot connect, check the exact game build, mod build, server address and passcode first.
 After five wrong passcodes the server refuses your address for up to ten minutes.
 Then confirm the server is running and ask the operator about any required mods or access rules.
+
+While connected to a Dedicated server, you can contact server operators directly in-game via
+**Escape -> Co-op -> Request admin help**. Describe your problem (up to 400 characters; `Ctrl+V`
+pastes text and `Shift+Enter` adds a new line) and choose **Send help request**, or select
+**Cancel admin help** to withdraw an open request<!--full-->. On the full edition, client logs and
+diagnostics attach automatically to the ticket for the server operator<!--/full-->. If an operator
+offers to move you to a pier, use **Accept shown teleport** or **Decline shown teleport** on the
+same Co-op page.
 
 ## Reporting A Problem
 

@@ -2,7 +2,7 @@
 
 ## Joining a Dedicated server
 
-Start with Sailwind **1.0.7**, matching **SailwindCoop 0.20.1** client and Dedicated server builds and protocol **156**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+Start with Sailwind **1.0.7**, matching **SailwindCoop 0.20.2** client and Dedicated server builds and protocol **158**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
 
 For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
 
@@ -129,7 +129,7 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 - **ModVersionChecker** (`1.3.3`) — local title-screen version notice; no menu hierarchy collision.
 - **Furniture Fix** (`1.1.3`) — local pickup/insert crouch gating; does not interfere with remote `ItemSync` cargo loading.
 - **Kemy's Navigation Tools:** the supported 1.2.2 package reports BepInEx version 1.0.0. Worlds containing its tools (native IDs 830, 831 and 832) require the matching `Inclinometer.dll`, `navigation_suite_assets`, and all three native template bindings on each client. The ordinary empty-world join does not require the mod. This verifies item admission, not two-player needle animation.
-- **Signal Flares 1.1.0 and 1.1.1:** these exact packages use the same schema-2 boxed supplies (IDs 24560 through 24567). For 1.1.1, update both the co-op client and the world server to a build that recognizes it; the same protocol number alone is not enough. A world with supplies requires all eight live native templates and matching registration, vendor and assembly versions. Other patch versions are not assumed compatible. Exact world or operator pins are not upgraded by joining: [migrate an existing 1.1.0 world before changing its clients](Server/README-SERVER.md#adding-boxed-signal-flares-to-an-existing-world). On a missing-template error, match the installed mod and assets, resolve conflicting slot assignments and restart before retrying.
+- **Signal Flares 1.1.0 and 1.1.1:** these exact packages use the same schema-2 boxed supplies (IDs 24560 through 24567). For 1.1.1, update both the co-op client and the world server to a build that recognizes it; the same protocol number alone is not enough. A world with supplies requires all eight live native templates and matching registration, vendor and assembly versions. Other patch versions are not assumed compatible. Exact world or operator pins are not upgraded by joining: [migrate an existing 1.1.0 world before changing its clients](Server/README-SERVER.md#adding-or-updating-boxed-signal-flares-on-an-existing-world). On a missing-template error, match the installed mod and assets, resolve conflicting slot assignments and restart before retrying.
 - **Better Lanterns and Lights** (`1.1.3`) — local flicker visuals and belt lantern toggling via standard `ShipItemLight.OnAltActivate()` / `SetLight()`.
 - **SailCollisionFix** (`1.1.3`) — shipyard placement collision relaxation; final `SaveSailData` applies cleanly via `ShipyardSync`.
 - **Performance Tweaks** (`1.1.0`) — local CPU/rendering optimizations; compatible with `DirtSync`, `ItemSync` and `ShopSync`.
@@ -167,11 +167,11 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ---
 
-## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 156)
+## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 158)
 
 The [mod author guide](docs/mod-api/AUTHOR-GUIDE.md) describes the work needed for each mod type. For a new ship, start with [hull registration and copies](docs/mod-api/AUTHOR-GUIDE.md#connect-a-new-ship), then handle each custom action. Automatic hull discovery does not synchronize custom weapons, tenders or controls.
 
-With **Dedicated protocol 156** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
+With **Dedicated protocol 158** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` ABI 1 & `CoopStatus`)**:
    - Read `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`) directly or drop the single C# 5.0 file `Tools/ModApiSdk/CoopModBridge.cs` into any BepInEx mod project (`ModApiBridgeEntry` reflection delegates with automatic solo fallback — zero compile-time reference to `SailwindCoop.dll`).

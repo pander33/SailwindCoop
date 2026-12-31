@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **156**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **158**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -267,6 +267,12 @@ Flags defined in `Server/Program.cs`:
 | `--max-clients <n>` | Override `MaxClients` (`1..250`). |
 | `--inspect-save <file>` | Parse and print summary metadata (day, time, player pose, boats, item count) of a vanilla `slot*.save` file and exit (`0` valid / `2` missing / `3` invalid). |
 | `--inspect-save-json <file>` | Inspect a vanilla `slot*.save` and emit a single-line JSON preview (`day`, `timeOfDay`, objects/items, owned boats), then exit (`0` valid / `2` missing / `3` invalid). |
+| `--inspect-world-json <worldDir>` | Inspect an existing world directory offline and emit a single-line JSON summary. |
+| `--reset-player <playerId\|pubKeyHex>` | Offline equivalent of `reset-player` for a stopped world directory. |
+| `--restore-backup <archive.zip> --world <new-directory>` | Verify and restore a backup ZIP into a new, non-existent world directory without starting the server. |
+| `--admin-lab <parentDir> --owner <uuid> --port <udpPort> [--guest <uuid>]...` | Create and launch an isolated localhost-only Private Admin Workbench LAB world (see [Private Admin Workbench LAB](#private-admin-workbench-lab)). |
+| `--world-pack --help` | Print options for offline local stopped-world pack transfer. |
+| `--check-port-override <file> [--json] [--require-no-retained-berths]` | Validate a `port-berths.override.json` file offline without opening a world or listening on UDP. |
 | `--status-file <file>` | Write periodic atomic live JSON telemetry snapshots (default `logs/server.status.json`). |
 | `--smoke-boot` | Bind an ephemeral UDP port (`0`), step 5 server ticks, print `status`, write a checkpoint via `DrainAndSave()`, and exit `0`. |
 | `--no-pause` | Disable the error-pause prompt when launching `SailwindCoop.Server.exe` directly on Windows. |
@@ -397,14 +403,20 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `MaxClients` | int | `16` | Maximum simultaneous connected clients (`1..250`). |
 | `Passcode` | string | `""` | Optional server passcode checked during `HelloExt` authentication. Empty string disables passcode prompt/check. |
 | `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
+| `MissionTimerMode` | string | `"WorldTime"` | Mission deadline clock mode: `"WorldTime"` (advances with world time), `"CrewOnlineTime"` (advances only while the crew is online), or `"NoDeadline"` (disables mission expiry). |
 | `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
 | `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
+| `CrewMode` | string | `"solo_teams"` | `"solo_teams"` (players start solo and can create/join teams) or `"single_crew"` (all players share one crew). |
+| `SharedCrewWalletDefault` | bool | `false` | When `true`, puts the world in single-crew shared-wallet mode (mirrors `CrewMode = "single_crew"`). |
+| `SpawnPolicy` | string | `"player_choice"` | `"player_choice"` (new players choose their starting port) or `"server_region"` (new players spawn in `StartRegion`). |
 | `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
 | `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
 | `PassOutRecoverToPort` | bool | `false` | When `false` (default), passing out from needs on a non-sunk boat wakes the player in place on deck (survival needs floor, half recovery fee). Set `true` for vanilla-style port recovery on pass-out. |
 | `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
+| `AdminWorkbenchObserverIds` | string[] | `[]` | Optional read-only Admin Workbench observer identities (`PlayerId` GUIDs or public keys). |
+| `AdminWorkbenchTesterIds` | string[] | `[]` | Optional Admin Workbench tester identities (`PlayerId` GUIDs or public keys) for LAB actions. |
 | `WhitelistIds` | string[] | `[]` | Optional allowlist of `PlayerId` GUIDs or public key hex strings (empty allows all valid clients). Updated by `whitelist add` / `remove`. |
 | `BlacklistIds` | string[] | `[]` | Banned `PlayerId` GUIDs or 64-char hex public keys. Updated by `ban` / `unban`. A decimal SteamID64 can be evaluated only by a trusted Steam admission path, not by UDP or a friends-list link. |
 | `WorldId` | string | Auto-generated GUID (`N`) | Unique world identifier verified during handshake (`HelloExt`). Generated automatically on first launch or adopted from an existing world checkpoint. |
@@ -416,7 +428,10 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `ImportSave` | string | `""` | Legacy import setting. Leave empty; use `--import-save <file>` instead. |
+| `ImportOwnerPlayerId` | string | `""` | Verified `PlayerId` UUID allowed to claim the private imported profile, wallet, belt and vessels on first spawn. |
 | `AllowOldCharacters` | bool | `true` | Allows a guest to bring their character from a 0.14.x `coop_profile.dat` once on their first spawn in this world. Omitting the key means `true`. Set to `false` to disallow old characters (amounts come from the player's PC). |
+| `StoreIdleStarterBoatAfterDays` | int | `7` | Days of owner inactivity before an untouched starter boat still at its starter harbour is moved to storage (`0` disables). |
+| `AllowAllOnlineSleepFastForward` | bool | `true` | Enables shared time fast-forward when every eligible online player is asleep. |
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
@@ -501,22 +516,22 @@ Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `ki
 
 Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modifying client builds:
 
-- Set `"EnableServerPlugins": true` in `server.config.json` and drop compiled `.NET 10` plugin `.dll`s into `server_plugins/` (configured via `ServerPluginsDirectory`).
-- Plugins implement `SailwindCoop.WorldServer.ISailwindServerPlugin` with `TargetServerPluginApiVersion => 3` (host accepts `1..3`, referencing `SailwindCoop.Server.dll` and `LiteNetLib.dll` with `<Private>false</Private>`).
+- Set `"EnableServerPlugins": true` in `server.config.json` and drop compiled `.NET 10` plugin `.dll`s alongside their `<Plugin>.plugin.json` permission manifests into `server_plugins/` (configured via `ServerPluginsDirectory`).
+- New plugins should reference `SailwindCoop.Server.Contracts.dll` (`<Private>false</Private>`) and inherit `ServerPluginBase` (or implement `IServerPlugin`, API v1); legacy `SailwindCoop.WorldServer.ISailwindServerPlugin` v1–v3 assemblies remain supported via the compatibility bridge.
 - `ServerPluginLoader` (`Server/Plugins/ServerPluginLoader.cs`) loads each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), strictly enforcing path confinement under the server/config root (rejecting `..` traversal, UNC paths, outside rooted paths, and symlink/reparse directory segments).
 - Fault isolation in `ServerPluginHost` enforces a circuit breaker (`> 50` unhandled exceptions within `5 s` suspends the offending plugin and unregisters its endpoints without stopping the server).
-- See [`docs/MOD_API_GUIDE.md`](../docs/MOD_API_GUIDE.md) for the full `ISailwindServerContext` API, economy/item/state/relay guard hooks, and cookbook recipes.
+- See [`docs/MOD_API_GUIDE.md`](../docs/MOD_API_GUIDE.md) for the full `IPluginContext` API, fail-closed `<Plugin>.plugin.json` manifests, economy/item/state/relay guard hooks, and cookbook recipes.
 
 ## Companion Web Panel (`sailwind-server-panel`)
 
-For browser-based setup, live SSE console/status telemetry, world management with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**. It imports a `slot*.save` with one button.
+For browser-based setup, live SSE console/status telemetry, world management with Trash recovery, scheduled backups, mod capability policies, attention alerts, ship/mission/item administration, player help tickets, world event history (`logs/world-history/`), and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**. It imports a `slot*.save` with one button.
 
 Under **Players**, the panel shows a card for each player. From it an operator can:
 
 - give or take money. If the crew shares a treasury, the treasury changes. A balance never goes below zero. This works for offline players too;
 - give 1 to 10 items. They appear beside the player, on the deck or on land within 300 m of a port. The player must be online and the world not paused;
-- move the player to a port, or to the pier nearest to another player. The boat stays where it is;
-- send a message, and repair, pump out or recover the boat.
+- move the player (or player and boat together) to a port, or to the pier nearest to another player. Small and medium boats moor at a free surveyed pier berth when available, while large hulls (Ganja, Jong) and full ports anchor safely offshore;
+- send a centered notice or warning banner, review in-game player help tickets, and repair, pump out or recover the boat.
 
 The first given item turns on the `AdminWorkbenchV1` feature of the world. Server builds without it cannot open that world afterwards.
 

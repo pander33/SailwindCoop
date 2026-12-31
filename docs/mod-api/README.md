@@ -2,9 +2,9 @@
 
 For a step-by-step integration, see the [mod author guide](AUTHOR-GUIDE.md). It covers new hulls, custom controls, content, older clients and the acceptance scenarios for each integration.
 
-The current protocol is **156** for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
+The current protocol is **158** for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Implementation status:** The current Dedicated target is Sailwind 1.0.7 (protocol 156). The typed client API, source bridge ABI and recommended .NET 10 Server Contracts are separately versioned at 1; see [SDK versions](VERSIONS.md). Automated smoke suites cover the client contracts, message IDs 223..228, ModStateTransaction (18) and the server plugin loader. This is not live game acceptance. See the [Mod API Guide](../MOD_API_GUIDE.md) and [SDK overview](../../Tools/ModApiSdk/README-MOD-API.md).
+> **Implementation status:** The current Dedicated target is Sailwind 1.0.7 (protocol 158). The typed client API, source bridge ABI and recommended .NET 10 Server Contracts are separately versioned at 1; see [SDK versions](VERSIONS.md). Automated smoke suites cover the client contracts, message IDs 223..228, ModStateTransaction (18) and the server plugin loader. This is not live game acceptance. See the [Mod API Guide](../MOD_API_GUIDE.md) and [SDK overview](../../Tools/ModApiSdk/README-MOD-API.md).
 
 ## Specification Map
 
@@ -18,7 +18,7 @@ Start here when porting an existing mod: the [author SDK README](../../Tools/Mod
 | [04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Optional `ISailwindServerPlugin` SDK for the `.NET 10` daemon (`Server/`), session/economy/anti-grief hooks, router token buckets and `ModStateStore` quotas, `ModFaultTracker` circuit breaker, and **Thunderstore** / `Tools/scan-strings.ps1` compliance |
 | [05. Modder Cookbook & `Sync/Compat` Evolution](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 end-to-end C# examples (boat tint, brewing/cooking with `Parked` catch-up & WAL CAS, pet/grappling hook with `NetTransform` & `BubbleLink`, `Channel 3` PNG media streams, `.NET 10` server anti-grief guard) and freezing bespoke `MsgType` growth |
 
-Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md), [docs/RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
+Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md).
 
 ---
 

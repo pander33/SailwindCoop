@@ -9,7 +9,7 @@ An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or 
 separate ships across different archipelagos, in a world hosted from your game or on a Dedicated server.
 
 - **Current version:** 0.20.2
-- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 156).
+- **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 158).
 - **Hosting:** Load a solo save and choose **Co-op → Host this game**, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Older Open World
@@ -17,14 +17,14 @@ separate ships across different archipelagos, in a world hosted from your game o
 
 Expect occasional bugs. Development focuses on the vanilla Open World and the Co-op core.
 
-Update the server, host and all guests together. Players on 0.20.0–0.20.2 share protocol 156 and can still connect, though updating everyone is recommended. The public beta `v0.20.0-beta.1` cannot join and has to be updated.
+Update the server, host and all guests together. Current builds use protocol 158; earlier 0.20.0–0.20.2 (protocol 156) and beta clients cannot join and must update.
 <!--full-->
 The full edition offers matching server updates in the join prompt and F8 menu.
 <!--/full-->
 
 ## Start here
 
-1. Get SailwindCoop **0.20.2** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **156**, including the matching world profile).
+1. Get SailwindCoop **0.20.2** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **158**, including the matching world profile).
 2. Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
@@ -47,8 +47,9 @@ The full edition offers matching server updates in the join prompt and F8 menu.
   fishing, eye-level spyglasses and quadrants, live 3D chart plotting, and foraged mushrooms and
   coconuts sync across the crew. Catch items thrown by crewmates mid-air instead of getting knocked
   over.
-- **Sleep & hot springs:** rest alone in a bed, skip time together when the whole crew is asleep,
-  or pay once to open hot springs for everyone.
+- **Sleep & hot springs:** rest alone in a bed, skip time together when the whole crew is asleep
+  (up to 16× in open sea with automatic safety braking near land, ships or storms), or pay once to
+  open hot springs for everyone.
 
 ### Economy, Missions & Teams
 - **Missions & money:** share one crew wallet or keep personal wallets with split delivery rewards;
@@ -79,7 +80,8 @@ The full edition offers matching server updates in the join prompt and F8 menu.
   opens the native 3D pause menu with **Resume**, **Pause world** / **Resume world** (server
   operators only), **Co-op**, vanilla **Settings** and **Quit Game**. **Co-op -> Settings** opens
   **Co-op Settings** (`General`, `Audio`, `Voice`, `Controls`). In a session the
-  page has **Players**, **Teams**, **Teleport to boat** and invitations. Press **F8** for the **Sailwind Co-op**
+  page has **Players**, **Teams**, **Teleport to boat**, **Help** (built-in Co-op Guide pages),
+  **Request admin help** (on Dedicated servers) and invitations. Press **F8** for the **Sailwind Co-op**
   window (join, reconnect, Teams, Teleport to boat, settings and diagnostics).
 - **Fast in-place reconnect & auto-reconnect:** resume a matching Dedicated world within
   5 minutes without reloading the scene (disconnected Dedicated players keep their character needs
@@ -195,7 +197,7 @@ in the file. The ones most often changed:
 ## Troubleshooting
 
 - **Friends can't connect:** the server and every client need matching SailwindCoop builds
-  (protocol **156**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
+  (protocol **158**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
   firewall; over the internet, forward UDP 7777 and set `PublicEndpoint` in `server.config.json`.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
