@@ -209,6 +209,7 @@
     <Compile Include="..\..\ModApi\ModVesselBodyWatches.cs" Link="ModApi\ModVesselBodyWatches.cs" />
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
     <Compile Include="..\..\Sync\Boats\MooringSpringRebinder.cs" Link="Sync\Boats\MooringSpringRebinder.cs" />
+    <Compile Include="..\..\Sync\World\VesselRelocationMooringPolicy.cs" Link="Sync\World\VesselRelocationMooringPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\ShowroomBoatGuard.cs" Link="Sync\Boats\ShowroomBoatGuard.cs" />
     <Compile Include="..\..\Sync\Boats\VesselBodyHoldTable.cs" Link="Sync\Boats\VesselBodyHoldTable.cs" />
     <Compile Include="..\..\Sync\Items\NativeChopBatch.cs" Link="Sync\Items\NativeChopBatch.cs" />

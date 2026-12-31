@@ -181,7 +181,8 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < checkpointReceipts.Count; i++)
                 receipts.Add(checkpointReceipts[i]);
 
-            var economy = new EconomyEngine(loadedDb, receipts, effectiveCfg.IsSingleCrewMode, readOnlyMode: true);
+            var ports = new PortCatalogService(worldDir);
+            var economy = new EconomyEngine(loadedDb, receipts, effectiveCfg.IsSingleCrewMode, readOnlyMode: true) { Ports = ports };
             var modApi = new ModStateStore(loadedDb, economy, null, receipts, effectiveCfg, null);
             var walTx = WalTransactionService.CreateStandardReplayRouter(loadedDb, null, receipts, economy, modApi, readOnlyMode: true);
             var identity = new IdentityStore(effectiveCfg);
@@ -209,7 +210,7 @@ namespace SailwindCoop.WorldServer
                     host: null,
                     cfg: effectiveCfg,
                     req: inspection,
-                    portCatalogOverride: new PortCatalogService(worldDir),
+                    portCatalogOverride: ports,
                     vesselCatalogOverride: new VesselCatalogService(worldDir),
                     itemCatalogOverride: new ItemCatalogService(worldDir));
             }

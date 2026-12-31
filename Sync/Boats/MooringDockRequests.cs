@@ -67,10 +67,23 @@ namespace SailwindCoop.Sync
         {
             var contexts = Instance?._fleet?.Existing;
             if (contexts == null || body == null) return false;
+            float now = Time.unscaledTime;
             foreach (var context in contexts)
+            {
                 if (context._heldKinematicForMooring == body) return true;
+                if (body.isKinematic && context._heldKinematicForMooring == null &&
+                    context._kinematicHoldDeadline >= 0f &&
+                    context.IsWaitingForDockMooring(now) && context._boundBoat != null &&
+                    SessionGateway.SimulatesBoat(context._boatId) &&
+                    BoatSync.FindBody(context._boundBoat) == body)
+                    return true;
+            }
             return false;
         }
+
+        private bool IsWaitingForDockMooring(float now) =>
+            _pendingHandoverMoorings.Count > 0 ||
+            (_pendingInitialMooringDeadline > 0f && now < _pendingInitialMooringDeadline);
         private static string DockIdentity(GPButtonDockMooring dock)
         {
             if (dock == null) return "";
@@ -452,10 +465,14 @@ namespace SailwindCoop.Sync
             if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(boatIndex)) return;
             _kinematicHoldDeadline = 0f;
             _pendingBerthPose = berthPose;
-            if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
+            Transform targetBoat = boat != null ? boat : _boundBoat;
+            if (TryAttachStarterDockMoorings(targetBoat))
             {
                 _pendingInitialMooringDeadline = 0f;
+                bool hadHold = _heldKinematicForMooring != null;
                 ReleaseMooringKinematicHold();
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
+                FinishPostAttachPhysics(targetBoat, hadHold);
                 return;
             }
             _pendingInitialMooringDeadline = Time.unscaledTime + 6f;
@@ -467,7 +484,18 @@ namespace SailwindCoop.Sync
         {
             if (_pendingInitialMooringDeadline <= 0f) return;
             _pendingInitialMooringDeadline = 0f;
-            if (_pendingHandoverMoorings.Count == 0) ReleaseMooringKinematicHold();
+            Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
+            if (_pendingHandoverMoorings.Count == 0)
+            {
+                bool hadHold = _heldKinematicForMooring != null;
+                ReleaseMooringKinematicHold();
+                if (!hadHold && _boundBoat != null)
+                {
+                    Rigidbody rb = BoatSync.FindBody(_boundBoat);
+                    if (rb != null && rb.isKinematic)
+                        NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+                }
+            }
         }
 
         private void AnchorIfStillUnmoored()
@@ -484,18 +512,35 @@ namespace SailwindCoop.Sync
             Plugin.Logger?.LogWarning("[MooringSync] No dock available, anchored boat=" + _boatId);
         }
 
+        private static bool IsRelocationOrSceneLoading() =>
+            GameState.loadingScenes > 0 || GameState.recovering || VesselRelocationRunner.IsRelocating;
+
         private void TickInitialStarterMooring()
         {
             if (_pendingInitialMooringDeadline <= 0f) return;
             if (!SessionGateway.SimulatesBoat(_boatId))
             {
+                if (Runtime.CoopBehaviour.Instance?.Authority?.IsScopedLeasePending(_boatId) == true)
+                {
+                    float deferNow = Time.unscaledTime;
+                    if (_pendingInitialMooringDeadline < deferNow + 6f)
+                        _pendingInitialMooringDeadline = deferNow + 6f;
+                    return;
+                }
                 _pendingInitialMooringDeadline = 0f;
                 return;
             }
             float now = Time.unscaledTime;
+            if (IsRelocationOrSceneLoading())
+            {
+                if (_pendingInitialMooringDeadline < now + 6f)
+                    _pendingInitialMooringDeadline = now + 6f;
+                return;
+            }
             if (now >= _pendingInitialMooringDeadline)
             {
                 CancelInitialMooring();
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
                 if (_pendingHandoverMoorings.Count == 0) AnchorIfStillUnmoored();
                 return;
             }
@@ -504,8 +549,23 @@ namespace SailwindCoop.Sync
             if (TryAttachStarterDockMoorings(_boundBoat))
             {
                 _pendingInitialMooringDeadline = 0f;
+                bool hadHold = _heldKinematicForMooring != null;
                 ReleaseMooringKinematicHold();
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
+                FinishPostAttachPhysics(_boundBoat, hadHold);
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.RequestImmediateCheckpoint();
             }
+        }
+
+        private static void FinishPostAttachPhysics(Transform boat, bool hadHold)
+        {
+            if (hadHold || boat == null) return;
+            Rigidbody rb = BoatSync.FindBody(boat);
+            if (rb == null) return;
+            if (rb.isKinematic)
+                NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+            else
+                MooringSpringRebinder.RebindForBody(rb);
         }
 
         private bool TryAttachStarterDockMoorings(Transform boat)
@@ -520,11 +580,16 @@ namespace SailwindCoop.Sync
             if (bm == null || bm.ropes == null || bm.ropes.Length == 0) return false;
             PopulateRopesFromMooringSet(bm);
 
+            int ropeCount = 0;
+            for (int i = 0; i < bm.ropes.Length; i++)
+                if (bm.ropes[i] != null) ropeCount++;
+            if (ropeCount == 0) return false;
             int requiredBollards = !string.IsNullOrEmpty(_pendingStarterBerth.FirstBollard) &&
                 !string.IsNullOrEmpty(_pendingStarterBerth.SecondBollard) &&
                 !string.Equals(_pendingStarterBerth.FirstBollard, _pendingStarterBerth.SecondBollard, StringComparison.Ordinal)
                 ? 2
                 : 1;
+            if (requiredBollards > ropeCount) requiredBollards = ropeCount;
             var mooredBollards = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < bm.ropes.Length; i++)
             {
@@ -642,30 +707,43 @@ namespace SailwindCoop.Sync
                 if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
                 return;
             }
-            bool waiting = _pendingHandoverMoorings.Count > 0 ||
-                           (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline);
+            float now = Time.unscaledTime;
+            bool waiting = IsWaitingForDockMooring(now);
             if (!waiting)
             {
                 if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
                 return;
             }
-            float now = Time.unscaledTime;
             // Never re-freeze a boat every 4.5 seconds while a distant target streams in.
             if (_kinematicHoldDeadline < 0f) return;
-            if (_kinematicHoldDeadline == 0f) _kinematicHoldDeadline = now + 4.5f;
-            if (now >= _kinematicHoldDeadline)
+            bool loadingOrRelocating = IsRelocationOrSceneLoading();
+            if (_heldKinematicForMooring != null)
             {
-                ReleaseMooringKinematicHold();
-                if (!_heldKinematicForMooring) _kinematicHoldDeadline = -1f;
+                if (loadingOrRelocating)
+                {
+                    if (_kinematicHoldDeadline > 0f && _kinematicHoldDeadline < now + 4.5f)
+                        _kinematicHoldDeadline = now + 4.5f;
+                    return;
+                }
+                if (_kinematicHoldDeadline > 0f && now >= _kinematicHoldDeadline)
+                {
+                    ReleaseMooringKinematicHold();
+                    if (!_heldKinematicForMooring) _kinematicHoldDeadline = -1f;
+                }
                 return;
             }
             Rigidbody rb = BoatSync.FindBody(_boundBoat);
-            if (rb != null && !rb.isKinematic && !VesselBodyHoldTable.Instance.IsHeld(rb) &&
-                !ShipyardSync.HoldsPierBody(rb))
+            if (rb == null || VesselBodyHoldTable.Instance.IsHeld(rb) || ShipyardSync.HoldsPierBody(rb))
+                return;
+            BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
+            if (!loadingOrRelocating && localItems != null && !localItems.SafeToEnableBoatPhysics())
+                return;
+            if (rb.isKinematic || rb.velocity.sqrMagnitude < 0.25f)
             {
-                if (rb.velocity.sqrMagnitude < 0.25f)
+                _heldKinematicForMooring = rb;
+                _kinematicHoldDeadline = now + 4.5f;
+                if (!rb.isKinematic)
                 {
-                    _heldKinematicForMooring = rb;
                     rb.velocity = Vector3.zero;
                     rb.angularVelocity = Vector3.zero;
                     rb.isKinematic = true;

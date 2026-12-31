@@ -677,7 +677,8 @@ namespace SailwindCoop.Runtime
                     {
                         float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
                         bool targetAnchorSet = msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set;
-                        bool weSimulate = Authority == null || !SessionGateway.IsConnected() || Authority.SimulatesBoat(msg.BoatIndex);
+                        uint targetGen = msg.Manifest != null ? msg.Manifest.Generation : 0u;
+                        bool weSimulate = VesselRelocationRunner.CanSimulateBoatForRelocation(this, msg.BoatIndex, targetGen);
                         if (stayAboard)
                         {
                             if (!weSimulate && SessionGateway.DrivesRemoteBoat(msg.BoatIndex))
@@ -692,7 +693,8 @@ namespace SailwindCoop.Runtime
                                 destinationPortIndex: msg.DestinationPortIndex,
                                 anchorSet: targetAnchorSet,
                                 anchorLength: targetAnchorLen,
-                                recoveryRequestId: msg.RequestId);
+                                recoveryRequestId: msg.RequestId,
+                                targetGeneration: targetGen);
                             BoatLocator.ForceRescan();
                             break;
                         }
@@ -721,14 +723,29 @@ namespace SailwindCoop.Runtime
                         VesselRelocationRunner.ApplyWater(this, msg.BoatIndex, dmg, plan);
                         Boats?.SnapSlavedVesselImmediate(msg.BoatIndex, msg.RealPos, msg.Rot);
                         if (deck != null) Items?.ApplyHandoverDeckItems(hull, deck, out _, restoreVelocity: true);
-                        VesselRelocationRunner.FinishMooring(this, body, hull, msg.BoatIndex, msg.RealPos,
-                            weSimulate && usedPierBerth, ropes, anchorCtrl, targetAnchorSet, targetAnchorLen,
-                            weSimulate && usedPierBerth ? VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex) : null);
                         if (weSimulate)
                         {
                             AnchorSync.Instance?.InvalidateHull(msg.BoatIndex);
                             MooringSync.Instance?.InvalidateHull(msg.BoatIndex);
-                            Dedicated?.Bubbles?.RequestImmediateCheckpoint();
+                            Rigidbody syncRb = body.GetComponent<Rigidbody>();
+                            if (syncRb != null && !syncRb.isKinematic)
+                            {
+                                syncRb.velocity = Vector3.zero;
+                                syncRb.angularVelocity = Vector3.zero;
+                            }
+                        }
+                        VesselRelocationRunner.FinishMooring(this, body, hull, msg.BoatIndex, msg.RealPos,
+                            weSimulate && usedPierBerth, ropes, anchorCtrl, targetAnchorSet, targetAnchorLen,
+                            weSimulate && usedPierBerth ? VesselRelocationRunner.FindRecoveryPortByIndex(msg.DestinationPortIndex) : null,
+                            targetGeneration: targetGen);
+                        if (weSimulate)
+                        {
+                            Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(msg.BoatIndex);
+                            Rigidbody postSyncRb = body.GetComponent<Rigidbody>();
+                            if (postSyncRb != null && !postSyncRb.isKinematic)
+                                MooringSpringRebinder.RebindForBody(postSyncRb);
+                            if (Mooring?.HasPendingInitialOrHandoverMooring(msg.BoatIndex) != true)
+                                Dedicated?.Bubbles?.RequestImmediateCheckpoint();
                         }
 
                     }

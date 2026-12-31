@@ -235,8 +235,12 @@ namespace SailwindCoop.WorldServer
                 facts.VesselId = new Guid(reader.ReadBytes(16));
                 facts.BoatIndex = reader.ReadUInt16();
                 facts.PreviousGeneration = reader.ReadUInt32();
-                facts.Placement = new VesselSpawnPlan(ReadVector(reader), ReadRotation(reader), reader.ReadBoolean(),
-                    reader.ReadSingle(), reader.ReadBoolean(), false, port);
+                Vector3 pos = ReadVector(reader);
+                Quaternion rot = ReadRotation(reader);
+                bool anchorSet = reader.ReadBoolean();
+                float anchorLength = reader.ReadSingle();
+                bool needsInitialDockMooring = reader.ReadBoolean();
+                facts.Placement = new VesselSpawnPlan(pos, rot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, port);
                 int sources = WalFactsCodec.ReadCheckedCount(reader, stream, MaxSources, 20, "recovery mooring sources");
                 facts.InboundRemaining = new DurableRescueFacts.MooringState[sources];
                 for (int i = 0; i < sources; i++)

@@ -366,7 +366,7 @@ namespace SailwindCoop.WorldServer
                 // Let the recovering client detach and apply the personal receipt first.
                 // Its hull notification is queued on the same ordered lane; observers see
                 // the ordinary hull projection without receiving anyone's private receipt.
-                if (movement != null) PublishDurableVesselRecovery(vessel, actorOnMarket: s.SessionId);
+                if (movement != null) PublishDurableVesselRecovery(vessel, shore.PortIndex, actorOnMarket: s.SessionId);
                 StepClustering(logic, forceRun: true);
                 BroadcastCrewRosterToAllPlaying();
             }

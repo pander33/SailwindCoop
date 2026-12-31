@@ -9890,7 +9890,8 @@ internal static partial class Program
                     Assert(WorldPortCatalog.FindNearestPort(aliceVr.RealPos, out PortCatalogEntry recPort, out float recDist) &&
                            recPort.PortIndex == 9 && recDist < 500f,
                         "Expected recovered vessel placed near Dragon Cliffs (Port 9)");
-                    Assert(aliceVr.AnchorSet && aliceVr.WaterLevel == 0f, "Recovered vessel must drop anchor and bail bilge water");
+                    Assert(aliceVr.NeedsInitialDockMooring && !aliceVr.AnchorSet && aliceVr.WaterLevel == 0f,
+                        "Recovered vessel must moor at free pier berth and bail bilge water");
 
                     host.DrainAndSave();
                 }
@@ -13058,14 +13059,59 @@ internal static partial class Program
                     "Buying Dhow #10 in Neverdin when #10 is unowned FOR SALE must skip Berth 0 and use Berth 1 (8.1m across pier)");
 
                 VesselSpawnPlan jongPlan = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 70, -0.6f, Quaternion.identity);
+                Assert(!jongPlan.UsedPierBerth && jongPlan.AnchorSet && !jongPlan.NeedsInitialDockMooring,
+                    "Large Jong (28m clearance > 23m) recovery must fall back to harbour anchorage");
                 var jongVr = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), 1000, 1u, 70, Guid.Empty, Guid.Empty, 45000, jongPlan);
                 symDb.Vessels[jongVr.VesselId] = jongVr;
-                VesselSpawnPlan dhowAfterJong = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 10, -0.6f, Quaternion.identity);
-                Assert(DistXz(dhowAfterJong.RealPos, jongVr.RealPos) >= 28f,
-                    "Dhow anchorage after Jong must respect symmetric 28m clearance (got " + DistXz(dhowAfterJong.RealPos, jongVr.RealPos).ToString("F2") + "m)");
+
                 VesselSpawnPlan jongSelfRecover = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 70, -0.6f, Quaternion.identity, excludeVesselId: jongVr.VesselId);
                 Assert(DistXz(jongSelfRecover.RealPos, jongVr.RealPos) < 0.01f,
                     "Recovering a vessel already at slot 0 with excludeVesselId must not treat itself as an obstacle");
+
+                VesselSpawnPlan dhowPierPlan = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 10, -0.6f, Quaternion.identity);
+                Assert(dhowPierPlan.UsedPierBerth && dhowPierPlan.NeedsInitialDockMooring && !dhowPierPlan.AnchorSet &&
+                       dhowPierPlan.PierBerth.FirstBollard == neverdinBerths[1].FirstBollard,
+                    "Recovering Dhow in Neverdin when #10 is unowned FOR SALE must pick free pier Berth 1 instead of anchorage");
+
+                // Medium hull (Brig #50, 14m pier radius) must stay >= 14m clear of unowned FOR SALE Dhow #10 at Berth 0 (skipping Berth 1 at 8.1m).
+                VesselSpawnPlan brigNeverdinPlan = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 50, -0.6f, Quaternion.identity);
+                Assert(DistXz(brigNeverdinPlan.RealPos, neverdinBerths[0].BoatPos) >= 14f,
+                    "Brig recovering to Neverdin must stay >= 14m clear of unowned FOR SALE Dhow #10 at Berth 0 (got " +
+                    DistXz(brigNeverdinPlan.RealPos, neverdinBerths[0].BoatPos).ToString("F2") + "m)");
+
+                // Anchorage fallback must also stay clear of unowned FOR SALE starter showcase hulls (Siren Song Cog #40).
+                WorldPortCatalog.TryGetPort(18, out PortCatalogEntry sirenSongPort);
+                var sirenSongBerths = VesselSpawnService.GetRegionStarterBerths(2);
+                VesselSpawnPlan jongSirenSong = VesselSpawnService.PlanRecoveryAnchorage(symDb, sirenSongPort, 70, -0.6f, Quaternion.identity);
+                Assert(!jongSirenSong.UsedPierBerth && jongSirenSong.AnchorSet &&
+                       DistXz(jongSirenSong.RealPos, sirenSongBerths[0].BoatPos) >= 28f,
+                    "Jong anchorage at Siren Song must stay >= 28m clear of unowned FOR SALE Cog #40 (got " +
+                    DistXz(jongSirenSong.RealPos, sirenSongBerths[0].BoatPos).ToString("F2") + "m)");
+
+                // Symmetric pier clearance: a small Dhow (6.5m) must respect a parked medium Brig's 14m pier radius.
+                var parkedBrig = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), 1005, 1u, 50, Guid.Empty, Guid.Empty, 0,
+                    new VesselSpawnPlan(neverdinBerths[0].BoatPos, neverdinBerths[0].BoatRot, false, 0f, true, true, 2, neverdinBerths[0]));
+                symDb.Vessels[parkedBrig.VesselId] = parkedBrig;
+                symDb.VesselByBoatIndex[10] = parkedBrig.VesselId; // silence FOR SALE check to isolate parked Brig check
+                VesselSpawnPlan dhowNextToBrig = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 10, -0.6f, Quaternion.identity);
+                Assert(DistXz(dhowNextToBrig.RealPos, parkedBrig.RealPos) >= 14f,
+                    "Small Dhow recovery must respect parked Brig's 14m pier radius (got " +
+                    DistXz(dhowNextToBrig.RealPos, parkedBrig.RealPos).ToString("F2") + "m)");
+                symDb.VesselByBoatIndex.Remove(10);
+                symDb.Vessels.Remove(parkedBrig.VesselId);
+
+                for (int b = 0; b < neverdinBerths.Length; b++)
+                {
+                    var blocker = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), (ushort)(1010 + b), 1u, 10, Guid.Empty, Guid.Empty, 0,
+                        new VesselSpawnPlan(neverdinBerths[b].BoatPos, neverdinBerths[b].BoatRot, false, 0f, true, true, 2, neverdinBerths[b]));
+                    symDb.Vessels[blocker.VesselId] = blocker;
+                }
+
+                VesselSpawnPlan dhowAfterJong = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 10, -0.6f, Quaternion.identity);
+                Assert(!dhowAfterJong.UsedPierBerth && dhowAfterJong.AnchorSet && !dhowAfterJong.NeedsInitialDockMooring,
+                    "Dhow recovery must fall back to anchorage once all pier berths are occupied");
+                Assert(DistXz(dhowAfterJong.RealPos, jongVr.RealPos) >= 28f,
+                    "Dhow anchorage after Jong must respect symmetric 28m clearance (got " + DistXz(dhowAfterJong.RealPos, jongVr.RealPos).ToString("F2") + "m)");
             }
         }
 

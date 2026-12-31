@@ -149,10 +149,11 @@ internal static partial class Program
             var vessel = resumed.Database.Vessels[targetId];
             var source = resumed.Database.Vessels[sourceId];
             Assert(resumed.Database.LastOperationId == committed && vessel.Generation == targetGeneration + 1 &&
-                   vessel.WaterLevel == 0f && vessel.AnchorSet &&
+                   vessel.WaterLevel == 0f && vessel.NeedsInitialDockMooring && !vessel.AnchorSet && vessel.AnchorLength == 0f &&
+                   VesselSpawnService.TryIdentifyPierBerth(vessel.RealPos, out _) &&
                    source.Moorings.Count == 1 && source.Moorings[0].TargetDockId == 99 &&
                    resumed.Database.Players[identity.PlayerId].LastVisitedPort == 9,
-                "replay must apply the exact accepted player, vessel generation and mooring state");
+                "replay must apply the exact accepted player, vessel generation, pier berth mooring and retained links");
             AuthenticateModClient(resumed, resumedWire, 55u, identity, "Rescue", Array.Empty<ModRegistrationRecord>(), out bool reject);
             Assert(!reject, "requester reconnects under a new NetId");
             var replacementSession = resumed.Sessions.ById[55u];

@@ -363,6 +363,11 @@ namespace SailwindCoop.Sync
         {
             if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                 return;
+            if (GameState.recovering || GameState.loadingScenes > 0 || VesselRelocationRunner.IsRelocatingBoat(boatIndex))
+            {
+                if (item.ScopedGrant) item.ScopedGrantedAt = Time.unscaledTime;
+                return;
+            }
             item.WaitElapsed += dt;
             if (item.ScopedGrant)
             {
@@ -646,12 +651,21 @@ namespace SailwindCoop.Sync
         {
             MooringSync.Instance?.InvalidateHull(snap.BoatIndex);
             MooringSync.Instance?.ApplyHandoverMoorings(snap.BoatIndex, snap.Moorings);
-            if ((snap.Moorings == null || snap.Moorings.Length == 0) &&
-                snap.Anchor?.Set != true && snap.LinearVel.sqrMagnitude <= 1f &&
-                _bubbles != null && _bubbles.TryGetKnownVesselState(snap.BoatIndex, out VesselManifestDto manifest) &&
-                manifest.NeedsInitialDockMooring)
+            if (_bubbles != null && _bubbles.TryGetKnownVesselState(snap.BoatIndex, out VesselManifestDto manifest) &&
+                manifest != null && manifest.NeedsInitialDockMooring)
             {
-                MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos);
+                Vector3 delta = snap.RealPos - manifest.RealPos;
+                bool atManifestBerth = delta.x * delta.x + delta.z * delta.z <= 9f;
+                bool unmooredAndStill = (snap.Moorings == null || snap.Moorings.Length == 0) &&
+                    snap.Anchor?.Set != true && snap.LinearVel.sqrMagnitude <= 1f;
+                if (unmooredAndStill && atManifestBerth)
+                {
+                    MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos);
+                }
+                else
+                {
+                    _bubbles.ClearNeedsInitialDockMooring(snap.BoatIndex);
+                }
             }
         }
 
