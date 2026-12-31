@@ -29,7 +29,7 @@ namespace SailwindCoop.WorldServer
         private readonly List<string> _waiting = new List<string>();
         private Dictionary<Guid, Seen> _ships;
         private Dictionary<Guid, Guid> _crews;
-        private bool _failed;
+        private bool _failed, _exists;
 
         /// <summary>The admin action that causes what is written now, or empty.</summary>
         internal string Operation { get; set; } = "";
@@ -118,11 +118,11 @@ namespace SailwindCoop.WorldServer
 
         internal void Flush()
         {
-            if (_waiting.Count == 0) return;
+            if (_waiting.Count == 0 && _exists) return;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_file));
-                byte[] bytes = Encoding.UTF8.GetBytes(string.Join("\n", _waiting) + "\n");
+                byte[] bytes = Encoding.UTF8.GetBytes(string.Concat(_waiting.Select(line => line + "\n")));
                 var info = new FileInfo(_file);
                 if (info.Exists && info.Length > 0 && info.Length + bytes.Length > _maxBytes)
                 {
@@ -132,7 +132,7 @@ namespace SailwindCoop.WorldServer
                 }
                 using (var stream = new FileStream(_file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (stream.Length > 0)
+                    if (stream.Length > 0 && bytes.Length > 0)
                     {
                         // A crash may have cut the last line. Keep it from swallowing the next one.
                         stream.Seek(-1, SeekOrigin.End);
@@ -141,6 +141,7 @@ namespace SailwindCoop.WorldServer
                     stream.Write(bytes, 0, bytes.Length);
                 }
                 _waiting.Clear();
+                _exists = true;
                 _failed = false;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException)

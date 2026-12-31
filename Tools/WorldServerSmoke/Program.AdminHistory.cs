@@ -37,7 +37,7 @@ internal static partial class Program
             var ship = WorkflowBoat(db, NearSunspire(100), "Anna", 0);
             boat = ship.VesselId;
             host.Tick(host.ClockMs);
-            Assert(HistoryRows(file).Count == 0, "the first look only remembers");
+            Assert(File.Exists(file) && HistoryRows(file).Count == 0, "the first look only remembers, and the panel sees that there is a history");
 
             uint net = AuthenticateModClient(host, wire, 80, IdentityCrypto.GenerateIdentity(), "Eve\nX", null, out bool denied, gameVersion: "1.0.3");
             Assert(!denied && net != 0, "player");
