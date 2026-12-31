@@ -441,9 +441,23 @@ namespace SailwindCoop.Sync
             }
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
+            if (SessionGateway.IsDedicatedPlaying && !IsHandConsumable(item))
+            {
+                // A plank nailed to the hull, an unpacked bundle or a cut pallet is not eaten from
+                // the hand, so the leader refuses the interaction form. Send the plain removal, which
+                // the server checks against the item's owner. A refused item comes back from the world.
+                if (SessionGateway.IsBubbleMember() && !_hostIds.Contains(e.InstanceId)) return;
+                SessionGateway.Send(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = e.InstanceId, PrefabIndex = e.PrefabIndex },
+                    LiteNetLib.DeliveryMethod.ReliableOrdered);
+                Remember("out use up #" + e.Index + " '" + item.name + "'");
+                return;
+            }
             SendRequest(e, ItemAction.Consume, reliable: true);
             Remember("out consume #" + e.Index + " '" + item.name + "'");
         }
+
+        // The holder's own use of these items does not depend on who owns them.
+        private static bool IsHandConsumable(ShipItem item) => item is ShipItemFood || item is ShipItemFishingHook;
 
         /// <summary>
         /// A hammer (un)nailed a TARGET item locally (chosen by the local player's own pointer). The

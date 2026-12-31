@@ -1009,6 +1009,7 @@ namespace SailwindCoop.Sync
             }
             if (entry.Body != null)
             {
+                BoatColorsCompat.ReleaseClone(entry.Body);
                 entry.Body.SetActive(false);
                 UnityEngine.Object.Destroy(entry.Body);
             }

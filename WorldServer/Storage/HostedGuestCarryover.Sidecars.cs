@@ -287,6 +287,8 @@ namespace SailwindCoop.WorldServer
         private static bool TryTranslateBoatKey(Work w, string key, out string translated)
         {
             translated = key;
+            // Vessel IDs do not change when a ship is carried over.
+            if (ServerModCompatCoordinator.TryReadVesselKey(key, out Guid vessel)) return w.CarriedBoats.Contains(vessel);
             if (!ServerModCompatCoordinator.TryFindBoatNumber(key, out int start, out int end, out ushort old) ||
                 !w.BoatIndex.TryGetValue(old, out ushort index) ||
                 !w.CarriedBoats.Contains(w.Fresh.VesselByBoatIndex[index])) return false;

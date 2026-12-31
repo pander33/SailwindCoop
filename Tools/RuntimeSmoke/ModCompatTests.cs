@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
@@ -174,6 +175,79 @@ internal static class ModCompatTests
                     "BetterPorts must reset the dock projection at teardown and leave occupancy to WorldServer");
             }
         });
+
+        test("Dedicated native load waits for staged prefab registration before invoking the menu", () =>
+        {
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var coop = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var move = coop.NestedTypes.Single(t => t.Name.StartsWith("<LoadDedicatedBootstrapWorld>"))
+                .Methods.Single(m => m.Name == "MoveNext");
+            var calls = move.Body.Instructions.Select(i => i.Operand).OfType<Mono.Cecil.MethodReference>()
+                .Select(m => m.Name).ToList();
+            int guard = calls.IndexOf("MissingStagedPrefab");
+            assert(guard >= 0 && calls.IndexOf("MissingScenePrefab") > guard &&
+                calls.IndexOf("TryStartDedicatedScene") > guard, "an empty slot can reach SaveLoadManager.LoadGame");
+            var synth = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            var end = synth.Methods.Single(m => m.Name == "OnJoinBootstrapEnd" && m.Parameters.Count == 4);
+            assert(end.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r &&
+                r.Name == "get_StagedPrefabIndices"), "the guard has no staged items to check");
+        });
+
+        test("Planks, bundles and canvas packs used by a follower leave as an owner-checked removal", () =>
+        {
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            Mono.Cecil.MethodDefinition Method(string name) => items.Methods.Single(m => m.Name == name);
+            List<string> Calls(Mono.Cecil.MethodDefinition m) => m.Body.Instructions.Select(i => i.Operand)
+                .OfType<Mono.Cecil.MethodReference>().Select(m => m.Name).ToList();
+            var hand = Method("IsHandConsumable").Body.Instructions.Select(i => i.Operand)
+                .OfType<Mono.Cecil.TypeReference>().Select(t => t.Name).ToList();
+            assert(hand.Contains("ShipItemFood") && hand.Contains("ShipItemFishingHook"), "food and hooks are used from the hand");
+            var notify = Calls(Method("NotifyConsume"));
+            int split = notify.IndexOf("IsHandConsumable"), plain = notify.IndexOf("Send"), interaction = notify.IndexOf("SendRequest");
+            assert(split >= 0 && plain > split && interaction > plain, "a nailed plank is still sent as a hand interaction the leader refuses");
+            assert(items.Methods.Any(m => m.HasBody && m.Name != "NotifyConsume" && Calls(m).Contains("IsHandConsumable")),
+                "sender and leader must share one rule");
+        });
+
+        test("The missing item message comes before the general scene start timeout", () => Program.WithRuntimeAssembly(dll =>
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            float wait = (float)dll.GetType("SailwindCoop.Runtime.CoopBehaviour", true).GetField("PrefabWaitSeconds", flags).GetRawConstantValue();
+            double start = (double)dll.GetType("SailwindCoop.Net.ScopedJoinTiming", true).GetField("SceneStartSeconds", flags).GetRawConstantValue();
+            assert(wait > 0f && wait <= start - 2, "the join ends with a general timeout and never names the item");
+        }));
+
+        test("Cloned ships keep their paint for a new hull and leave no slot names in the save", () => Program.WithRuntimeAssembly(dll =>
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+            var type = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
+            var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
+            object Call(string method, params object[] args) => type.GetMethod(method, flags).Invoke(null, args);
+            var kept = (System.Collections.IDictionary)type.GetField("_vesselPaint", flags).GetValue(null);
+            object Queue(string key)
+            {
+                object msg = Activator.CreateInstance(packet);
+                packet.GetField("Key").SetValue(msg, key);
+                Call("QueueColor", msg, 1f);
+                return msg;
+            }
+            string ship = "vessel:" + Guid.NewGuid().ToString("N") + " hull";
+            Queue("BOAT dhow small (10) hull");
+            Queue(ship);
+            object last = Queue(ship);
+            assert(kept.Count == 1 && kept[ship] == last, "a ship returned from storage needs its last colour");
+            Call("Reset");
+            assert(kept.Count == 0, "paint of the previous world must not survive the session");
+            assert((string)Call("WithoutClones", "BOAT dhow small (10) hull=#1,BOAT dhow small (10)_CoopClone_10000 hull=#2,BOAT dhow small (10) trim=#3,") ==
+                "BOAT dhow small (10) hull=#1,BOAT dhow small (10) trim=#3,", "stock paint stays, clone names go");
+
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var calls = plugin.MainModule.GetType("SailwindCoop.Sync.BoatColorsCompat").Methods.Single(m => m.Name == "CacheClone")
+                .Body.Instructions.Select(i => i.Operand).OfType<Mono.Cecil.MethodReference>().Select(m => m.Name).ToList();
+            assert(calls.IndexOf("UseTemplateDefaults") > calls.IndexOf("Invoke") && calls.IndexOf("Invoke") >= 0,
+                "a new ship must not wear the paint of the ship it was copied from");
+        }));
 
         test("a joining client's save names the Shipyard Expansion version its boats were made with", () =>
         {

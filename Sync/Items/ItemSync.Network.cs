@@ -504,7 +504,7 @@ namespace SailwindCoop.Sync
             // Access ownership and physical possession are independent. Never move or consume
             // another player's currently held copy (including the local leader's pointer).
             if (e.ParkedRemoteHand || (e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
-                (physicalConsume && (!(e.Item is ShipItemFood || e.Item is ShipItemFishingHook) || e.HolderNetId != actor)) ||
+                (physicalConsume && (!IsHandConsumable(e.Item) || e.HolderNetId != actor)) ||
                 (e.InventorySlot >= 0 && msg.Action != ItemAction.Inventory) ||
                 (msg.Action == ItemAction.Inventory && (msg.InventorySlot < -1 || msg.InventorySlot >= 5 ||
                     (msg.InventorySlot >= 0 && e.HolderNetId != actor))))
@@ -1058,6 +1058,25 @@ namespace SailwindCoop.Sync
         {
             if(QuarantineBlocks(msg.InstanceId,msg.Revision))return;
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
+            // Scoped replay runs as a provisional member before the host manifest.
+            // Promotion can discard the queued puppet pose. Preserve the mod's
+            // geometry separately so the first simulator doesn't publish an empty bed.
+            if (msg.Details?.Hammock != null &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.IsApplyingJoinCatchUp(fromPeer) == true &&
+                !_tombstones.Contains(msg.InstanceId))
+            {
+                var known = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                if (known == null || known.Revision <= msg.Revision)
+                {
+                    var item = known?.Item;
+                    if (item == null) item = FindLiveItem(msg.InstanceId, msg.PrefabIndex);
+                    if (item != null && item.held == null && (msg.Details.Hammock.Length == 0 || item.nailed))
+                    {
+                        HangingHammocksCompat.Apply(item, msg.Details.Hammock);
+                        Plugin.Logger?.LogDebug("[HangingHammocks] Staged geometry for #" + msg.InstanceId);
+                    }
+                }
+            }
             if (TryApplyItemState(msg) != ItemApplyStatus.Applied) QueueState(msg);
         }
         private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false,

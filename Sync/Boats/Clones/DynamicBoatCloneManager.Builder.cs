@@ -57,6 +57,7 @@ namespace SailwindCoop.Sync
                 if (clonedSaveable == null)
                     throw new InvalidOperationException("Prototype hull missing SaveableObject.");
                 ClearBoatPhysicsPaused(clonedSaveable);
+                BoatColorsCompat.CacheClone(clonedSaveable, proto.PrefabIndex, cloneSceneIndex);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
                 ResetSaveableFlags(clonedSaveable);
@@ -372,6 +373,7 @@ namespace SailwindCoop.Sync
                 // A live template can be held by Showroom or BoatSync. Instantiate
                 // copies the disabled switcher and its public paused flag too.
                 ClearBoatPhysicsPaused(clonedSaveable);
+                BoatColorsCompat.CacheClone(clonedSaveable, templatePrefabIndex, cloneSceneIndex);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
                 ResetSaveableFlags(clonedSaveable);

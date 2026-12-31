@@ -44,6 +44,7 @@ namespace SailwindCoop.Sync
         private static BoatMooringRopes _admittingRopes;
         internal static void Apply(Harmony harmony)
         {
+            ShipyardExpansionRig.PreservePartTemplate();
             var hooks = new PatchHookCatalog();
             _pierHooksReady = hooks.Install(typeof(Shipyard), "MoveShip",
                 new[] { typeof(Transform), typeof(Transform), typeof(bool), typeof(bool) },

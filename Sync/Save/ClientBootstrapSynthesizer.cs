@@ -270,6 +270,7 @@ namespace SailwindCoop.Sync
         public string LastError { get; private set; } = "";
         public bool SkipDiskStage { get; set; }
         public byte[] LastSynthesizedSaveBytes { get; private set; }
+        internal HashSet<int> StagedPrefabIndices { get; } = new HashSet<int>();
         internal string StagedLoadPath { get; private set; }
         internal string StagedSlotTargetPath { get; private set; }
         internal LocalInstanceSlot.Lease ProfileLease { get; private set; }
@@ -774,6 +775,7 @@ namespace SailwindCoop.Sync
             PrepareReceiptBook(decoded, ownerSource?.tradeReceipts ?? legacyGuestSource?.Snapshot.TradeReceipts, skipDiskStage);
 
             LastSynthesizedSaveBytes = null;
+            StagedPrefabIndices.Clear();
             // Embedded hosting and in-place reconnect already have a scene to reconcile.
             if (!skipDiskStage)
             {
@@ -791,6 +793,11 @@ namespace SailwindCoop.Sync
                     else if (legacyGuestSource != null)
                         legacyGuestSource.Snapshot.ApplyTo(synthesizedContainer);
                     synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource, ReceiptBook);
+                    // Only the native loader's input matters here. Items deferred to
+                    // later scene projection need not be present on the title screen.
+                    if (synthesizedContainer.savedPrefabs != null)
+                        foreach (var row in synthesizedContainer.savedPrefabs)
+                            if (row != null) StagedPrefabIndices.Add(row.prefabIndex);
                     _deferredSceneItems = deferred;
                 }
                 catch (Exception e)

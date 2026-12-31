@@ -1402,6 +1402,8 @@ namespace SailwindCoop.Runtime
             // only reports Unity progress for this ticket and never changes
             // retry state or promotes the staged scene.
             bool requested = false;
+            float prefabDeadline = Time.realtimeSinceStartup + PrefabWaitSeconds;
+            int? waitingFor = null;
             while (OwnsDedicatedAttempt(session, target, ticket) && session.IsCurrentJoin(ticket))
             {
                 if (GameState.playing && !GameState.currentlyLoading)
@@ -1414,12 +1416,40 @@ namespace SailwindCoop.Runtime
                     session.NotifyWorldSceneStarted(ticket);
                 else if (!requested)
                 {
+                    // Viking Horn and MusicMod register asynchronously. An empty
+                    // directory slot aborts the native LoadGame coroutine permanently.
+                    if (!preserveOwnWorld && MissingStagedPrefab(session.Bootstrap) is int missing)
+                    {
+                        if (waitingFor != missing)
+                            Plugin.Logger.LogInfo("[Dedicated] Waiting for item prefab #" + missing);
+                        waitingFor = missing;
+                        if (Time.realtimeSinceStartup >= prefabDeadline)
+                        {
+                            session.MissingScenePrefab(ticket, missing);
+                            yield break;
+                        }
+                        yield return null;
+                        continue;
+                    }
                     requested = TryStartDedicatedScene(slot);
                     if (OwnsDedicatedAttempt(session, target, ticket) && GameState.currentlyLoading)
                         session.NotifyWorldSceneStarted(ticket);
                 }
                 yield return null;
             }
+        }
+
+        // The session ends an unstarted load after SceneStartSeconds with a general message.
+        // Stop earlier, so the player learns which item is missing.
+        private const float PrefabWaitSeconds = (float)ScopedJoinTiming.SceneStartSeconds - 3f;
+
+        private static int? MissingStagedPrefab(ClientBootstrapSynthesizer bootstrap)
+        {
+            var directory = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.directory : null;
+            foreach (int slot in bootstrap.StagedPrefabIndices)
+                if (directory == null || (uint)slot >= (uint)directory.Length || directory[slot] == null)
+                    return slot;
+            return null;
         }
 
         private bool TryStartDedicatedScene(int slot)
