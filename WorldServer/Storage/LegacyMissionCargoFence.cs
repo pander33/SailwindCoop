@@ -35,12 +35,33 @@ namespace SailwindCoop.WorldServer
         internal static void Record(WorldDatabase db, uint[] retired)
         {
             if (retired.Length == 0) return;
-            var ids = new SortedSet<uint>(retired);
-            if (db.Sidecars.TryGetValue(Key, out byte[] bytes))
-            {
-                Validate(bytes);
-                for (int i = 0; i < bytes.Length; i += sizeof(uint)) ids.Add(ReadId(bytes, i));
-            }
+            SortedSet<uint> ids = Read(db);
+            ids.UnionWith(retired);
+            Write(db, ids);
+        }
+
+        /// <summary>An admin made them cargo of an open mission again.</summary>
+        internal static void Release(WorldDatabase db, IEnumerable<uint> released)
+        {
+            SortedSet<uint> ids = Read(db);
+            int before = ids.Count;
+            ids.ExceptWith(released);
+            if (ids.Count == before) return;
+            if (ids.Count == 0) db.Sidecars.Remove(Key);
+            else Write(db, ids);
+        }
+
+        private static SortedSet<uint> Read(WorldDatabase db)
+        {
+            var ids = new SortedSet<uint>();
+            if (!db.Sidecars.TryGetValue(Key, out byte[] bytes)) return ids;
+            Validate(bytes);
+            for (int i = 0; i < bytes.Length; i += sizeof(uint)) ids.Add(ReadId(bytes, i));
+            return ids;
+        }
+
+        private static void Write(WorldDatabase db, SortedSet<uint> ids)
+        {
             using var stream = new MemoryStream(ids.Count * sizeof(uint));
             using var writer = new BinaryWriter(stream);
             foreach (uint id in ids) writer.Write(id);

@@ -38,6 +38,7 @@ namespace SailwindCoop.WorldServer
             "items.move",
             "items.delete.offline",
             "items.trash",
+            "missions.v1",
             "sweep.preview",
             "batch.v1",
             "houses.v1",
@@ -80,6 +81,7 @@ namespace SailwindCoop.WorldServer
                 case "dice":
                 case "attention":
                 case "trash":
+                case "mission":
                     return true;
                 default:
                     return false;
@@ -246,6 +248,8 @@ namespace SailwindCoop.WorldServer
                     return DiceAdmin(db, host, req);
                 case "trash":
                     return ItemTrashAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                case "mission":
+                    return MissionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 case "attention":
                     return AttentionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 default:

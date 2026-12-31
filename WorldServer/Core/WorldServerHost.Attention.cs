@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
                 case "vessel_sunk": return "rescue_bundle";
                 case "vessel_flooding": return "drain";
                 case "item_lost": return "move";
+                case "mission_blocked": return "";
                 default: return "quarantine";
             }
         }
@@ -51,6 +52,7 @@ namespace SailwindCoop.WorldServer
             var rows = new List<Row>();
             AddVesselProblems(rows, db, host, cfg, ports, vesselCatalog);
             AddLostItems(rows, db, ports, vesselCatalog, itemCatalog);
+            AddBlockedMissions(rows, db, host, cfg, itemCatalog);
 
             var counts = new Row();
             foreach (Row row in rows)
@@ -58,7 +60,7 @@ namespace SailwindCoop.WorldServer
                 string code = (string)row["code"];
                 counts[code] = counts.TryGetValue(code, out object n) ? (int)n + 1 : 1;
             }
-            // Both lists are already in the order of ship numbers and item IDs; the sort is stable.
+            // The lists are already in the order of ship numbers and item IDs; the sort is stable.
             rows = rows.OrderByDescending(r => (int)r["severity"]).ToList();
             bool truncated = rows.Count > AttentionMaxRows;
             if (truncated) rows.RemoveRange(AttentionMaxRows, rows.Count - AttentionMaxRows);
@@ -70,7 +72,7 @@ namespace SailwindCoop.WorldServer
             bool placed = pos.HasValue && IsFinite(pos.Value);
             return new Row
             {
-                ["code"] = code, ["severity"] = AttentionSeverity(code), ["entity"] = code == "item_lost" ? "item" : "vessel",
+                ["code"] = code, ["severity"] = AttentionSeverity(code), ["entity"] = code == "item_lost" ? "item" : code == "mission_blocked" ? "mission" : "vessel",
                 ["id"] = id, ["title"] = title ?? "", ["boat"] = boat, ["owner"] = owner ?? "",
                 ["other"] = null, ["otherId"] = "", ["also"] = Array.Empty<string>(),
                 ["x"] = placed ? (object)pos.Value.x : null, ["y"] = placed ? (object)(double)pos.Value.y : null,

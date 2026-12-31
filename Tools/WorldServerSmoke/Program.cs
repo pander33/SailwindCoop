@@ -569,6 +569,8 @@ internal static partial class Program
             return RunPaidBodyLocalFixture(args[1]);
         if (args.Length == 2 && args[0] == "--make-native-onsen-fixture")
             return MakeNativeOnsenRollbackFixture(args[1]);
+        if (args.Length == 1 && args[0].StartsWith("--lose-mission-crate=", StringComparison.Ordinal))
+            return LoseMissionCrate(args[0].Substring("--lose-mission-crate=".Length));
         if (args.Length == 2 && args[0] == "--cargo-catalog-only")
         {
             var catalog = CargoTradeCatalog.Read(args[1]);
@@ -1056,6 +1058,9 @@ internal static partial class Program
             Test("Admin item trash: way back", () => TestItemTrashRestoreTargets(tempRoot));
             Test("Admin item trash: batches", () => TestItemTrashBatch(tempRoot));
             Test("Admin item trash: empty", () => TestItemTrashEmpty(tempRoot));
+            Test("Admin mission: list", () => TestMissionList(tempRoot));
+            Test("Admin mission: attach cargo", () => TestMissionAttach(tempRoot));
+            Test("Admin mission: attach cargo, players online", () => TestMissionAttachLive(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
