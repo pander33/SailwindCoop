@@ -1113,8 +1113,7 @@ namespace SailwindCoop.Sync
 
             if (acceptLeaderHandSnapshot && (e.Revision > msg.Revision || LocalHand(e.Item) || InPersonalInventory(e.Item)))
                 return ItemApplyStatus.Applied;
-            if (acceptLeaderHandSnapshot && e.Revision == msg.Revision && e.HolderNetId == msg.HolderNetId &&
-                e.HeldSample != null && e.HeldSample.Tick >= msg.SampleTick)
+            if (acceptLeaderHandSnapshot && LeaderHandSnapshotAlreadyBuffered(e, msg))
                 return ItemApplyStatus.Applied;
             if (PlacementPending(e))
             {
@@ -1299,6 +1298,10 @@ namespace SailwindCoop.Sync
             CompleteCargoWithdrawal(e, msg, myNetId);
             return ItemApplyStatus.Applied;
         }
+
+        private static bool LeaderHandSnapshotAlreadyBuffered(ItemEntry entry, ItemStateMsg state) =>
+            DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(entry.Revision, entry.HolderNetId,
+                entry.HeldSample?.Tick, state.Revision, state.HolderNetId, state.SampleTick);
 
         private void StartLeaderHandPlayback(ItemEntry entry, ItemStateMsg state)
         {

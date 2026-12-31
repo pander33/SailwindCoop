@@ -515,6 +515,13 @@ internal static class DedicatedItemTests
                   !DedicatedItemPolicy.MaySeedRemoteHand(7, -1, null, 9, 20) &&
                   !DedicatedItemPolicy.MaySeedRemoteHand(9, 0, null, 9, 20),
                 "the latest source sample seeds an empty/older remote stream only");
+            Check(!DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, null, 3, 9, 20) &&
+                  !DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, 10, 3, 9, 20) &&
+                  DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, 20, 3, 9, 20) &&
+                  DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, 30, 3, 9, 20) &&
+                  !DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, 30, 4, 9, 20) &&
+                  !DedicatedItemPolicy.IsDuplicateLeaderHandSnapshot(3, 9, 30, 3, 10, 20),
+                "first/newer playback and a changed hand revision/holder reach state admission; duplicate or older replay does not");
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
             string[] Calls(string method) => items.Methods.Single(m => m.Name == method).Body.Instructions
@@ -524,8 +531,15 @@ internal static class DedicatedItemTests
                 Calls("TryApplyItemState").Count(s => s == "StartLeaderHandPlayback") == 2 &&
                 !items.Methods.Single(m => m.Name == "TryApplyItemState").Body.Instructions.Any(
                     i => i.Operand is FieldReference f && f.Name == "HeldSample") &&
+                Calls("TryApplyItemState").Contains("LeaderHandSnapshotAlreadyBuffered") &&
+                Calls("LeaderHandSnapshotAlreadyBuffered").Contains("IsDuplicateLeaderHandSnapshot") &&
                 Calls("StartLeaderHandPlayback").Contains("MaySeedRemoteHand"),
                 "both new and already-observed server hand snapshots must reach the same tick guard on promotion");
+            var policy = plugin.MainModule.GetType("SailwindCoop.Sync.DedicatedItemPolicy");
+            Check(new[] { "MaySeedRemoteHand", "IsDuplicateLeaderHandSnapshot" }.All(name =>
+                    policy.Methods.Single(m => m.Name == name).Body.Instructions.Any(
+                        i => i.Operand is MethodReference called && called.Name == "AdvancesRemoteHandSample")),
+                "early duplicate suppression and promotion playback use one shared tick comparison");
             var role = Calls("OnBubbleAuthorityChanged");
             Check(Array.IndexOf(role, "SendUnpublishedItems") >= 0 && Array.IndexOf(role, "PublishUnansweredItems") >= 0 &&
                 Calls("SendUnpublishedItems").Contains("TryPublishAuthor") && Calls("SendUnpublishedItems").Contains("KnownServerItem") &&

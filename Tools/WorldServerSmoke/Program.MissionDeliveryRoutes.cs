@@ -665,6 +665,67 @@ internal static partial class Program
         Assert(Restored(near) >= 0 && !Evicted(near) && Restored(far) < 0 && Evicted(far),
             "evicted shore cargo follows the shore announcement radius");
 
+        // 4a. The arriving carrier still holds mission cargo; the new area leader must see it before any action.
+        //    Player movement has advanced since the last accepted hand pose in the carrier's former bubble.
+        var arrivingJournal = new MissionEntry { MissionIndex = 4, OriginPort = 9, DestinationPort = 0,
+            GoodPrefabIndex = prefab, GoodCount = 1, TotalPrice = 40, Distance = 2f, DueDay = host.Database.GameDay + 2 };
+        host.Database.Crews[carrier.CrewId].SavedMissions.Add(arrivingJournal);
+        uint arrivingId = host.Database.AllocateItemId();
+        var arriving = Add(arrivingId, ItemPlacementKind.WorldShore, Guid.Empty, prewarmPos);
+        arriving.MissionIndex = arrivingJournal.MissionIndex;
+        Assert(host.Clusterer.CurrentBubbles[carrierSession.Routing.BubbleId].LeaderNetId == carrierSession.NetId,
+            "carrier leads its former area");
+        SendModWireMsg(host, carrierSid, new ItemStateMsg { InstanceId = (int)arrivingId, PrefabIndex = prefab,
+            Revision = 3, Tick = now, HolderNetId = carrierSession.NetId, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = prewarmPos + new Vector3(0, 1, 0), Rot = Quaternion.identity,
+            Health = 100f, Amount = 1f, Sold = true });
+        Assert(arriving.Placement == ItemPlacementKind.PlayerHand && arriving.HolderPlayerId == carrier.PlayerId &&
+            !Evicted(arrivingId), "ordinary pickup was accepted in the former area; new leader never evicted it");
+        // The other hand carries ordinary unassigned cargo. Its stale-pose policy must stay unchanged.
+        uint ordinaryId = host.Database.AllocateItemId();
+        var ordinary = Add(ordinaryId, ItemPlacementKind.WorldShore, Guid.Empty, prewarmPos);
+        SendModWireMsg(host, carrierSid, new ItemStateMsg { InstanceId = (int)ordinaryId, PrefabIndex = prefab,
+            Revision = 3, Tick = now, HolderNetId = carrierSession.NetId, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = prewarmPos + new Vector3(1, 1, 0), Rot = Quaternion.identity,
+            Health = 100f, Amount = 1f, Sold = true });
+        Assert(ordinary.Placement == ItemPlacementKind.PlayerHand, "ordinary unassigned cargo is held in the other hand");
+        tx.Sent.Clear();
+        // The carrier reaches the new area before a fresh hand sample is available.
+        SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = carrierSession.NetId, Frame = CoordFrame.World,
+            Pos = destPos, Rot = Quaternion.identity });
+        host.Tick(now += 2000L);
+        Assert(host.Clusterer.CurrentBubbles[carrierSession.Routing.BubbleId].LeaderNetId == leaderSession.NetId,
+            "carrier enters area led by a different player");
+        bool IsArrivingHand(SpawnObjectMsg s) => PublicHandSnapshot.IsSnapshot(s) && s.InstanceId == (int)arrivingId;
+        var arrivingPushes = tx.Sent.Where(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg s && IsArrivingHand(s)).ToArray();
+        Assert(arrivingPushes.Length == 1 && arrivingPushes[0].Msg is SpawnObjectMsg hand &&
+            hand.HolderNetId == carrierSession.NetId && hand.Revision == arriving.ItemRevision && hand.Frame == CoordFrame.World &&
+            (hand.Pos - destPos).sqrMagnitude < 1f && hand.Vel == Vector3.zero,
+            "new leader sees arriving held mission crate before any drop or hand-in");
+        Assert(!tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg s &&
+            s.InstanceId == (int)ordinaryId && PublicHandSnapshot.IsSnapshot(s)),
+            "stale ordinary hand still waits for a new pose");
+        Assert(arriving.LocalPos == prewarmPos && arriving.HolderPlayerId == carrier.PlayerId &&
+            arriving.OwnerPlayerId == carrier.PlayerId, "visual replay does not change durable placement or custody");
+        tx.Sent.Clear();
+        host.Tick(now += 2000L);
+        Assert(!tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg s && IsArrivingHand(s)),
+            "unchanged area does not replay the arriving hand again");
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new ItemRequestMsg { Action = ItemAction.Drop, InstanceId = (int)arrivingId,
+            PrefabIndex = prefab, RequestId = 44u, Pos = destPos, Rot = Quaternion.identity });
+        Assert(tx.Sent.Count(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.ItemRequest) == 1,
+            "ordinary drop reaches new leader exactly once");
+        int rowCount = host.Database.Items.Count;
+        SendModWireMsg(host, leaderSid, new ItemStateMsg { InstanceId = (int)arrivingId, PrefabIndex = prefab,
+            Revision = 4, Tick = now + 1, HolderNetId = 0, Requester = carrierSession.NetId, RequestId = 44u,
+            Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = destPos, Rot = Quaternion.identity,
+            Health = 100f, Amount = 1f, Sold = true });
+        Assert(arriving.Placement == ItemPlacementKind.WorldShore && arriving.HolderPlayerId == Guid.Empty &&
+            host.Database.Items.Count == rowCount && arriving.MissionIndex == arrivingJournal.MissionIndex,
+            "the same mission crate settles on shore with no duplicate item");
+        tx.Sent.Clear();
+
         // 4. The carrier takes evicted cargo in hand into the leader's area. The leader gets a held copy before
         //    the hand-in and before the drop, never a loose one.
         SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = carrierSession.NetId, Frame = CoordFrame.World,
@@ -752,5 +813,27 @@ internal static partial class Program
         int boatRelIdx = boatSent.FindIndex(p => p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.MissionDeliver);
         Assert(boatHandIdx >= 0 && boatOwnIdx > boatHandIdx && boatRelIdx > boatOwnIdx,
             "new leader without eviction history receives world-frame hand fallback for obsolete boat sample");
+
+        // 6. A fresh ordinary hand aboard a simulated boat still uses its exact hull-local pose on rejoin.
+        SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = carrierSession.NetId,
+            Frame = CoordFrame.Boat, BoatIndex = leaderVessel.BoatIndex, Pos = Vector3.zero, Rot = Quaternion.identity });
+        uint freshDeckId = host.Database.AllocateItemId();
+        var deckHand = Add(freshDeckId, ItemPlacementKind.VesselDeck, leaderVessel.VesselId, Vector3.zero);
+        Vector3 handOnDeck = new Vector3(1f, 1.5f, 2f);
+        SendModWireMsg(host, leaderSid, new ItemStateMsg { InstanceId = (int)freshDeckId, PrefabIndex = prefab,
+            Revision = 3, Tick = now + 2, HolderNetId = carrierSession.NetId, Frame = CoordFrame.Boat,
+            BoatIndex = leaderVessel.BoatIndex, Pos = handOnDeck, Rot = Quaternion.identity,
+            Health = 100f, Amount = 1f, Sold = true });
+        Assert(deckHand.Placement == ItemPlacementKind.PlayerHand && deckHand.VesselId == leaderVessel.VesselId,
+            "a normal held item aboard the simulated boat records hull-relative custody");
+        const uint viewerSid = 95;
+        tx.Sent.Clear();
+        Join(viewerSid, "DeckObserver", destPos, host.Database.AddStarterVessel(10, destPos));
+        var freshPushes = tx.Sent.Where(p => p.SessionId == viewerSid && p.Msg is SpawnObjectMsg s &&
+            PublicHandSnapshot.IsSnapshot(s) && s.InstanceId == (int)freshDeckId).ToArray();
+        Assert(freshPushes.Length == 1 && freshPushes[0].Msg is SpawnObjectMsg deck &&
+            deck.HolderNetId == carrierSession.NetId && deck.Frame == CoordFrame.Boat &&
+            deck.BoatIndex == leaderVessel.BoatIndex && deck.Pos == handOnDeck,
+            "new observer receives the exact boat-local hand snapshot, not shore fallback");
     }
 }

@@ -59,7 +59,16 @@ namespace SailwindCoop.Sync
         // A replay starts or advances remote hand playback, but it does not
         // change who holds the item or rewind a stream already ahead of it.
         internal static bool MaySeedRemoteHand(uint holder, int slot, long? bufferedTick, uint source, long sourceTick) =>
-            holder != 0 && holder == source && slot < 0 && (!bufferedTick.HasValue || bufferedTick.Value < sourceTick);
+            holder != 0 && holder == source && slot < 0 && AdvancesRemoteHandSample(bufferedTick, sourceTick);
+
+        private static bool AdvancesRemoteHandSample(long? bufferedTick, long sourceTick) =>
+            !bufferedTick.HasValue || bufferedTick.Value < sourceTick;
+
+        // Only a replay of the same hand revision can be discarded before state
+        // admission. A new revision/holder must still reach normal admission.
+        internal static bool IsDuplicateLeaderHandSnapshot(uint revision, uint holder, long? bufferedTick,
+            uint sourceRevision, uint source, long sourceTick) =>
+            revision == sourceRevision && holder == source && !AdvancesRemoteHandSample(bufferedTick, sourceTick);
 
         internal static BeltRepairAction BeltRepair(object item, object occupant, object target,
             object physical, bool nativeComplete)

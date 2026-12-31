@@ -102,7 +102,8 @@ namespace SailwindCoop.WorldServer
             item.NativeSocket == NativeSocketKind.None && item.VesselId == sample.VesselId;
 
         private bool TryBuildPublicHandSnapshot(ActiveBubble bubble, WorldClientSession holder, PublicHandSample sample,
-            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership, bool allowStalePos = false)
+            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership, bool allowStalePos = false,
+            bool allowStaleMissionShoreReplay = false)
         {
             snapshot = null;
             ownership = null;
@@ -135,7 +136,17 @@ namespace SailwindCoop.WorldServer
             }
             else if ((holder.Routing.RealPos - state.Pos).sqrMagnitude > PublicHandShoreRadius * PublicHandShoreRadius)
             {
-                if (!allowStalePos || !HasUsableHolderPos())
+                // On an area/leader transition the new simulator may have no copy at all.
+                // A stale ordinary hand still waits for a new pose. For a live mission crate
+                // with confirmed shore support, seed its identity at that support before
+                // forwarding more poses; the current holder's pose stream then takes over.
+                bool shoreReplay = allowStaleMissionShoreReplay && state.Frame == CoordFrame.World &&
+                    LegacyMissionCargoFence.ProjectSlot(Database, item) >= 0 &&
+                    holder.AboardBoatIndex == 0 && !holder.IsRelocating &&
+                    !holder.AdminDirectTeleportPending && !holder.AwaitingAdminDirectLanding &&
+                    Database.Players.TryGetValue(holder.PlayerId, out var player) &&
+                    player.SupportKind == SupportAnchorKind.Shore && player.SupportPos == holder.Routing.RealPos;
+                if ((!allowStalePos && !shoreReplay) || !HasUsableHolderPos())
                     return false; // holder moved away from a cached world-frame hand (e.g. recovery/teleport)
                 handFrame = CoordFrame.World;
                 handBoat = 0;
@@ -171,7 +182,8 @@ namespace SailwindCoop.WorldServer
                     (!previousBubbles.TryGetValue(netId, out uint holderPrevious) ||
                     holderPrevious == 0 || holderPrevious == viewerPrevious)) continue;
                 foreach (var sample in holder.PublicHands)
-                    if (TryBuildPublicHandSnapshot(bubble, holder, sample, out var spawn, out var ownership))
+                    if (TryBuildPublicHandSnapshot(bubble, holder, sample, out var spawn, out var ownership,
+                        allowStaleMissionShoreReplay: true))
                         SendItemMessageToPeer(viewer, spawn, ownership);
             }
         }
