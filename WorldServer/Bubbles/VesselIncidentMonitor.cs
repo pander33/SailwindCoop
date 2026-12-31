@@ -25,7 +25,13 @@ namespace SailwindCoop.WorldServer
         private int _next, _count;
         private readonly Action<string> _log;
 
-        internal VesselIncidentMonitor(Action<string> log) => _log = log;
+        private readonly Action<Row> _onAlert;
+
+        internal VesselIncidentMonitor(Action<string> log, Action<Row> onAlert = null)
+        {
+            _log = log;
+            _onAlert = onAlert;
+        }
 
         internal static double Tilt(Quaternion rot)
         {
@@ -77,6 +83,7 @@ namespace SailwindCoop.WorldServer
                 _ring[_next] = new RecentVesselAlert { Boat = index, Data = data };
                 _next = (_next + 1) % _ring.Length;
                 if (_count < _ring.Length) _count++;
+                _onAlert?.Invoke(data);
                 _log?.Invoke(FormattableString.Invariant(
                     $"[VesselAlert] boat=#{index} ({hull}) event={kind} pos=({p.x:F1},{p.y:F1},{p.z:F1}) dmg={vessel.HullDamage:F3} water={vessel.WaterLevel:F2} tilt={tilt:F1}° vy={vessel.LinearVel.y:F2} leader=\"{safeLeader}\" bubble=#{vessel.AssignedBubbleId} members={members} wind=({wind.x:F1},{wind.z:F1})"));
             }
@@ -97,7 +104,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private VesselIncidentMonitor _incidents;
-        internal VesselIncidentMonitor Incidents => _incidents ??= new VesselIncidentMonitor(EmitLog);
+        internal VesselIncidentMonitor Incidents => _incidents ??= new VesselIncidentMonitor(EmitLog, RecordIncident);
 
         private void ObserveIncident(VesselRecord vessel, bool parked = false)
         {

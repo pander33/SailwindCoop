@@ -223,8 +223,9 @@ namespace SailwindCoop.WorldServer
 
         internal void PublishVesselLifecycleEvent(string kind, VesselRecord vessel)
         {
-            if (vessel == null || Events == null || !Events.HasSubscribers<VesselLifecycleEvent>())
-                return;
+            if (vessel == null) return;
+            RecordLifecycle(kind, vessel);
+            if (Events == null || !Events.HasSubscribers<VesselLifecycleEvent>()) return;
             Events.Publish(new VesselLifecycleEvent
             {
                 Kind = kind ?? "",

@@ -111,13 +111,16 @@ namespace SailwindCoop.WorldServer
             BindTransactionService(new WalTransactionService(_db, null, _receipts, readOnlyMode: true));
         }
 
+        internal static bool SharesTreasury(CrewRecord crew, bool singleCrewWorld) =>
+            singleCrewWorld && crew.IsGlobalSingleCrew || crew.UseSharedTreasury &&
+            (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1);
+
         public int[] ResolveActiveWallet(PlayerRecord player, out CrewRecord sharedCrew)
         {
             sharedCrew = null;
             if (player == null) return null;
             if (_db.Crews.TryGetValue(player.CrewId, out CrewRecord crew) && crew != null &&
-                ((!_replayingWal && IsSingleCrewMode && crew.IsGlobalSingleCrew) || (crew.UseSharedTreasury &&
-                 (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
+                SharesTreasury(crew, !_replayingWal && IsSingleCrewMode))
             {
                 sharedCrew = crew;
                 return crew.Treasury;
@@ -545,6 +548,11 @@ namespace SailwindCoop.WorldServer
             AdminWalletFenced = 66, // 65 reserved for player + vessel movement
             AdminVesselV2 = 67,
             AdminPlayerEvacuateToVessel = 68,
+            AdminVesselAccess = 69,
+            AdminItemTrash = 70,
+            AdminItemRestore = 71,
+            AdminItemTrashEmpty = 72,
+            AdminMissionChange = 73,
         }
 
         private void AdvanceOp(ulong opId)

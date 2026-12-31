@@ -109,7 +109,7 @@ namespace SailwindCoop.WorldServer
             VesselCatalogService vesselCatalogOverride = null,
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null,
-            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null)
+            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -323,6 +323,8 @@ namespace SailwindCoop.WorldServer
                     ["offset"] = offset,
                     ["limit"] = limit,
                     ["rows"] = rows,
+                    ["capabilities"] = GetWorldAdminCapabilities(),
+                    ["trashRows"] = AdminItemTrash.CountRows(AdminItemTrash.Read(db)),
                     ["summary"] = new Row
                     {
                         ["activeTotal"] = graph.ActiveTotal,
@@ -427,11 +429,13 @@ namespace SailwindCoop.WorldServer
                 var moveBlocks = new List<string>();
                 var ownerBlocks = new List<string>();
                 var deleteBlocks = new List<string>();
+                var trashBlocks = new List<string>();
                 if (targetItem.Placement == ItemPlacementKind.Tombstone)
                 {
                     moveBlocks.Add("tombstone");
                     ownerBlocks.Add("tombstone");
                     deleteBlocks.Add("tombstone");
+                    trashBlocks.Add("tombstone");
                 }
                 else
                 {
@@ -458,6 +462,10 @@ namespace SailwindCoop.WorldServer
                     availableActions.Add("move");
                     availableActions.Add("set-owner");
                     availableActions.Add("delete");
+                    availableActions.Add("trash");
+                    var tree = graph.CollectSubtreeParentFirst(itemId, out bool loop, out bool tooDeep, out _);
+                    if (tree.Any(id => graph.Nodes.TryGetValue(id, out ItemGraphNode n) && n.HeldByOnlinePlayer)) trashBlocks.Add("held_online");
+                    AddTrashBlocks(db, host, graph, targetNode, loop || tooDeep, ref tree, trashBlocks);
                 }
 
                 return new Row
@@ -473,6 +481,7 @@ namespace SailwindCoop.WorldServer
                         ["move"] = moveBlocks.ToArray(),
                         ["set-owner"] = ownerBlocks.ToArray(),
                         ["delete"] = deleteBlocks.ToArray(),
+                        ["trash"] = trashBlocks.Distinct().ToArray(),
                     },
                 };
             }
@@ -483,7 +492,7 @@ namespace SailwindCoop.WorldServer
             if (targetItem.Placement == ItemPlacementKind.Tombstone)
                 return AdminError("invalid");
 
-            if (action != "move" && action != "set-owner" && action != "delete")
+            if (action != "move" && action != "set-owner" && action != "delete" && action != "trash")
                 return AdminError("invalid");
 
             if (action == "delete" && !isOffline)
@@ -545,29 +554,15 @@ namespace SailwindCoop.WorldServer
                 if (depthOverflow || subtreeDepth > 8) blocked.Add("depth");
 
                 string targetKind = Field(targetObj, "kind").Trim().ToLowerInvariant();
-                if (targetKind == "vessel_deck")
+                if (TryItemDestination(db, host, ports, vesselCatalog, targetObj, SimpleJson.GetInt(req, "port", -1), itemId, reservedPositions,
+                    blocked, out ItemDestination dst))
                 {
-                    if (!Guid.TryParse(Field(targetObj, "vesselId"), out Guid dstVid) ||
-                        !db.Vessels.TryGetValue(dstVid, out dstVessel) || dstVessel == null)
-                    {
-                        blocked.Add("target_vessel");
-                    }
-                    else
-                    {
-                        if (dstVessel.IsStored) blocked.Add("target_stored");
-                        if (dstVessel.ActiveYardVisitId != Guid.Empty) blocked.Add("yard");
-                        if (host != null && !host._offlineMaintenanceMode && host.Handovers.HasActiveHandover(dstVessel.BoatIndex))
-                            blocked.Add("handover");
-                        newPlacement = ItemPlacementKind.VesselDeck;
-                        newVesselId = dstVessel.VesselId;
-                        newParentId = 0u;
-                        newSceneKey = "";
-                        if (!AdminItemPlacementLayout.TryDeck(dstVessel.PrefabIndex,
-                            AdminItemPlacementLayout.Occupied(db, newVesselId, itemId), reservedPositions,
-                            out newPos, out layoutWarning)) blocked.Add("deck_full");
-                        targetSummary = "#" + dstVessel.BoatIndex + " " +
-                            (!string.IsNullOrWhiteSpace(dstVessel.CustomName) ? dstVessel.CustomName : vesselCatalog.DescribeHull(dstVessel.PrefabIndex));
-                    }
+                    newPlacement = dst.Placement;
+                    dstVessel = dst.Vessel;
+                    newVesselId = dstVessel?.VesselId ?? Guid.Empty;
+                    newPos = dst.Pos;
+                    targetSummary = dst.Summary;
+                    layoutWarning = dst.LayoutWarning;
                 }
                 else if (targetKind == "container")
                 {
@@ -604,41 +599,6 @@ namespace SailwindCoop.WorldServer
                         newPos = Vector3.zero;
                         targetSummary = "Container #" + dstParentId + " (" + itemCatalog.DescribeItem(dstCont.Item.PrefabIndex) + ")";
                     }
-                }
-                else if (targetKind == "port_pier")
-                {
-                    int portId = SimpleJson.GetInt(targetObj, "portId", SimpleJson.GetInt(req, "port", -1));
-                    bool foundPort = ports != null ? ports.TryGetPort(portId, out PortCatalogEntry pe) : WorldPortCatalog.TryGetPort(portId, out pe);
-                    if (!foundPort)
-                    {
-                        blocked.Add("port");
-                    }
-                    else
-                    {
-                        newPlacement = ItemPlacementKind.WorldShore;
-                        newVesselId = Guid.Empty;
-                        newParentId = 0u;
-                        newSceneKey = "";
-                        var berths = ports?.GetAllBerthsForPort(portId) ?? VesselSpawnService.GetAllSurveyedBerths(portId);
-                        Vector3 along = berths.Count > 0 ? berths[0].Rot * Vector3.forward : Vector3.right;
-                        var occupied = AdminItemPlacementLayout.Occupied(db, Guid.Empty, itemId);
-                        bool placed = AdminItemPlacementLayout.TryPier(ResolvePortPierDropPos(ports, pe), along,
-                            occupied, reservedPositions, out newPos);
-                        // A whole hull is unloaded along every berth of the port, not only the first one.
-                        for (int b = 1; !placed && b < berths.Count && SimpleJson.GetBool(targetObj, "allBerths", false); b++)
-                        {
-                            Vector3 dock = berths[b].ToBerth().PlayerDockPos;
-                            placed = IsFinite(dock) && dock != Vector3.zero && AdminItemPlacementLayout.TryPier(
-                                dock + Vector3.up * .5f, berths[b].Rot * Vector3.forward, occupied, reservedPositions, out newPos);
-                        }
-                        if (!placed) blocked.Add("pier_full");
-                        if (!IsFinite(newPos)) blocked.Add("pose");
-                        targetSummary = pe.Name;
-                    }
-                }
-                else if (targetKind == "port_warehouse")
-                {
-                    blocked.Add("target_unsupported");
                 }
                 else
                 {
@@ -719,6 +679,11 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            else if (action == "trash")
+            {
+                AddTrashBlocks(db, host, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked, plannedTrash);
+            }
+
             List<uint> affectedIds = (action == "set-owner" && !applyToChildren)
                 ? new List<uint> { itemId }
                 : subtree;
@@ -768,6 +733,8 @@ namespace SailwindCoop.WorldServer
                 reservedPositions?.Add(newPos);
                 plannedMoves?.Add(CommitMove);
             }
+            if (mode == "preview" && action == "set-owner" && blocked.Count == 0) plannedMoves?.Add(CommitOwner);
+            if (mode == "preview" && action == "trash" && blocked.Count == 0) plannedTrash?.Add(NewTrashEntry(db, subtree, note));
 
             if (mode == "preview")
             {
@@ -780,6 +747,7 @@ namespace SailwindCoop.WorldServer
                     ["affectedCount"] = affectedIds.Count,
                     ["descendantCount"] = Math.Max(0, affectedIds.Count - 1),
                     ["targetSummary"] = targetSummary,
+                    ["warnings"] = action == "trash" ? TrashWarnings(db, host, subtree, plannedTrash) : Array.Empty<string>(),
                     ["blocked"] = blocked.Distinct().ToArray(),
                     ["requiresBackup"] = isDelete,
                     ["offlineOnly"] = isDelete,
@@ -825,61 +793,41 @@ namespace SailwindCoop.WorldServer
                     itemId, newPlacement, newVesselId, newParentId, newSceneKey,
                     newPos, newRot, clearNailed: true, subtree);
 
-                // Live: evict old replicas leaf-first, then restore in the target
-                // scope parent-first. The database row is live throughout the move.
-                if (host._sessionsById.Count > 0)
+                VesselRecord liveDst = null;
+                if (newVesselId != Guid.Empty) db.Vessels.TryGetValue(newVesselId, out liveDst);
+                Vector3 shoreOrigin = newPos;
+                if (newVesselId == Guid.Empty && newParentId != 0u)
                 {
-                    for (int i = subtree.Count - 1; i >= 0; i--)
-                        host.PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)subtree[i]) });
+                    if (graph.Nodes.TryGetValue(newParentId, out ItemGraphNode dstParentNode) && dstParentNode.HasRealPos)
+                        shoreOrigin = dstParentNode.RealPos;
+                    else if (db.Items.TryGetValue(newParentId, out ItemRecord parentRec) && parentRec != null && IsFinite(parentRec.LocalPos))
+                        shoreOrigin = parentRec.LocalPos;
                 }
+                host.RespawnItems(subtree, liveDst, shoreOrigin, removeOldFirst: true);
+            }
 
-                // Restore through ScopedReplicationService, including parked-scope catch-up.
-                if (host._sessionsById.Count > 0)
+            void CommitOwner(string ownerOp, long ownerUtcMs)
+            {
+                host.Economy.CommitAdminItemSetOwner(
+                    ownerOp, fingerprint, ownerUtcMs,
+                    itemId, newAccessMode, newOwnerPlayerId, newOwnerCrewId, applyToChildren, affectedIds);
+
+                if (host._sessionsById.Count == 0) return;
+                for (int i = 0; i < affectedIds.Count; i++)
                 {
-                    if (newVesselId != Guid.Empty && db.Vessels.TryGetValue(newVesselId, out VesselRecord liveDst) && liveDst != null && !liveDst.IsStored)
-                    {
-                        var subtreeCopy = new List<uint>(subtree);
-                        int sent = host.Replication.SendToVesselBubbleOrQueue(
-                            liveDst,
-                            peer =>
-                            {
-                                for (int i = 0; i < subtreeCopy.Count; i++)
-                                {
-                                    if (!db.Items.TryGetValue(subtreeCopy[i], out ItemRecord it) || it == null || it.Placement == ItemPlacementKind.Tombstone)
-                                        continue;
-                                    host.SendItemMessageToPeer(peer, host.BuildDirectItemSpawnMsg(it, liveDst), host.BuildOwnershipMessage(it));
-                                }
-                            },
-                            parkedVesselId => host.QueueTargetedRestoredVesselItems(parkedVesselId, subtreeCopy),
-                            includeJoiningPeers: true);
-                        _ = sent;
-                    }
-                    else if (newVesselId == Guid.Empty)
-                    {
-                        Vector3 shoreOrigin = newPos;
-                        if (newParentId != 0u)
-                        {
-                            if (graph.Nodes.TryGetValue(newParentId, out ItemGraphNode dstParentNode) && dstParentNode.HasRealPos)
-                                shoreOrigin = dstParentNode.RealPos;
-                            else if (db.Items.TryGetValue(newParentId, out ItemRecord parentRec) && parentRec != null && IsFinite(parentRec.LocalPos))
-                                shoreOrigin = parentRec.LocalPos;
-                        }
-                        host.Replication.SendWithinHorizontalRadius(
-                            shoreOrigin,
-                            ScopedReplicationService.DefaultShoreItemRadiusMeters,
-                            peer =>
-                            {
-                                for (int i = 0; i < subtree.Count; i++)
-                                {
-                                    if (!db.Items.TryGetValue(subtree[i], out ItemRecord it) || it == null || it.Placement == ItemPlacementKind.Tombstone)
-                                        continue;
-                                    host.SendItemMessageToPeer(peer, host.BuildDirectItemSpawnMsg(it, null), host.BuildOwnershipMessage(it));
-                                }
-                            },
-                            includeJoiningPeers: true);
-                    }
+                    if (db.Items.TryGetValue(affectedIds[i], out ItemRecord it) && it != null && it.Placement != ItemPlacementKind.Tombstone)
+                        host.PublishOwnership(it);
                 }
+            }
 
+            if (action == "trash")
+            {
+                host.TrashItems(op, fingerprint, new[] { NewTrashEntry(db, subtree, note) });
+                return new Row
+                {
+                    ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,
+                    ["id"] = itemId, ["affected"] = subtree.Count,
+                };
             }
 
             if (action == "set-owner")
@@ -887,19 +835,7 @@ namespace SailwindCoop.WorldServer
                 if (!skipAdminBaseline && !host._offlineMaintenanceMode)
                     host.WriteAndPruneCheckpoint(adminBaseline: true);
 
-                host.Economy.CommitAdminItemSetOwner(
-                    op, fingerprint, nowUtcMs,
-                    itemId, newAccessMode, newOwnerPlayerId, newOwnerCrewId, applyToChildren, affectedIds);
-
-                if (host._sessionsById.Count > 0)
-                {
-                    for (int i = 0; i < affectedIds.Count; i++)
-                    {
-                        if (db.Items.TryGetValue(affectedIds[i], out ItemRecord it) && it != null && it.Placement != ItemPlacementKind.Tombstone)
-                            host.PublishOwnership(it);
-                    }
-                }
-
+                CommitOwner(op, nowUtcMs);
                 return new Row
                 {
                     ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,

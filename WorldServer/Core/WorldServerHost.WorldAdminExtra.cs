@@ -128,40 +128,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
-                bool occupiedOrCrewOnline = false;
-                if (sessions != null)
-                {
-                    foreach (WorldClientSession s in sessions.Values)
-                    {
-                        if (s == null) continue;
-                        if (s.AboardBoatIndex == v.BoatIndex) { occupiedOrCrewOnline = true; break; }
-                        if (s.PlayerId != Guid.Empty && db.Players.TryGetValue(s.PlayerId, out PlayerRecord spr) && spr != null)
-                        {
-                            if (spr.CrewId == v.OwnerCrewId || (spr.SupportKind == SupportAnchorKind.Vessel && spr.SupportVesselId == v.VesselId))
-                            {
-                                occupiedOrCrewOnline = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                long latestActivityMs = 0L;
-                bool anyMemberOnline = occupiedOrCrewOnline;
-                if (v.OriginalOwnerPlayerId != Guid.Empty && db.Players.TryGetValue(v.OriginalOwnerPlayerId, out PlayerRecord origP) && origP != null && origP.CrewId == v.OwnerCrewId)
-                {
-                    if (sessions != null && origP.IsOnline) anyMemberOnline = true;
-                    latestActivityMs = Math.Max(latestActivityMs, origP.LastSeenUtcMs);
-                }
-                for (int m = 0; m < ownerCrew.MemberPlayerIds.Count; m++)
-                {
-                    if (db.Players.TryGetValue(ownerCrew.MemberPlayerIds[m], out PlayerRecord mpr) && mpr != null)
-                    {
-                        if (sessions != null && mpr.IsOnline) { anyMemberOnline = true; break; }
-                        if (mpr.LastSeenUtcMs > latestActivityMs) latestActivityMs = mpr.LastSeenUtcMs;
-                    }
-                }
-                latestActivityMs = Math.Max(latestActivityMs, v.LastManualRestoreUtcMs);
+                long latestActivityMs = VesselActivityMs(db, sessions, v, out bool anyMemberOnline);
                 if (latestActivityMs > 0L && wallNowMs > latestActivityMs)
                     cand.InactiveDays = Math.Round((wallNowMs - latestActivityMs) / 86400000.0, 2);
 
@@ -403,7 +370,10 @@ namespace SailwindCoop.WorldServer
             if (targetEntity != "vessel" && targetEntity != "item") return AdminError("invalid");
 
             string action = Field(req, "action").Trim().ToLowerInvariant();
-            var ids = StringList(req, "ids").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+            // "7" and "07" are one item.
+            string Plain(string id) => targetEntity == "item" && uint.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint number)
+                ? number.ToString(CultureInfo.InvariantCulture) : id;
+            var ids = StringList(req, "ids").Select(Plain).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
             if (ids.Count == 0) return AdminError("invalid");
             int maxAllowed = targetEntity == "vessel" ? MaxBatchVessels : MaxBatchItems;
             if (ids.Count > maxAllowed) return AdminError("batchLimit");
@@ -412,9 +382,10 @@ namespace SailwindCoop.WorldServer
             bool requiresBackup = (targetEntity == "item" && action == "delete") || (targetEntity == "vessel" && action == "purge");
             if (requiresBackup && !isOffline) return AdminError("offlineOnly");
 
-            // Deduplicate nested item descendants when batch-deleting items so children don't falsely fail after parent delete.
-            var coveredByParent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (targetEntity == "item" && action == "delete")
+            // An item inside another chosen one goes with it. Value: the outermost chosen container.
+            var coveredByParent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (targetEntity == "item" && (action == "delete" || action == "trash" || action == "move" ||
+                action == "set-owner" && SimpleJson.GetBool(targetObj, "applyToChildren", false)))
             {
                 var selectedItemUints = new HashSet<uint>();
                 for (int i = 0; i < ids.Count; i++)
@@ -425,14 +396,11 @@ namespace SailwindCoop.WorldServer
                     if (!uint.TryParse(ids[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint uid)) continue;
                     uint cur = uid;
                     int hops = 0;
-                    while (hops++ < 16 && db.Items.TryGetValue(cur, out ItemRecord ir) && ir != null && ir.ParentItemId != 0u)
+                    while (hops++ < 1000 && db.Items.TryGetValue(cur, out ItemRecord ir) && ir != null && ir.ParentItemId != 0u)
                     {
                         cur = ir.ParentItemId;
-                        if (selectedItemUints.Contains(cur))
-                        {
-                            coveredByParent.Add(ids[i]);
-                            break;
-                        }
+                        if (cur == uid) { coveredByParent.Remove(ids[i]); break; } // a loop has no outermost item
+                        if (selectedItemUints.Contains(cur)) coveredByParent[ids[i]] = cur.ToString(CultureInfo.InvariantCulture);
                     }
                 }
             }
@@ -455,17 +423,19 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (targetEntity == "item" && action != "delete")
+                return ItemBatch(db, host, req, targetObj, action, ids, coveredByParent, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+
             string note = Field(req, "note");
             int port = SimpleJson.GetInt(req, "port", -1);
             var perTargetFingerprints = new List<string>(ids.Count);
             var previewRows = new List<Row>(ids.Count);
             var blocked = new List<string>();
             int readyCount = 0, cargoItems = 0, cargoForeign = 0, cargoMissions = 0;
-            var reservedPositions = new List<Vector3>();
 
             for (int i = 0; i < ids.Count; i++)
             {
-                if (coveredByParent.Contains(ids[i]))
+                if (coveredByParent.ContainsKey(ids[i]))
                 {
                     perTargetFingerprints.Add(ids[i] + ":COVERED");
                     previewRows.Add(new Row { ["id"] = ids[i], ["ready"] = true, ["coveredByParent"] = true, ["blocked"] = Array.Empty<string>(), ["fingerprint"] = "" });
@@ -483,10 +453,7 @@ namespace SailwindCoop.WorldServer
                     ["note"] = note,
                     ["target"] = targetObj,
                 };
-                Row subPrev = targetEntity == "item" && action == "move"
-                    ? ItemAdmin(db, host, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride,
-                        skipAdminBaseline: true, reservedPositions: reservedPositions)
-                    : DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline: true);
+                Row subPrev = DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline: true);
                 if (subPrev.TryGetValue("error", out object errObj))
                 {
                     string errStr = Convert.ToString(errObj) ?? "invalid";
@@ -531,8 +498,7 @@ namespace SailwindCoop.WorldServer
 
             bool needsConfirm = requiresBackup ||
                                 hidesLastVessel ||
-                                (targetEntity == "vessel" && ids.Count > 1) ||
-                                (targetEntity == "item" && ids.Count > 10);
+                                (targetEntity == "vessel" && ids.Count > 1);
             string confirmText = requiresBackup ? "DELETE" : (needsConfirm ? "CONFIRM" : "");
 
             if (mode == "preview")
@@ -579,7 +545,7 @@ namespace SailwindCoop.WorldServer
 
             for (int i = 0; i < ids.Count; i++)
             {
-                if (coveredByParent.Contains(ids[i]))
+                if (coveredByParent.ContainsKey(ids[i]))
                 {
                     results.Add(new Row { ["id"] = ids[i], ["status"] = "covered_by_parent" });
                     appliedCount++;
@@ -668,6 +634,7 @@ namespace SailwindCoop.WorldServer
             {
                 ["applied"] = appliedCount > 0,
                 ["partial"] = budgetExceeded,
+                ["settled"] = true, // every row is final: a deferred one was not touched
                 ["operationId"] = op,
                 ["world"] = db.WorldId,
                 ["appliedCount"] = appliedCount,

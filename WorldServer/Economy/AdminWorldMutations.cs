@@ -814,6 +814,44 @@ namespace SailwindCoop.WorldServer
         }
 
         // ------------------------------------------------------------------
+        // AdminVesselAccess (CrewMutationSubOp = 69)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminVesselAccess(string operationId, string fingerprint, long nowUtcMs, Guid vesselId, bool restricted)
+        {
+            lock (_txLock)
+            {
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write((byte)1); // record version
+                    w.Write(vesselId.ToByteArray());
+                    w.Write(restricted);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminVesselAccess, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminVesselAccess(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminVesselAccess(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            br.ReadInt64(); // now
+            if (br.ReadByte() != 1) throw new InvalidDataException("Unknown AdminVesselAccess record version.");
+            var vesselId = new Guid(br.ReadBytes(16));
+            bool restricted = br.ReadBoolean();
+            if (FindAdminReceipt(_db, operation) != null) return;
+            if (_db.Vessels.TryGetValue(vesselId, out VesselRecord vessel)) vessel.PrivateControls = restricted;
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
         // Durable WAL receipt for multi-step / memory-backed admin operations
         // (SweepAdmin, BatchAdmin, DiceAdmin) — Review Cycle 1 P1 fix.
         // ------------------------------------------------------------------

@@ -148,6 +148,8 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal static int Builds; // for tests: a build walks every item of the world
+
         public static ItemGraphSnapshot Build(
             WorldDatabase db,
             PortCatalogService ports,
@@ -155,6 +157,7 @@ namespace SailwindCoop.WorldServer
             HashSet<uint> liveMissionCargoIds,
             HashSet<Guid> onlinePlayerIds)
         {
+            Builds++;
             var snap = new ItemGraphSnapshot();
             if (db == null) return snap;
 

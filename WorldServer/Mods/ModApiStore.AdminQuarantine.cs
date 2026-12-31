@@ -11,6 +11,10 @@ namespace SailwindCoop.WorldServer
         {
             get {lock(SyncRoot)return _entries.Values.Any(e=>!e.Deleted);}
         }
+        internal bool HasItemEntry(uint itemId)
+        {
+            lock(SyncRoot)return _entries.Values.Any(e=>!e.Deleted&&e.Key.Scope==ModStateScope.Item&&e.Key.EntityUInt==itemId);
+        }
         // Only accept the existing SMA1 layout when it contains no opaque values.
         // Per-mod revision counters and parked vessel hour counters cannot reference items.
         internal static bool QuarantineSafeSidecar(byte[] bytes)

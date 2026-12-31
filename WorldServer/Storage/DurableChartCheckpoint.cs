@@ -86,6 +86,8 @@ namespace SailwindCoop.WorldServer
             return TryStage(db, current, current.Prefab, row.Revision + 1, marks, out staged);
         }
 
+        internal static bool Has(WorldDatabase db, uint item) => TryReadRows(db, out var rows) && rows.ContainsKey(item);
+
         internal static ReadStatus Read(WorldDatabase db, uint item, int chartPrefab,
             out ulong revision, out ChartMark[] marks)
         {

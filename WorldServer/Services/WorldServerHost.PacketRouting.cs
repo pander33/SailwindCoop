@@ -1029,6 +1029,7 @@ namespace SailwindCoop.WorldServer
             EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
                 ", Bubble=" + session.Routing.BubbleId +
                 ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
+            History?.Append("joined", Guid.Empty, 0, session.PlayerId, session.PlayerName, "");
             SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
             SendNpcReadyBaseline(session, logicNowMs);
             if ((session.ModFeatures & ModFeatures.HooksHangMore) != 0)

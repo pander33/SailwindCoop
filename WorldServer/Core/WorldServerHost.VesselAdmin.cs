@@ -29,11 +29,16 @@ namespace SailwindCoop.WorldServer
             "vessels.purge.offline",
             "vessels.transfer",
             "vessels.cargo-choice",
+            "vessels.table",
+            "vessels.access",
+            "attention.v1",
             "items.inspect",
             "items.nearby",
             "players.evacuate-vessel",
             "items.move",
             "items.delete.offline",
+            "items.trash",
+            "missions.v1",
             "sweep.preview",
             "batch.v1",
             "houses.v1",
@@ -74,6 +79,9 @@ namespace SailwindCoop.WorldServer
                 case "house":
                 case "player":
                 case "dice":
+                case "attention":
+                case "trash":
+                case "mission":
                     return true;
                 default:
                     return false;
@@ -126,6 +134,11 @@ namespace SailwindCoop.WorldServer
         {
             if (RequiresStorageRecovery) return AdminError("storageRecoveryRequired");
             if (IsDraining) return AdminError("busy");
+            return RecordAdminAction(request, () => RoutePanelRpc(request));
+        }
+
+        private Row RoutePanelRpc(Row request)
+        {
             string mode = Field(request, "mode").Trim().ToLowerInvariant();
             string entity = Field(request, "entity").Trim().ToLowerInvariant();
             string action = Field(request, "action").Trim();
@@ -223,6 +236,8 @@ namespace SailwindCoop.WorldServer
             switch (entity)
             {
                 case "vessel":
+                    if (Field(req, "action").Trim().ToLowerInvariant() == "access" && (mode == "preview" || mode == "apply"))
+                        return VesselAccessAdmin(db, host, cfg, req);
                     return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "item":
                     return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline);
@@ -236,6 +251,12 @@ namespace SailwindCoop.WorldServer
                     return PlayerAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "dice":
                     return DiceAdmin(db, host, req);
+                case "trash":
+                    return ItemTrashAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                case "mission":
+                    return MissionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                case "attention":
+                    return AttentionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 default:
                     return AdminError("unsupported");
             }
@@ -414,15 +435,20 @@ namespace SailwindCoop.WorldServer
                 int offset = Math.Max(0, SimpleJson.GetInt(req, "offset", 0));
                 int limit = Math.Max(1, Math.Min(50, SimpleJson.GetInt(req, "limit", 50)));
                 int storage = SimpleJson.GetInt(req, "storage", -1);
+                var itemCounts = CountAttachedItems(db);
+                var sorted = SortVessels(db, host, Field(req, "sort").Trim().ToLowerInvariant(), itemCounts);
+                if (sorted == null) return AdminError("invalid");
                 var rows = new List<Row>();
                 int count = 0;
-                foreach (var v in db.Vessels.Values.OrderBy(x => x.BoatIndex))
+                foreach (var v in sorted)
                 {
                     if (storage >= 0 && storage != v.StorageKind) continue;
                     var row = Summary(v);
                     if (query.Length > 0 && !new[] { "id", "boat", "name", "hull", "owner", "ownerId", "crew", "crewId" }
                         .Any(k => Convert.ToString(row[k]).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                    if (count++ >= offset && rows.Count < limit) rows.Add(row);
+                    if (count++ < offset || rows.Count >= limit) continue;
+                    AddVesselTableFields(row, db, host, ports, v, itemCounts);
+                    rows.Add(row);
                 }
                 return new Row
                 {
@@ -450,17 +476,11 @@ namespace SailwindCoop.WorldServer
             {
                 if (!Guid.TryParse(Field(req, "id"), out Guid detailId) || !db.Vessels.TryGetValue(detailId, out var detailVessel))
                     return AdminError("invalid");
-                int attachedCount = 0;
-                foreach (var it in db.Items.Values)
-                {
-                    if (it != null && it.Placement != ItemPlacementKind.Tombstone && db.IsItemAttachedToVessel(it, detailId))
-                        attachedCount++;
-                }
                 var detail = Summary(detailVessel);
-                detail["attachedItems"] = attachedCount;
+                AddVesselTableFields(detail, db, host, ports, detailVessel, CountAttachedItems(db));
+                detail["attachedItems"] = detail["items"];
                 detail["generation"] = detailVessel.Generation;
                 detail["prefabIndex"] = detailVessel.PrefabIndex;
-                detail["privateControls"] = detailVessel.PrivateControls;
                 detail["activeYardVisit"] = detailVessel.ActiveYardVisitId != Guid.Empty;
                 detail["hasLeftStarterHarbour"] = detailVessel.HasLeftStarterHarbour;
                 detail["storedAtUtcMs"] = detailVessel.StoredAtUtcMs;
