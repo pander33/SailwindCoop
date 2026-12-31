@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
                 _cache.Invoke(null, new object[] { body.transform });
                 UseTemplateDefaults(body.name);
                 CloneBodies[(ushort)slot] = body.gameObject;
-                foreach (var paint in _vesselPaint) _pendingColors[paint.Key] = paint.Value;
+                RequeueClonePaint();
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Clone: " + e.GetBaseException().Message); }
             finally { body.sceneIndex = previous; }
@@ -109,9 +109,24 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static void RequeueClonePaint()
+        {
+            if (_vesselPaint.Count == 0) return;
+            bool queued = false;
+            foreach (var paint in _vesselPaint)
+            {
+                if (_pendingColors.Count >= MaxPendingColors && !_pendingColors.ContainsKey(paint.Key)) break;
+                _pendingColors[paint.Key] = paint.Value;
+                queued = true;
+            }
+            if (queued) _nextPendingPoll = 0f;
+        }
+
         private static void RememberVesselPaint(BoatColorStateMsg msg)
         {
-            if (msg.Key.StartsWith(VesselPrefix, StringComparison.Ordinal)) _vesselPaint[msg.Key] = msg;
+            if (!msg.Key.StartsWith(VesselPrefix, StringComparison.Ordinal)) return;
+            if (_vesselPaint.Count < MaxPendingColors || _vesselPaint.ContainsKey(msg.Key))
+                _vesselPaint[msg.Key] = msg;
         }
 
         // The same slot can hold another ship in the next session. The server keeps paint by vessel ID.

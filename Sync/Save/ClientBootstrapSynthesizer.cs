@@ -797,7 +797,7 @@ namespace SailwindCoop.Sync
                     // later scene projection need not be present on the title screen.
                     if (synthesizedContainer.savedPrefabs != null)
                         foreach (var row in synthesizedContainer.savedPrefabs)
-                            if (row != null) StagedPrefabIndices.Add(row.prefabIndex);
+                            if (row != null && row.prefabIndex > 0) StagedPrefabIndices.Add(row.prefabIndex);
                     _deferredSceneItems = deferred;
                 }
                 catch (Exception e)

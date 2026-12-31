@@ -256,10 +256,15 @@ internal static class ModCompatTests
                 "BOAT dhow small (10) hull=#1,BOAT dhow small (10) trim=#3,", "stock paint stays, clone names go");
 
             using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
-            var calls = plugin.MainModule.GetType("SailwindCoop.Sync.BoatColorsCompat").Methods.Single(m => m.Name == "CacheClone")
+            var boatColors = plugin.MainModule.GetType("SailwindCoop.Sync.BoatColorsCompat");
+            var calls = boatColors.Methods.Single(m => m.Name == "CacheClone")
                 .Body.Instructions.Select(i => i.Operand).OfType<Mono.Cecil.MethodReference>().Select(m => m.Name).ToList();
             assert(calls.IndexOf("UseTemplateDefaults") > calls.IndexOf("Invoke") && calls.IndexOf("Invoke") >= 0,
                 "a new ship must not wear the paint of the ship it was copied from");
+            assert(calls.Contains("RequeueClonePaint"), "recreated clones must re-queue their own saved paint immediately");
+            var resetCalls = boatColors.Methods.Single(m => m.Name == "Reset")
+                .Body.Instructions.Select(i => i.Operand).OfType<Mono.Cecil.MethodReference>().Select(m => m.Name).ToList();
+            assert(resetCalls.Contains("ResetClones"), "Reset must prune cached clone bodies");
         }));
 
         test("a joining client's save names the Shipyard Expansion version its boats were made with", () =>

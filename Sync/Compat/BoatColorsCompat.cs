@@ -61,7 +61,7 @@ namespace SailwindCoop.Sync
             {
                 var dict = _boatMats?.GetValue(null) as IDictionary;
                 if (dict == null || dict.Count == 0) return;
-                var applied = new System.Collections.Generic.List<string>();
+                System.Collections.Generic.List<string> applied = null;
                 foreach (var kv in _pendingColors)
                 {
                     string local = LocalKey(kv.Key);
@@ -70,10 +70,11 @@ namespace SailwindCoop.Sync
                     _applying = true;
                     try { _updateColor.Invoke(null, new object[] { local, new Color(msg.R, msg.G, msg.B, msg.A) }); }
                     finally { _applying = false; }
-                    applied.Add(kv.Key);
+                    (applied ?? (applied = new System.Collections.Generic.List<string>())).Add(kv.Key);
                 }
-                for (int i = 0; i < applied.Count; i++)
-                    _pendingColors.Remove(applied[i]);
+                if (applied != null)
+                    for (int i = 0; i < applied.Count; i++)
+                        _pendingColors.Remove(applied[i]);
             }
             catch (Exception e)
             {

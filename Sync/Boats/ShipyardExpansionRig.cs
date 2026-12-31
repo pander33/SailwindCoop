@@ -33,7 +33,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var mod) ||
-                    mod?.Instance == null || mod.Metadata.Version.ToString() != "0.13.1") return;
+                    mod?.Instance == null) return;
                 var util = mod.Instance.GetType().Assembly.GetType("ShipyardExpansion.Util");
                 var field = util?.GetField("refObject", BindingFlags.Static | BindingFlags.NonPublic);
                 if (field?.GetValue(null) is UnityEngine.GameObject template && template != null &&

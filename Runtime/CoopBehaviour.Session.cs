@@ -1445,6 +1445,7 @@ namespace SailwindCoop.Runtime
 
         private static int? MissingStagedPrefab(ClientBootstrapSynthesizer bootstrap)
         {
+            if (bootstrap == null || bootstrap.StagedPrefabIndices.Count == 0) return null;
             var directory = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.directory : null;
             foreach (int slot in bootstrap.StagedPrefabIndices)
                 if (directory == null || (uint)slot >= (uint)directory.Length || directory[slot] == null)
