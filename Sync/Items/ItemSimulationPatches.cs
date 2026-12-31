@@ -27,6 +27,10 @@ namespace SailwindCoop.Sync
             Capture(harmony, hooks, typeof(ShipItemLight), "ExtraLateUpdate");
             Capture(harmony, hooks, typeof(StoveFuel), "Update");
             Capture(harmony, hooks, typeof(ShipItemPipe), "ExtraLateUpdate");
+            hooks.Install(typeof(ShipItem), "OnTriggerEnter", new[] { typeof(Collider) },
+                m => harmony.Patch(m, prefix: Callback(nameof(PreEmbarkEnter), Priority.First)));
+            hooks.Install(typeof(ShipItem), "OnTriggerExit", new[] { typeof(Collider) },
+                m => harmony.Patch(m, prefix: Callback(nameof(PreEmbarkExit), Priority.First)));
             hooks.Install(typeof(ShipItem), "ExtraFixedUpdate", Type.EmptyTypes,
                 m => harmony.Patch(m, prefix: Callback(nameof(PreBoatMembership), Priority.First)));
             hooks.Install(typeof(BoatMass), "UpdateMass", Type.EmptyTypes,
@@ -74,6 +78,28 @@ namespace SailwindCoop.Sync
             try { return !SharedClient(Item(__instance)); }
             catch (Exception error) { Report(error); return true; }
         }
+        private static bool PreEmbarkEnter(ShipItem __instance, Collider other)
+        {
+            try
+            {
+                var sync = ItemSync.Instance;
+                return sync == null || !sync.IsConnectedSession || other == null || !other.CompareTag("EmbarkCol") ||
+                    sync.AllowEmbarkEnter(__instance, other);
+            }
+            catch (Exception error) { Report(error); return true; }
+        }
+
+        private static bool PreEmbarkExit(ShipItem __instance, Collider other)
+        {
+            try
+            {
+                var sync = ItemSync.Instance;
+                return sync == null || !sync.IsConnectedSession || other == null ||
+                    sync.AllowEmbarkExit(__instance, other);
+            }
+            catch (Exception error) { Report(error); return true; }
+        }
+
         // ShipItem.ExtraFixedUpdate only enters and leaves boats by the embark trigger. On the host an
         // item in a client's hand has its root collider off, so the game sees no trigger and calls
         // ExitBoat two steps after each boat-frame pose had put it back: one "ExitBoat" log line,
@@ -81,25 +107,17 @@ namespace SailwindCoop.Sync
         // puppets get their boat membership from the host's stream (ApplyRemote), so local trigger
         // enter/exit must not detach settled boat puppets or hijack world puppets onto passing boats.
         // The counter is kept at zero so a drop or local takeover starts with full grace.
-        private static AccessTools.FieldRef<ShipItem, int> _frameCounter;
-        private static bool _frameCounterMissing;
         private static bool PreBoatMembership(ShipItem __instance)
         {
-            var sync = ItemSync.Instance;
-            if (sync == null) return true;
-            bool isHost = sync.IsHostSession;
-            bool isClient = !isHost && sync.IsClientSession;
-            if (!isHost && !isClient) return true;
             try
             {
-                if (isHost ? !sync.HeldByRemotePlayer(__instance) : !sync.IsRemotePuppetItem(__instance))
-                    return true;
-                if (_frameCounter == null && !_frameCounterMissing)
-                {
-                    try { _frameCounter = AccessTools.FieldRefAccess<ShipItem, int>("frameCounter"); }
-                    catch (Exception e) { _frameCounterMissing = true; Report(e); }
-                }
-                if (_frameCounter != null) _frameCounter(__instance) = 0;
+                var sync = ItemSync.Instance;
+                if (sync == null) return true;
+                bool host = sync.IsHostSession;
+                if (!host && !sync.IsClientSession) return true;
+                bool remote = host ? sync.HeldByRemotePlayer(__instance) : sync.IsRemotePuppetItem(__instance);
+                if (!remote && sync.AllowBoatMembership(__instance)) return true;
+                __instance.frameCounter = 0;
                 return false;
             }
             catch (Exception error) { Report(error); return true; }

@@ -2236,16 +2236,17 @@ namespace SailwindCoop.Sync
                 Collider itemCol = FirstEnabledRootCollider(item);
                 if (itemCol != null)
                 {
-                    if (!itemCol.bounds.Intersects(embarkCollider.bounds)) return false;
+                    // Handover can run with autoSyncTransforms off. Bounds may still
+                    // describe the previous pose, so use explicit poses where supported.
                     if (!(itemCol is MeshCollider imc && !imc.convex) &&
                         !(embarkCollider is MeshCollider emc && !emc.convex))
                     {
                         return Physics.ComputePenetration(
-                            itemCol, item.transform.position, item.transform.rotation,
+                            itemCol, pos, item.transform.rotation,
                             embarkCollider, embarkCollider.transform.position, embarkCollider.transform.rotation,
                             out _, out _);
                     }
-                    return true;
+                    return itemCol.bounds.Intersects(embarkCollider.bounds);
                 }
                 if (embarkCollider is BoxCollider box)
                 {
@@ -2263,56 +2264,35 @@ namespace SailwindCoop.Sync
         }
 
         private static bool IsItemInCurrentBoatEmbark(ShipItem item)
+            => item != null && item.currentActualBoat != null && OwnEmbark(item, false) != null;
+
+        // Repair stale player-volume bindings even outside the deck. A second item
+        // volume on the same hull (e.g. cabin) can take over without re-entering it.
+        private static Collider OwnEmbark(ShipItem item, bool shifting)
         {
-            if (item == null || item.currentActualBoat == null) return false;
-            if (_fShipItemCurrentBoatCollider == null)
-                _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
-            var col = _fShipItemCurrentBoatCollider != null ? _fShipItemCurrentBoatCollider.GetValue(item) as Collider : null;
-            if (col != null && IsItemInEmbarkCollider(item, col)) return true;
-            return FindBoatEmbarkCollider(item.currentActualBoat, item, requireOverlap: true) != null;
+            var current = CurrentEmbark.Get(item);
+            if (ValidItemTrigger(current) && current.transform.parent == item.currentActualBoat &&
+                (shifting || IsItemInEmbarkCollider(item, current))) return current;
+
+            var match = FindBoatEmbarkCollider(item.currentActualBoat, item, out bool overlaps);
+            var col = match != null ? match.GetComponent<Collider>() : null;
+            if (current != col) CurrentEmbark.Set(item, col);
+            return shifting || overlaps ? col : null;
         }
 
         private static void SyncBoatEmbarkTrigger(ShipItem item)
         {
             if (item == null || item.currentActualBoat == null) return;
-            try
+            var stayed = StayedEmbark.Get(item);
+            var own = OwnEmbark(item, false);
+            if (item.held != null && ValidItemTrigger(stayed) &&
+                stayed.transform.parent != item.currentActualBoat && IsItemInEmbarkCollider(item, stayed))
+                return;
+            if (stayed != own)
             {
-                if (_fShipItemCurrentBoatCollider == null)
-                    _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
-                if (_fShipItemCurrentlyStayedEmbarkCol == null)
-                    _fShipItemCurrentlyStayedEmbarkCol = typeof(ShipItem).GetField("currentlyStayedEmbarkCol", BindingFlags.NonPublic | BindingFlags.Instance);
-                if (_fShipItemCurrentlyStayedEmbarkCol == null) return;
-
-                var curCol = _fShipItemCurrentBoatCollider != null ? _fShipItemCurrentBoatCollider.GetValue(item) as Collider : null;
-                var stayed = _fShipItemCurrentlyStayedEmbarkCol.GetValue(item) as Collider;
-                if (stayed == null)
-                {
-                    if (curCol != null && IsItemInEmbarkCollider(item, curCol))
-                    {
-                        _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, curCol);
-                        item.frameCounter = 0;
-                    }
-                    else
-                    {
-                        // Ships with multiple BoatEmbarkColliders (e.g. main deck + cabin/stern):
-                        // match any embark volume on the current boat that contains the item.
-                        BoatEmbarkCollider matched = FindBoatEmbarkCollider(item.currentActualBoat, item, requireOverlap: true);
-                        Collider matchedCol = matched != null ? matched.GetComponent<Collider>() : null;
-                        if (matchedCol != null)
-                        {
-                            if (_fShipItemCurrentBoatCollider != null)
-                                _fShipItemCurrentBoatCollider.SetValue(item, matchedCol);
-                            _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, matchedCol);
-                            item.frameCounter = 0;
-                        }
-                    }
-                }
-                else if (!IsItemInEmbarkCollider(item, stayed))
-                {
-                    _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, null);
-                }
+                StayedEmbark.Set(item, own);
+                item.frameCounter = 0;
             }
-            catch { }
         }
 
         /// <summary>
@@ -2348,10 +2328,19 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
-        private static BoatEmbarkCollider FindBoatEmbarkCollider(Transform boat, ShipItem item = null, bool requireOverlap = false)
+        private static BoatEmbarkCollider FindBoatEmbarkCollider(Transform boat, ShipItem item, bool requireOverlap = false)
         {
+            var best = FindBoatEmbarkCollider(boat, item, out bool overlaps);
+            return requireOverlap && !overlaps ? null : best;
+        }
+
+        private static BoatEmbarkCollider FindBoatEmbarkCollider(Transform boat, ShipItem item, out bool overlaps)
+        {
+            overlaps = false;
             if (boat == null) return null;
-            BoatEmbarkCollider fallback = null;
+            BoatEmbarkCollider best = null;
+            var bestRank = ItemEmbarkPolicy.Volume.Invalid;
+            bool hasItemTag = false;
             _embarkColScratch.Clear();
             try
             {
@@ -2360,23 +2349,31 @@ namespace SailwindCoop.Sync
                 {
                     var candidate = _embarkColScratch[i];
                     if (candidate == null) continue;
-                    if (item != null)
-                    {
-                        var col = candidate.GetComponent<Collider>();
-                        if (col != null && IsItemInEmbarkCollider(item, col))
-                            return candidate;
-                    }
-                    if (!requireOverlap)
-                    {
-                        if (candidate.transform.parent == boat && (fallback == null || fallback.transform.parent != boat))
-                            fallback = candidate;
-                        else if (fallback == null)
-                            fallback = candidate;
-                    }
+                    bool itemTag = candidate.CompareTag("EmbarkCol");
+                    hasItemTag |= itemTag;
+                    var rank = ItemEmbarkPolicy.Rank(candidate.walkCollider != null, itemTag,
+                        candidate.CompareTag("EmbarkColPlayer"));
+                    if (rank == ItemEmbarkPolicy.Volume.Invalid || rank < bestRank) continue;
+                    var col = candidate.GetComponent<Collider>();
+                    if (col == null) continue;
+                    bool contains = IsItemInEmbarkCollider(item, col);
+                    bool direct = candidate.transform.parent == boat;
+                    if (!ItemEmbarkPolicy.Prefer(rank, contains, direct, bestRank, overlaps,
+                        best != null && best.transform.parent == boat)) continue;
+                    best = candidate;
+                    bestRank = rank;
+                    overlaps = contains;
+                    if (itemTag && contains && direct) break;
                 }
             }
             finally { _embarkColScratch.Clear(); }
-            return requireOverlap ? null : fallback;
+            // Only boats without an item tag may use a modded or player fallback.
+            if (hasItemTag && bestRank != ItemEmbarkPolicy.Volume.Item)
+            {
+                overlaps = false;
+                return null;
+            }
+            return best;
         }
 
         private static void EnsureBoatParentState(ShipItem item, ushort boatIndex)
@@ -2387,7 +2384,7 @@ namespace SailwindCoop.Sync
                 Transform boat = BoatLocator.FindByIndex(boatIndex);
                 if (boat == null) return;
 
-                BoatEmbarkCollider embark = FindBoatEmbarkCollider(boat, item);
+                BoatEmbarkCollider embark = FindBoatEmbarkCollider(boat, item, out bool overlaps);
                 if (embark == null || embark.walkCollider == null) return;
 
                 Transform prevBoat = item.currentActualBoat;
@@ -2396,20 +2393,8 @@ namespace SailwindCoop.Sync
                 item.transform.parent = boat;
 
                 var embarkCollider = embark.GetComponent<Collider>();
-                if (embarkCollider != null)
-                {
-                    if (_fShipItemCurrentBoatCollider == null)
-                        _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
-                    if (_fShipItemCurrentBoatCollider != null)
-                        _fShipItemCurrentBoatCollider.SetValue(item, embarkCollider);
-                    if (IsItemInEmbarkCollider(item, embarkCollider))
-                    {
-                        if (_fShipItemCurrentlyStayedEmbarkCol == null)
-                            _fShipItemCurrentlyStayedEmbarkCol = typeof(ShipItem).GetField("currentlyStayedEmbarkCol", BindingFlags.NonPublic | BindingFlags.Instance);
-                        if (_fShipItemCurrentlyStayedEmbarkCol != null)
-                            _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, embarkCollider);
-                    }
-                }
+                CurrentEmbark.Set(item, embarkCollider);
+                StayedEmbark.Set(item, overlaps ? embarkCollider : null);
                 item.frameCounter = 0;
 
                 var saveable = item.GetComponent<SaveablePrefab>();
@@ -2487,14 +2472,8 @@ namespace SailwindCoop.Sync
 
                 item.currentActualBoat = null;
                 item.currentWalkCol = null;
-                if (_fShipItemCurrentBoatCollider == null)
-                    _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
-                if (_fShipItemCurrentBoatCollider != null)
-                    _fShipItemCurrentBoatCollider.SetValue(item, null);
-                if (_fShipItemCurrentlyStayedEmbarkCol == null)
-                    _fShipItemCurrentlyStayedEmbarkCol = typeof(ShipItem).GetField("currentlyStayedEmbarkCol", BindingFlags.NonPublic | BindingFlags.Instance);
-                if (_fShipItemCurrentlyStayedEmbarkCol != null)
-                    _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, null);
+                CurrentEmbark.Set(item, null);
+                StayedEmbark.Set(item, null);
 
                 var itemRb = item.GetItemRigidbody();
                 if (itemRb != null)

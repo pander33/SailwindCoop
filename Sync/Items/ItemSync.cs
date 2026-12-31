@@ -667,8 +667,6 @@ namespace SailwindCoop.Sync
         private GoPointer _gp;
         private readonly HashSet<int> _rejectedPoseLogged = new HashSet<int>();
         private static FieldInfo _fBoatCachedItems;
-        private static FieldInfo _fShipItemCurrentBoatCollider;
-        private static FieldInfo _fShipItemCurrentlyStayedEmbarkCol;
         private static FieldInfo _fItemRigidbodyOnBoat;
         private static FieldInfo _fColCheckerCollidedCols;
         private static MethodInfo _mShipItemExitBoat;
@@ -3439,6 +3437,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _pendingEmbarks = null;
             ClearDeckRecovery();
             ClearPublicScrollPresentations();
             ClearOrphanHandWatchdog();

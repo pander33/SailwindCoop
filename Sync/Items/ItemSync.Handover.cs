@@ -702,6 +702,7 @@ namespace SailwindCoop.Sync
                         ResetItemPose(entry);
                         item.transform.SetPositionAndRotation(body.TransformPoint(pose.LocalPos),
                             body.rotation * WorldPortCatalog.NormalizeOrIdentity(pose.LocalRot));
+                        SyncBoatEmbarkTrigger(item);
                         entry.Revision = pose.ItemRevision;
                         entry.Gate.Clear();
                         entry.LastSemantic = null;

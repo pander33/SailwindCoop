@@ -113,6 +113,7 @@
     <Compile Include="..\..\Sync\Boats\AnchorShipyardPolicy.cs" Link="AnchorShipyardPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorShipyardBranch.cs" Link="AnchorShipyardBranch.cs" />
     <Compile Include="..\..\Sync\Boats\EmbarkMembershipTracker.cs" Link="EmbarkMembershipTracker.cs" />
+    <Compile Include="..\..\Sync\Items\ItemEmbarkPolicy.cs" Link="ItemEmbarkPolicy.cs" />
     <Compile Include="..\..\Sync\Bubbles\IAuthorityContext.cs" Link="IAuthorityContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CoopSessionContext.cs" Link="CoopSessionContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\VesselAuthorityMode.cs" Link="VesselAuthorityMode.cs" />

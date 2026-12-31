@@ -3,11 +3,95 @@ using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
 using SailwindCoop.Sync;
+using EmbarkAction = SailwindCoop.Sync.ItemEmbarkPolicy.Action;
+using Volume = SailwindCoop.Sync.ItemEmbarkPolicy.Volume;
 
 internal static partial class Program
 {
     private static void RunEmbarkGuardTests()
     {
+        Test("Item embark keeps loose stern cargo on its deck as a neighbor enters and exits", () =>
+        {
+            Assert(ItemEmbarkPolicy.Enter(true, foreign: true, held: false, insideOwn: true, shifting: false)
+                == EmbarkAction.KeepOwn, "neighbor bow must not hijack a loose item");
+            Assert(!ItemEmbarkPolicy.ShouldResolveExit(true, matchesStayed: false, own: false),
+                "neighbor moving away cannot clear the own trigger");
+            Assert(ItemEmbarkPolicy.Resolve(false, true, true, false, true) == EmbarkAction.KeepOwn,
+                "fixed update must recover an already overwritten trigger");
+            Assert(ItemEmbarkPolicy.ShouldResolveExit(true, matchesStayed: true, own: false) &&
+                ItemEmbarkPolicy.Resolve(false, false, true, false, false) == EmbarkAction.KeepOwn,
+                "a previously stored foreign trigger exiting must restore the own trigger");
+        });
+
+        Test("Item embark allows carrying, throwing across overlapping decks and falling overboard", () =>
+        {
+            Assert(ItemEmbarkPolicy.Enter(true, true, true, true, false) == EmbarkAction.Vanilla &&
+                ItemEmbarkPolicy.Resolve(true, true, true, false, true) == EmbarkAction.Vanilla,
+                "held transfer must survive both trigger and fixed update");
+            Assert(ItemEmbarkPolicy.Enter(true, true, false, false, false) == EmbarkAction.Vanilla,
+                "a throw that cleared the first deck can enter a second");
+            Assert(ItemEmbarkPolicy.ShouldResolveExit(true, true, true) &&
+                ItemEmbarkPolicy.Resolve(false, false, false, false, true) == EmbarkAction.Transfer,
+                "if neighbor entered first, recover that overlap after leaving own deck");
+            Assert(ItemEmbarkPolicy.Resolve(false, false, false, false, false) == EmbarkAction.Leave,
+                "outside both decks vanilla must be able to exit to water");
+        });
+
+        Test("Item embark preserves a second own volume and defers origin-shift exits", () =>
+        {
+            Assert(ItemEmbarkPolicy.ShouldResolveExit(true, false, true) &&
+                ItemEmbarkPolicy.Resolve(false, false, true, false, false) == EmbarkAction.KeepOwn,
+                "another cabin or deck trigger still contains the item");
+            Assert(ItemEmbarkPolicy.Resolve(false, false, false, true, true) == EmbarkAction.KeepOwn &&
+                ItemEmbarkPolicy.Enter(true, true, false, false, true) == EmbarkAction.KeepOwn,
+                "do not trust a transient gap during an origin shift");
+        });
+
+        Test("Item embark ignores malformed NPC triggers even for held or world items", () =>
+        {
+            Assert(ItemEmbarkPolicy.Enter(false, false, true, false, false) == EmbarkAction.Ignore &&
+                ItemEmbarkPolicy.Enter(false, true, false, true, false) == EmbarkAction.Ignore &&
+                !ItemEmbarkPolicy.ShouldResolveExit(false, true, true),
+                "missing BoatEmbarkCollider or walkCollider must not drive enter or exit");
+        });
+
+        Test("Item embark selects item volumes ahead of overlapping player or modded volumes", () =>
+        {
+            var item = ItemEmbarkPolicy.Rank(true, true, false);
+            var modded = ItemEmbarkPolicy.Rank(true, false, false);
+            var player = ItemEmbarkPolicy.Rank(true, false, true);
+            Assert(ItemEmbarkPolicy.Prefer(item, false, true, player, true, true) &&
+                !ItemEmbarkPolicy.Prefer(player, true, true, item, false, true),
+                "player-only overlap is outside the item deck regardless of traversal order");
+            Assert(ItemEmbarkPolicy.Prefer(item, true, false, item, false, true) &&
+                ItemEmbarkPolicy.Prefer(modded, false, true, player, true, true) &&
+                ItemEmbarkPolicy.Rank(false, true, false) == Volume.Invalid &&
+                ItemEmbarkPolicy.Rank(false, false, false) == Volume.Invalid,
+                "match another item volume, then prefer non-player fallbacks with a walk collider");
+        });
+
+        Test("Compiled item embark guard hooks both triggers and rechecks handover after the pose", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var patches = plugin.MainModule.Types.Single(t => t.Name == "ItemSimulationPatches");
+                var hooks = patches.Methods.Single(m => m.Name == "Apply").Body.Instructions
+                    .Select(i => i.Operand).OfType<string>().ToArray();
+                foreach (string hook in new[] { "OnTriggerEnter", "OnTriggerExit", "ExtraFixedUpdate" })
+                    Assert(hooks.Contains(hook), "missing ShipItem hook " + hook);
+                foreach (string prefix in new[] { "PreEmbarkEnter", "PreEmbarkExit", "PreBoatMembership" })
+                    Assert(patches.Methods.Single(m => m.Name == prefix).Body.HasExceptionHandlers,
+                        "missing guard in " + prefix);
+                var calls = plugin.MainModule.Types.Single(t => t.Name == "ItemSync").Methods
+                    .Single(m => m.Name == "ApplyHandoverDeckItems").Body.Instructions
+                    .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
+                int parent = calls.IndexOf("EnsureBoatParentState"), pose = calls.IndexOf("SetPositionAndRotation");
+                int sync = calls.IndexOf("SyncBoatEmbarkTrigger");
+                Assert(parent >= 0 && parent < pose && pose < sync && sync < calls.IndexOf("ComputeProxyPoseForItem"),
+                    "handover must restore support, set visual pose, sync trigger, then place proxy");
+            }
+        });
+
         Test("EmbarkMembershipTracker reverts to boat A after brushing and exiting passing boat B", () =>
         {
             var tracker = new EmbarkMembershipTracker<object, object>();
