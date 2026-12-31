@@ -109,7 +109,8 @@ namespace SailwindCoop.WorldServer
             VesselCatalogService vesselCatalogOverride = null,
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null,
-            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null)
+            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null,
+            ServerConfig cfgOverride = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -465,7 +466,7 @@ namespace SailwindCoop.WorldServer
                     availableActions.Add("trash");
                     var tree = graph.CollectSubtreeParentFirst(itemId, out bool loop, out bool tooDeep, out _);
                     if (tree.Any(id => graph.Nodes.TryGetValue(id, out ItemGraphNode n) && n.HeldByOnlinePlayer)) trashBlocks.Add("held_online");
-                    AddTrashBlocks(db, host, graph, targetNode, loop || tooDeep, ref tree, trashBlocks);
+                    AddTrashBlocks(db, host, cfgOverride, graph, targetNode, loop || tooDeep, ref tree, trashBlocks);
                 }
 
                 return new Row
@@ -681,7 +682,7 @@ namespace SailwindCoop.WorldServer
 
             else if (action == "trash")
             {
-                AddTrashBlocks(db, host, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked, plannedTrash);
+                AddTrashBlocks(db, host, cfgOverride, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked, plannedTrash);
             }
 
             List<uint> affectedIds = (action == "set-owner" && !applyToChildren)
@@ -746,6 +747,7 @@ namespace SailwindCoop.WorldServer
                     ["targetX"] = newPos.x, ["targetY"] = newPos.y, ["targetZ"] = newPos.z,
                     ["affectedCount"] = affectedIds.Count,
                     ["descendantCount"] = Math.Max(0, affectedIds.Count - 1),
+                    ["brokenNodeOnly"] = brokenNodeOnly,
                     ["targetSummary"] = targetSummary,
                     ["warnings"] = action == "trash" ? TrashWarnings(db, host, subtree, plannedTrash) : Array.Empty<string>(),
                     ["blocked"] = blocked.Distinct().ToArray(),

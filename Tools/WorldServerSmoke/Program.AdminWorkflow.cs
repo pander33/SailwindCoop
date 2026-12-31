@@ -139,8 +139,13 @@ internal static partial class Program
             Assert(RpcError(host.RunPanelRpc(apply)) == "conflict", "an operation belongs to one request");
 
             Guid owner = v.OriginalOwnerPlayerId;
+            v.PrivateControls = false;
             v.OriginalOwnerPlayerId = Guid.Empty;
-            Assert(Blocks(host.RunPanelRpc(RescueRequest(boat, "access", new Row { ["restricted"] = false }))).Contains("no_owner"), "nobody to restrict to");
+            Assert(Blocks(host.RunPanelRpc(RescueRequest(boat, "access", new Row { ["restricted"] = true }))).Contains("no_owner"), "nobody to restrict to");
+            v.OriginalOwnerPlayerId = Guid.NewGuid(); // escrow or deleted player ID absent from db.Players
+            Assert(Blocks(host.RunPanelRpc(RescueRequest(boat, "access", new Row { ["restricted"] = true }))).Contains("no_owner"), "missing player cannot be locked to");
+            v.PrivateControls = true;
+            Assert(Blocks(host.RunPanelRpc(RescueRequest(boat, "access", new Row { ["restricted"] = false }))).Length == 0, "ownerless locked ship can still be unlocked");
             v.OriginalOwnerPlayerId = owner;
         }
         finally { host.SimulateCrashDispose(); }

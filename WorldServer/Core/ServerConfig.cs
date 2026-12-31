@@ -428,11 +428,11 @@ namespace SailwindCoop.WorldServer
         }
 
         public static string GetString(Dictionary<string, object> map, string key, string fallback)
-            => map.TryGetValue(key, out object v) && v is string s ? s : fallback;
+            => map != null && map.TryGetValue(key, out object v) && v is string s ? s : fallback;
 
         public static int GetInt(Dictionary<string, object> map, string key, int fallback)
         {
-            if (!map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (map == null || !map.TryGetValue(key, out object v) || v == null) return fallback;
             if (v is int i) return i;
             if (v is long l)
             {
@@ -454,7 +454,7 @@ namespace SailwindCoop.WorldServer
 
         public static long GetLong(Dictionary<string, object> map, string key, long fallback)
         {
-            if (!map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (map == null || !map.TryGetValue(key, out object v) || v == null) return fallback;
             if (v is long l) return l;
             if (v is int i) return i;
             if (v is short s) return s;
@@ -470,7 +470,7 @@ namespace SailwindCoop.WorldServer
         }
 
         public static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
-            => map.TryGetValue(key, out object v) && v is bool b ? b : fallback;
+            => map != null && map.TryGetValue(key, out object v) && v is bool b ? b : fallback;
 
         public static float GetFloat(Dictionary<string, object> map, string key, float fallback)
         {

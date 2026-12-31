@@ -99,10 +99,11 @@ namespace SailwindCoop.WorldServer
             internal readonly ServerModCompatCoordinator Compat;
             internal readonly ModStateStore Mods;
             internal int Rows; // with what is in the trash already
+            private readonly HashSet<uint> _plannedIds = new HashSet<uint>();
 
-            internal TrashPlan(WorldDatabase db, WorldServerHost host)
+            internal TrashPlan(WorldDatabase db, WorldServerHost host, ServerConfig cfg = null)
             {
-                Compat = host?.ModCompat ?? new ServerModCompatCoordinator(db, new ServerConfig());
+                Compat = host?.ModCompat ?? new ServerModCompatCoordinator(db, cfg ?? new ServerConfig());
                 Mods = host?.ModApi ?? new ModStateStore(db);
                 Rows = AdminItemTrash.CountRows(AdminItemTrash.Read(db));
             }
@@ -111,12 +112,44 @@ namespace SailwindCoop.WorldServer
             {
                 Entries.Add(entry);
                 Rows += entry.Rows.Length;
+                for (int i = 0; i < entry.Rows.Length; i++) _plannedIds.Add(entry.Rows[i].ItemId);
             }
+
+            internal bool ContainsItem(uint itemId) => _plannedIds.Contains(itemId);
+        }
+
+        private static bool IsCarrierProtected(WorldDatabase db, WorldServerHost host, ServerConfig cfg, ItemRecord item)
+        {
+            if (item == null) return false;
+            if (host != null && !host._offlineMaintenanceMode) return host.IsManagedCarrierItem(unchecked((int)item.ItemId));
+            ServerConfig effective = host?.Config ?? cfg;
+            bool active = effective?.AuthoritativeCargoCarrierFees == true || db.Sidecars.ContainsKey(CargoCarrierFeeCatalog.PinKey);
+            return active && CargoCarrierIndex(item) >= 0;
+        }
+
+        private static bool IsCreditProtected(WorldDatabase db, WorldServerHost host, ServerConfig cfg, uint itemId, ServerModCompatCoordinator compat = null)
+        {
+            if (host != null ? host.Economy.IsCargoCreditCollateral(itemId) : EconomyEngine.IsCargoCreditCollateral(db, itemId)) return true;
+            compat = compat ?? host?.ModCompat;
+            if (compat != null) return compat.IsLoanLocked(itemId);
+            ServerConfig effective = host?.Config ?? cfg;
+            if (effective?.OwnerBoundFinancedCargo == true || db.Sidecars.ContainsKey("compat:owner_bound_cargo.v1"))
+                return new ServerModCompatCoordinator(db, effective ?? new ServerConfig()).IsLoanLocked(itemId);
+            return false;
+        }
+
+        private static bool HasCargoCreditRules(WorldDatabase db, WorldServerHost host, ServerConfig cfg)
+        {
+            if (host != null && !host._offlineMaintenanceMode) return host.HasCanonicalCargoCredit;
+            ServerConfig effective = host?.Config ?? cfg;
+            return EconomyEngine.HasCargoCreditLedger(db) ||
+                (db.RequiredDurableFeatures & DurableWorldFeatures.CargoBatchCreditV1) != 0 ||
+                (effective?.AuthoritativeCargoTrade == true && db.Sidecars.ContainsKey(CargoTradeCatalog.PinKey));
         }
 
         // Why this tree cannot be thrown away. The caller has already checked hands, the yard and a handover.
         // A broken item that cannot be followed to its content goes alone, as with a delete.
-        private static void AddTrashBlocks(WorldDatabase db, WorldServerHost host, ItemGraphSnapshot graph, ItemGraphNode root,
+        private static void AddTrashBlocks(WorldDatabase db, WorldServerHost host, ServerConfig cfg, ItemGraphSnapshot graph, ItemGraphNode root,
             bool endless, ref List<uint> tree, List<string> blocked, TrashPlan plan = null)
         {
             if (endless)
@@ -126,6 +159,9 @@ namespace SailwindCoop.WorldServer
                 else blocked.Add("container");
             }
             bool live = host != null && !host._offlineMaintenanceMode;
+            ServerModCompatCoordinator compat = plan?.Compat ?? host?.ModCompat;
+            if (compat == null && (cfg?.OwnerBoundFinancedCargo == true || db.Sidecars.ContainsKey("compat:owner_bound_cargo.v1")))
+                compat = new ServerModCompatCoordinator(db, cfg ?? new ServerConfig());
             foreach (uint id in tree)
             {
                 if (!graph.Nodes.TryGetValue(id, out ItemGraphNode node)) continue;
@@ -136,9 +172,8 @@ namespace SailwindCoop.WorldServer
                 if (db.IsNativeLampSocketEndpoint(id) || item.NativeWall.HasValue || item.NativeSocket != NativeSocketKind.None ||
                     host != null && host.BlocksPendingNativeLampEndpoint(id)) blocked.Add("item_fixture");
                 if (item.UnpaidPurchase || item.BeforeSale != null) blocked.Add("pending_trade");
-                if (host == null) continue;
-                if (host.IsManagedCarrierItem(unchecked((int)id))) blocked.Add("carrier");
-                if (host.Economy.IsCargoCreditCollateral(id) || host.ModCompat?.IsLoanLocked(id) == true) blocked.Add("credit");
+                if (IsCarrierProtected(db, host, cfg, item)) blocked.Add("carrier");
+                if (IsCreditProtected(db, host, cfg, id, compat)) blocked.Add("credit");
                 if (live && (host.IsDeckAuthorityPending(itemId: id) || host._caulkStacks.ContainsKey(id))) blocked.Add("authority");
             }
             int rows = plan?.Rows ?? AdminItemTrash.CountRows(AdminItemTrash.Read(db));

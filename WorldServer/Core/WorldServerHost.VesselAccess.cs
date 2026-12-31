@@ -49,7 +49,7 @@ namespace SailwindCoop.WorldServer
             db.Players.TryGetValue(vessel.OriginalOwnerPlayerId, out PlayerRecord owner);
             var blocked = new List<string>();
             if ((host?.Config ?? cfg)?.IsSingleCrewMode == true) blocked.Add("single_crew");
-            if (vessel.OriginalOwnerPlayerId == Guid.Empty) blocked.Add("no_owner");
+            if (restricted && (vessel.OriginalOwnerPlayerId == Guid.Empty || owner == null)) blocked.Add("no_owner");
             if (vessel.PrivateControls == restricted) blocked.Add("unchanged");
 
             string fingerprint = ComputeSha256Fingerprint(new Row

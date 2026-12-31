@@ -240,7 +240,7 @@ namespace SailwindCoop.WorldServer
                         return VesselAccessAdmin(db, host, cfg, req);
                     return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "item":
-                    return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline);
+                    return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline, cfgOverride: cfg);
                 case "sweep":
                     return SweepAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "batch":

@@ -131,11 +131,14 @@ namespace SailwindCoop.WorldServer
             bool recorded = EconomyEngine.TryFreight(db, crewId, entry, out Guid freightId, out uint[] listed, out bool fits);
             var blocked = new List<string>();
             if (view.Kind != "native" || entry.GoodCount <= 0 || !fits) blocked.Add("unsupported_mission");
-            if (host?.HasCanonicalCargoCredit == true) blocked.Add("mod_rules");
+            if (HasCargoCreditRules(db, host, cfg)) blocked.Add("mod_rules");
             if (host != null && host.IsMissionBusy(crewId, slot, view.Cargo.Crates.Select(c => c.ItemId))) blocked.Add("delivery_pending");
             // A record that forgot a delivered crate must not make room for one more.
             int free = Math.Min(view.Cargo.Missing, recorded ? EconomyEngine.FreeFreightPlaces(db, entry, listed) : view.Cargo.Missing);
             HashSet<uint> taken = null;
+            ServerModCompatCoordinator compat = host?.ModCompat;
+            if (compat == null && (cfg?.OwnerBoundFinancedCargo == true || db.Sidecars.ContainsKey("compat:owner_bound_cargo.v1")))
+                compat = new ServerModCompatCoordinator(db, cfg ?? new ServerConfig());
 
             List<string> CrateBlocks(ItemRecord item)
             {
@@ -148,13 +151,13 @@ namespace SailwindCoop.WorldServer
                 bool held = MissionCargo.IsHeld(db, item, out Guid holder);
                 if (held && host != null && host._sessionsById.Values.Any(s => s.PlayerId == holder)) why.Add("held_online");
                 else if (held || item.Placement != ItemPlacementKind.WorldShore && item.Placement != ItemPlacementKind.VesselDeck ||
-                    item.ParentItemId != 0 || item.Nailed) why.Add("not_loose");
+                    item.ParentItemId != 0 || item.Nailed || !IsFinite(item.LocalPos) || !IsFinite(item.LocalRot) ||
+                    item.Placement == ItemPlacementKind.VesselDeck && (!db.Vessels.TryGetValue(item.VesselId, out VesselRecord shipCheck) || shipCheck == null)) why.Add("not_loose");
                 if (db.IsItemAnchoredToStoredVessel(item)) why.Add("target_stored");
                 if (!item.IsSold || item.UnpaidPurchase || item.BeforeSale != null) why.Add("pending_trade");
-                if (host == null) return why;
-                if (host.IsManagedCarrierItem(unchecked((int)item.ItemId))) why.Add("carrier");
-                if (host.Economy.IsCargoCreditCollateral(item.ItemId) || host.ModCompat?.IsLoanLocked(item.ItemId) == true) why.Add("credit");
-                if (!host._offlineMaintenanceMode && host.IsDeckAuthorityPending(itemId: item.ItemId)) why.Add("authority");
+                if (IsCarrierProtected(db, host, cfg, item)) why.Add("carrier");
+                if (IsCreditProtected(db, host, cfg, item.ItemId, compat)) why.Add("credit");
+                if (host != null && !host._offlineMaintenanceMode && host.IsDeckAuthorityPending(itemId: item.ItemId)) why.Add("authority");
                 return why;
             }
             Row PlaceRow(ItemRecord item)
@@ -292,15 +295,17 @@ namespace SailwindCoop.WorldServer
             var facts = new List<string>();
             var ids = new HashSet<uint>(view.Cargo.Crates.Select(c => c.ItemId));
             var why = new List<string>();
+            ServerModCompatCoordinator compat = host?.ModCompat;
+            if (compat == null && (cfg?.OwnerBoundFinancedCargo == true || db.Sidecars.ContainsKey("compat:owner_bound_cargo.v1")))
+                compat = new ServerModCompatCoordinator(db, cfg ?? new ServerConfig());
             foreach (ItemRecord crate in view.Cargo.Crates)
             {
                 facts.Add(crate.ItemId + "/" + crate.ItemRevision + "/" + crate.LifecycleRevision + "/" + (byte)crate.Placement);
                 ItemRecord root = MissionCargo.Outermost(db, crate);
                 if (MissionCargo.IsHeld(db, root, out Guid holder) && host != null && host._sessionsById.Values.Any(s => s.PlayerId == holder)) why.Add("held_online");
-                if (host == null) continue;
-                if (host.IsManagedCarrierItem(unchecked((int)crate.ItemId))) why.Add("carrier");
-                if (host.Economy.IsCargoCreditCollateral(crate.ItemId) || host.ModCompat?.IsLoanLocked(crate.ItemId) == true) why.Add("credit");
-                if (!host._offlineMaintenanceMode && host.IsDeckAuthorityPending(itemId: crate.ItemId)) why.Add("authority");
+                if (IsCarrierProtected(db, host, cfg, crate)) why.Add("carrier");
+                if (IsCreditProtected(db, host, cfg, crate.ItemId, compat)) why.Add("credit");
+                if (host != null && !host._offlineMaintenanceMode && host.IsDeckAuthorityPending(itemId: crate.ItemId)) why.Add("authority");
             }
             if (db.Items.Values.Any(i => i != null && i.ParentItemId != 0 && i.Placement != ItemPlacementKind.Tombstone && ids.Contains(i.ParentItemId))) why.Add("container");
 
@@ -341,11 +346,19 @@ namespace SailwindCoop.WorldServer
             }
             if (!blocked.Contains("unsupported_mission")) blocked.AddRange(why); // no other reason matters then
 
+            AdminMissionChange.ReputationAfter[] plannedRep = pays
+                ? EconomyEngine.ReputationWith(db, crew, rep, regions)
+                : Array.Empty<AdminMissionChange.ReputationAfter>();
+            List<object> repFacts = plannedRep
+                .OrderBy(r => r.Player.ToString("N"), StringComparer.Ordinal).ThenBy(r => r.Region)
+                .Select(r => (object)(r.Player.ToString("N") + ":" + r.Region + ":" + r.Value))
+                .ToList();
+
             string fingerprint = ComputeSha256Fingerprint(new Row
             {
                 ["world"] = db.WorldId, ["entity"] = "mission", ["action"] = action, ["id"] = view.Id, ["note"] = Field(req, "note"),
                 ["entry"] = MissionText(entry), ["freight"] = freightId.ToString("N"), ["listed"] = listed.Select(i => (object)(long)i).ToList(), ["crates"] = facts,
-                ["money"] = money, ["reputation"] = rep, ["currency"] = currency, ["balance"] = balance,
+                ["money"] = money, ["reputation"] = rep, ["currency"] = currency, ["balance"] = balance, ["repAfter"] = repFacts,
                 ["treasury"] = (treasury?.CrewId ?? Guid.Empty).ToString("N"), ["player"] = (treasury == null && player != null ? player.PlayerId : Guid.Empty).ToString("N"),
             });
             if (mode == "preview")

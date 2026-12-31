@@ -118,6 +118,16 @@ namespace SailwindCoop.WorldServer
             lock (_txLock) return ReadCreditLedger().ContainsKey(itemId);
         }
 
+        internal static bool HasCargoCreditLedger(WorldDatabase db)
+            => db != null && db.Sidecars.TryGetValue(CreditLedgerKey, out byte[] bytes) && bytes != null && bytes.Length > 0;
+
+        internal static bool IsCargoCreditCollateral(WorldDatabase db, uint itemId)
+        {
+            if (db == null || !db.Sidecars.TryGetValue(CreditLedgerKey, out byte[] bytes) || bytes == null || bytes.Length == 0) return false;
+            try { return DecodeCreditLedger(bytes).ContainsKey(itemId); }
+            catch (InvalidDataException) { return true; }
+        }
+
         internal int[] CargoCreditCollateral()
         {
             lock (_txLock)

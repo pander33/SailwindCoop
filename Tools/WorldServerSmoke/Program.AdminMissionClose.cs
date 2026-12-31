@@ -181,6 +181,25 @@ internal static partial class Program
             db = host.Database;
         }
 
+        // Regression: crew membership change between settle preview and apply conflicts.
+        var crew2 = MissionTeam(db, true, out var c2a, out _);
+        TakeMission(host, crew2, MissionOf(db, 1, 1), NearSunspire(20), 190);
+        var settleAsk = Settle(MissionId(crew2, 1));
+        var settlePrev = host.RunPanelRpc(settleAsk);
+        Assert(Blocks(settlePrev).Length == 0, "settle preview ready");
+        var newcomer = new PlayerRecord { PlayerId = Guid.NewGuid(), Name = "Charlie", CrewId = crew2.CrewId };
+        db.Players[newcomer.PlayerId] = newcomer;
+        crew2.MemberPlayerIds.Add(newcomer.PlayerId);
+        Assert(RpcError(host.RunPanelRpc(ApplyOf(settleAsk, settlePrev))) == "conflict", "crew roster change must conflict settle");
+
+        // Regression: rebind rejects VesselDeck crate whose VesselId is missing or whose pose is non-finite.
+        var orphanDeck = LooseCrate(db, 191, Vector3.zero);
+        orphanDeck.Placement = ItemPlacementKind.VesselDeck;
+        orphanDeck.VesselId = Guid.NewGuid();
+        var nanShore = LooseCrate(db, 192, new Vector3(float.NaN, 0f, 0f));
+        Assert(Blocks(host.RunPanelRpc(Attach(MissionId(crew2, 1), 191))).Contains("not_loose"), "missing vessel deck crate blocked");
+        Assert(Blocks(host.RunPanelRpc(Attach(MissionId(crew2, 1), 192))).Contains("not_loose"), "non-finite pose crate blocked");
+
         // Everything works in a stopped world too.
         crew = db.Crews[crew.CrewId];
         TakeMission(host, crew, MissionOf(db, 1, 2), NearSunspire(20), 110);

@@ -385,6 +385,24 @@ internal static partial class Program
         Assert(ItemGraphAnalyzer.Builds == builds + 1, "one graph for a preview, not " + (ItemGraphAnalyzer.Builds - builds));
         reply = host.RunPanelRpc(ApplyOf(request, preview));
         Assert(ItemGraphAnalyzer.Builds == builds + 2 && (int)reply["appliedCount"] == 50 && TrashEntries(host).Count == 50, "one graph for an apply, all fifty gone");
+
+        // Regression: batch fingerprint includes per-item blocked state (unblocking a trash_full item between preview and apply conflicts).
+        TrashCrate(db, 2001, shore); TrashCrate(db, 2002, shore);
+        AdminItemTrash.Write(db, Enumerable.Range(0, AdminItemTrash.MaxRows - 1).Select(i => new AdminItemTrash.Entry { Id = Guid.NewGuid(),
+            Rows = new[] { new ItemRecord { ItemId = (uint)(60000 + i), PrefabIndex = 53 } } }).ToList());
+        var toctou = TrashBatch("trash", new uint[] { 2001, 2002 });
+        var toctouPrev = host.RunPanelRpc(toctou);
+        Assert((int)toctouPrev["readyCount"] == 1, "only 2001 ready while trash has 1 slot");
+        AdminItemTrash.Write(db, new List<AdminItemTrash.Entry>()); // trash freed; 2002 becomes unblocked without changing ItemRevision
+        Assert(RpcError(host.RunPanelRpc(ApplyOf(toctou, toctouPrev))) == "conflict", "unblocking between preview and apply must conflict");
+        Assert(db.Items[2001].Placement != ItemPlacementKind.Tombstone && db.Items[2002].Placement != ItemPlacementKind.Tombstone, "conflict leaves batch untouched");
+
+        // Regression: bound mission crate owned by another crew is still protected from trash.
+        var crewA = MissionTeam(db, true, out _, out _);
+        var crewB = MissionTeam(db, false, out _, out _);
+        TakeMission(host, crewA, MissionOf(db, 1, 1), shore, 2100);
+        ItemAccessPolicyEngine.SetAccess(db.Items[2100], ItemAccessMode.Crew, crewB.CrewId);
+        Assert(Blocks(host.RunPanelRpc(TrashItem(2100))).Contains("mission"), "cross-crew bound mission crate cannot be trashed");
     }
 
     private static void TestItemTrashEmpty(string root)

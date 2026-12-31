@@ -400,7 +400,9 @@ namespace SailwindCoop.WorldServer
                     {
                         cur = ir.ParentItemId;
                         if (cur == uid) { coveredByParent.Remove(ids[i]); break; } // a loop has no outermost item
-                        if (selectedItemUints.Contains(cur)) coveredByParent[ids[i]] = cur.ToString(CultureInfo.InvariantCulture);
+                        if (selectedItemUints.Contains(cur) && db.Items.TryGetValue(cur, out ItemRecord anc) &&
+                            anc != null && anc.Placement != ItemPlacementKind.Tombstone)
+                            coveredByParent[ids[i]] = cur.ToString(CultureInfo.InvariantCulture);
                     }
                 }
             }
@@ -424,31 +426,25 @@ namespace SailwindCoop.WorldServer
             }
 
             if (targetEntity == "item" && action != "delete")
-                return ItemBatch(db, host, req, targetObj, action, ids, coveredByParent, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                return ItemBatch(db, host, cfg, req, targetObj, action, ids, coveredByParent, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
 
             string note = Field(req, "note");
             int port = SimpleJson.GetInt(req, "port", -1);
-            var perTargetFingerprints = new List<string>(ids.Count);
-            var previewRows = new List<Row>(ids.Count);
+            var fpById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var rowById = new Dictionary<string, Row>(StringComparer.OrdinalIgnoreCase);
+            var brokenOnlyById = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var blocked = new List<string>();
             int readyCount = 0, cargoItems = 0, cargoForeign = 0, cargoMissions = 0;
 
-            for (int i = 0; i < ids.Count; i++)
+            void PreviewTarget(string tid)
             {
-                if (coveredByParent.ContainsKey(ids[i]))
-                {
-                    perTargetFingerprints.Add(ids[i] + ":COVERED");
-                    previewRows.Add(new Row { ["id"] = ids[i], ["ready"] = true, ["coveredByParent"] = true, ["blocked"] = Array.Empty<string>(), ["fingerprint"] = "" });
-                    readyCount++;
-                    continue;
-                }
                 var subReq = new Row
                 {
                     ["version"] = 1,
                     ["entity"] = targetEntity,
                     ["mode"] = "preview",
                     ["action"] = action,
-                    ["id"] = ids[i],
+                    ["id"] = tid,
                     ["port"] = port,
                     ["note"] = note,
                     ["target"] = targetObj,
@@ -457,31 +453,61 @@ namespace SailwindCoop.WorldServer
                 if (subPrev.TryGetValue("error", out object errObj))
                 {
                     string errStr = Convert.ToString(errObj) ?? "invalid";
-                    perTargetFingerprints.Add(ids[i] + ":ERR:" + errStr);
-                    previewRows.Add(new Row { ["id"] = ids[i], ["error"] = errStr, ["ready"] = false });
-                    continue;
+                    fpById[tid] = tid + ":ERR:" + errStr;
+                    rowById[tid] = new Row { ["id"] = tid, ["error"] = errStr, ["ready"] = false };
+                    return;
                 }
                 string subFp = Field(subPrev, "fingerprint");
                 var subBlocked = subPrev.TryGetValue("blocked", out object bObj) && bObj is string[] arr ? arr : Array.Empty<string>();
-                perTargetFingerprints.Add(ids[i] + ":" + subFp);
+                string blockedSig = string.Join(",", subBlocked.Distinct().OrderBy(s => s, StringComparer.Ordinal));
+                fpById[tid] = tid + ":" + subFp + ":" + blockedSig;
                 bool canRun = subBlocked.Length == 0;
                 if (canRun) readyCount++;
+                if (SimpleJson.GetBool(subPrev, "brokenNodeOnly", false)) brokenOnlyById.Add(tid);
                 if (targetEntity == "vessel")
                 {
                     cargoItems += SimpleJson.GetInt(subPrev, "items", 0);
                     cargoForeign += SimpleJson.GetInt(subPrev, "foreign", 0);
                     cargoMissions += SimpleJson.GetInt(subPrev, "missions", 0);
                 }
-                previewRows.Add(new Row
+                rowById[tid] = new Row
                 {
-                    ["id"] = ids[i],
+                    ["id"] = tid,
                     ["ready"] = canRun,
                     ["blocked"] = subBlocked,
                     ["fingerprint"] = subFp,
                     ["layoutWarning"] = Field(subPrev, "layoutWarning"),
                     ["cargoPortName"] = Field(subPrev, "cargoPortName"),
-                });
+                };
             }
+
+            for (int i = 0; i < ids.Count; i++)
+                if (!coveredByParent.ContainsKey(ids[i])) PreviewTarget(ids[i]);
+
+            var effectiveCovered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                if (!coveredByParent.TryGetValue(ids[i], out string outer)) continue;
+                Row parentRow = rowById[outer];
+                bool parentReady = SimpleJson.GetBool(parentRow, "ready", false);
+                if (parentReady && brokenOnlyById.Contains(outer))
+                {
+                    PreviewTarget(ids[i]);
+                    continue;
+                }
+                effectiveCovered[ids[i]] = outer;
+                fpById[ids[i]] = ids[i] + ":COVERED:" + outer + ":" + (parentReady ? "1" : "0");
+                var childRow = new Row(parentRow) { ["id"] = ids[i], ["fingerprint"] = "" };
+                if (parentReady)
+                {
+                    childRow["coveredByParent"] = true;
+                    readyCount++;
+                }
+                rowById[ids[i]] = childRow;
+            }
+            coveredByParent = effectiveCovered;
+            var perTargetFingerprints = ids.Select(id => fpById[id]).ToList();
+            var previewRows = ids.Select(id => rowById[id]).ToList();
 
             if (readyCount == 0) blocked.Add("none_ready");
 
@@ -545,10 +571,19 @@ namespace SailwindCoop.WorldServer
 
             for (int i = 0; i < ids.Count; i++)
             {
+                Row pRow = previewRows[i];
                 if (coveredByParent.ContainsKey(ids[i]))
                 {
-                    results.Add(new Row { ["id"] = ids[i], ["status"] = "covered_by_parent" });
-                    appliedCount++;
+                    if (SimpleJson.GetBool(pRow, "coveredByParent", false))
+                    {
+                        results.Add(new Row { ["id"] = ids[i], ["status"] = "covered_by_parent" });
+                        appliedCount++;
+                    }
+                    else
+                    {
+                        results.Add(new Row { ["id"] = ids[i], ["status"] = "skipped", ["reason"] = pRow.ContainsKey("error") ? Field(pRow, "error") : "blocked" });
+                        skippedCount++;
+                    }
                     continue;
                 }
                 if (!host._offlineMaintenanceMode && appliedCount > 0 && sw.Elapsed.TotalMilliseconds >= BatchLiveTickBudgetMs)
@@ -567,7 +602,6 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
-                Row pRow = previewRows[i];
                 if (!SimpleJson.GetBool(pRow, "ready", false))
                 {
                     results.Add(new Row { ["id"] = ids[i], ["status"] = "skipped", ["reason"] = pRow.ContainsKey("error") ? Field(pRow, "error") : "blocked" });
