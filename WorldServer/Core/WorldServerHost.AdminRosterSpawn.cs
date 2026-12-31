@@ -43,20 +43,17 @@ namespace SailwindCoop.WorldServer
             if(d.OwnerId==Guid.Empty || d.CrewId==Guid.Empty || !Database.Players.TryGetValue(d.OwnerId,out var owner) ||
                 owner.CrewId!=d.CrewId || !Database.Crews.TryGetValue(d.CrewId,out var crew) || !crew.MemberPlayerIds.Contains(d.OwnerId))
             {error="owner/crew not found or changed";return false;}
-            Vector3? showcase=VesselSpawnService.TryGetUnownedStarterShowcasePos(Database,d.PortIndex,out var stockPos)
-                ? (Vector3?)stockPos : null;
-            if((gift&&!Ports.TryGetPort(d.PortIndex,out _))||!Ports.HasSurveyedAnchorage(d.PortIndex) ||
-                !VesselSpawnService.TryFindSurveyedAnchoragePose(Database,d.PortIndex,
-                    stock.AnchorageClearanceMeters,out Vector3 pos,out Quaternion rot,avoidPos:showcase,portCatalog:Ports,vesselCatalog:VesselCatalog) ||
-                !IsFinite(pos) || !IsFinite(rot) || pos==Vector3.zero)
+            if((gift&&!Ports.TryGetPort(d.PortIndex,out _))||!Ports.HasSurveyedAnchorage(d.PortIndex))
+            {error="no surveyed anchorage";return false;}
+            if(!VesselSpawnService.TryFindFreeAdminAnchorage(Database,d.PortIndex,
+                    stock.AnchorageClearanceMeters,out Vector3 pos,out Quaternion rot,default,Ports,VesselCatalog))
+            {error="anchorage occupied";return false;}
+            if(!IsFinite(pos) || !IsFinite(rot) || pos==Vector3.zero)
             {error="no surveyed anchorage";return false;}
             foreach(var v in Database.Vessels.Values)
             {
                 if(v.IsStored)continue;
                 if(!IsFinite(v.RealPos)){error="invalid active vessel pose";return false;}
-                float clearance=Math.Max(stock.AnchorageClearanceMeters,VesselCatalog.GetHullAnchorageClearance(v.PrefabIndex));
-                float x=v.RealPos.x-pos.x,z=v.RealPos.z-pos.z;
-                if(x*x+z*z<clearance*clearance){error="anchorage occupied";return false;}
             }
             if(!RosterReceiptRoom()){error="checkpoint receipt capacity exhausted";return false;}
             if(Database.AllocateClonedBoatIndex()<WorldDatabase.FirstClonedBoatIndex)

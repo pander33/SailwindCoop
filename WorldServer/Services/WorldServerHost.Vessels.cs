@@ -430,32 +430,7 @@ namespace SailwindCoop.WorldServer
 
             VesselSpawnService.ApplySpawnPlacement(vr, plan.Placement);
 
-            byte baseFlags = plan.Placement.UsedPierBerth
-                ? VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth
-                : VesselLifecycleStateMsg.RecoveryFlagNone;
-            VesselManifestDto manifest = BuildVesselManifest(vr);
-            foreach (var s in _sessionsById.Values)
-            {
-                if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
-                SendManifestItemOwnerships(s, enqueueIfLoading: false, manifest);
-                bool isRider = riders != null && riders.Contains(s.SessionId);
-                byte peerFlags = (byte)(baseFlags | (isRider ? VesselLifecycleStateMsg.RecoveryFlagStayAboard : 0));
-                _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
-                {
-                    Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
-                    PoseEpoch = (s.SessionId == session.SessionId || isRider) ? s.PlayerPoseEpoch : 0u,
-                    RequestId = s.SessionId == session.SessionId ? req.ClientRequestId : 0u,
-                    RecoveryFlags = peerFlags,
-                    DestinationPortIndex = destPortIndex,
-                    Succeeded = true,
-                    BoatIndex = vr.BoatIndex,
-                    VesselId = vr.VesselId,
-                    RealPos = vr.RealPos,
-                    Rot = vr.Rot,
-                    OwnerCrewId = vr.OwnerCrewId,
-                    Manifest = manifest,
-                });
-            }
+            PublishVesselRecovery(vr, destPortIndex, requester: session, requestId: req.ClientRequestId, riders: riders);
             StepClustering(logicNowMs, forceRun: true);
             BroadcastCrewRosterToAllPlaying();
             EmitLog("[World] Recovered player \"" + SanitizeForLog(session.PlayerName) + "\" and vessel #" + vr.BoatIndex +
@@ -767,12 +742,16 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private MooringLinkDto[] FilterStoredMoorings(MooringLinkDto[] links)
+        private MooringLinkDto[] FilterUnavailableMoorings(MooringLinkDto[] links)
         {
             if (links == null || links.Length == 0) return Array.Empty<MooringLinkDto>();
-            bool Stored(MooringLinkDto link) => link.IsVesselTarget &&
-                Database.TryGetVesselByBoatIndex(link.TargetBoatIndex, out var target) && target.IsStored;
-            return Array.Exists(links, Stored) ? Array.FindAll(links, link => !Stored(link)) : links;
+            // A linked boat's checkpoint can still be in flight when its target moves.
+            // Fence inbound ropes for the same interval as the target's old pose.
+            long now = CurrentLogicMs();
+            bool Unavailable(MooringLinkDto link) => link.IsVesselTarget &&
+                Database.TryGetVesselByBoatIndex(link.TargetBoatIndex, out var target) &&
+                (target.IsStored || now < target.SuppressPoseUpdatesUntilLogicMs);
+            return Array.Exists(links, Unavailable) ? Array.FindAll(links, link => !Unavailable(link)) : links;
         }
 
         private static bool AreMooringsFinite(MooringLinkDto[] moorings)

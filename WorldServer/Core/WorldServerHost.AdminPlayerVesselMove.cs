@@ -90,10 +90,10 @@ namespace SailwindCoop.WorldServer
                 bool CanLand(int id)
                 {
                     if(id<0||id>short.MaxValue||(!stays&&PlayerDock(id)==Vector3.zero))return false;
-                    if(Ports.HasAnySurveyedAnchorage(id))return true;
-                    // A pier-only port must have a berth for this hull right now.
-                    return Ports.HasAnySurveyedBerth(id)&&VesselSpawnService.TryFindFreePierBerth(Database,id,out _,
-                        portCatalog:Ports,excludeVesselId:v.VesselId,clearanceMeters:clearance,vesselCatalog:VesselCatalog);
+                    return VesselSpawnService.TryFindFreePierBerthForAdmin(Database,id,out _,out _,out _,
+                               v.VesselId,clearance,Ports,VesselCatalog) ||
+                           VesselSpawnService.TryFindFreeAdminAnchorage(Database,id,clearance,out _,out _,
+                               v.VesselId,Ports,VesselCatalog);
                 }
                 portId=Ports.GetAllPorts().OrderBy(x=>(new Vector3(x.X,0,x.Z)-new Vector3(nearPos.x,0,nearPos.z)).sqrMagnitude)
                     .ThenBy(x=>x.PortIndex).Select(x=>x.PortIndex).Where(CanLand).DefaultIfEmpty(-1).First();

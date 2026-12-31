@@ -75,7 +75,7 @@ namespace SailwindCoop.WorldServer
                 return;
             if (_host.Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
             {
-                hSnap.Moorings = _host.FilterStoredMooringsExternal(hSnap.Moorings);
+                hSnap.Moorings = _host.FilterUnavailableMooringsExternal(hSnap.Moorings);
                 if (!_host.Handovers.TryGetActive(hSnap.BoatIndex, out var pending)) return;
                 if (!_host.ApplyHandoverSnapshotToDbExternal(hSnap, session.NetId, commit: false))
                 {

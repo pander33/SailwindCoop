@@ -723,6 +723,7 @@ namespace SailwindCoop.WorldServer
             if (move)
             {
                 float clearance = vesselCatalog.GetHullAnchorageClearance(vessel.PrefabIndex);
+                bool checkConflict = action == "teleport";
                 if (action == "refloat")
                 {
                     if (IsReasonablePos(vessel.RealPos)) berth = new Vector3(vessel.RealPos.x, -0.6f, vessel.RealPos.z);
@@ -740,25 +741,27 @@ namespace SailwindCoop.WorldServer
                     blocked.Add("port");
                 else
                 {
-                    Vector3? avoidShowcase = VesselSpawnService.TryGetUnownedStarterShowcasePos(db, portId, out var showcasePos)
-                        ? (Vector3?)showcasePos
-                        : null;
                     if (placement == "pier" && VesselSpawnService.TryFindFreePierBerthForAdmin(
-                        db, portId, out var dock, out berthIndex, out fallbackReason, id, clearance, ports,
-                        avoidShowcase, avoidShowcase.HasValue ? Math.Max(VesselSpawnService.PierBerthOccupancyRadius, 7.5f) : 0f,
-                        vesselCatalog))
+                        db, portId, out var dock, out berthIndex, out fallbackReason, id, clearance, ports, vesselCatalog))
                     {
                         berth = dock.BoatPos;
                         targetRot = dock.BoatRot;
                     }
-                    else if (VesselSpawnService.TryFindSurveyedAnchoragePose(db, portId, clearance, out berth,
-                        out targetRot, avoidPos: avoidShowcase, excludeVesselId: id, portCatalog: ports, vesselCatalog: vesselCatalog))
+                    else if (HasAnchorage(ports, portId))
+                    {
                         resolvedPlacement = "anchorage";
+                        if (!VesselSpawnService.TryFindFreeAdminAnchorage(db, portId, clearance, out berth,
+                            out targetRot, id, ports, vesselCatalog))
+                        {
+                            blocked.Add("occupied");
+                            checkConflict = true;
+                        }
+                    }
                     else blocked.Add(placement == "pier" ? "no_free_berth" : "port_no_anchorage");
                 }
 
-                // A pier uses the surveyed berth radius. Open water uses both hull clearances.
-                if (action == "teleport" || (resolvedPlacement == "anchorage" && HasAnchorage(ports, portId)))
+                // Check an explicit point or identify the boat blocking a full grid's fallback.
+                if (checkConflict)
                 {
                     foreach (var other in db.Vessels.Values)
                     {

@@ -332,10 +332,9 @@ namespace SailwindCoop.WorldServer
                 ObserveIncident(vr);
                 vr.Oakum = snap.Damage.Oakum;
                 vr.Moorings.Clear();
-                if (snap.Moorings != null)
-                    vr.Moorings.AddRange(snap.Moorings);
+                vr.Moorings.AddRange(FilterUnavailableMoorings(snap.Moorings));
                 if (vr.NeedsInitialDockMooring &&
-                    ((snap.Moorings != null && snap.Moorings.Length > 0) ||
+                    (vr.Moorings.Count > 0 ||
                      snap.Anchor.Set ||
                      snap.LinearVel.sqrMagnitude > 1.0f))
                 {

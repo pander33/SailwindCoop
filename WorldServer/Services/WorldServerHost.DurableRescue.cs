@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using LiteNetLib;
 using SailwindCoop.Net;
@@ -137,7 +138,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (movement != null) InvalidateRecoveredVesselRuntime(vessel, logicNowMs);
                     ApplyPlayerShoreRecovery(session, shore, logicNowMs);
-                    if (movement != null) PublishDurableVesselRecovery(vessel, shore.PortIndex);
+                    if (movement != null) PublishVesselRecovery(vessel, shore.PortIndex);
                     StepClustering(logicNowMs, forceRun: true);
                     BroadcastCrewRosterToAllPlaying();
                 }
@@ -200,24 +201,33 @@ namespace SailwindCoop.WorldServer
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
         }
 
-        private void PublishDurableVesselRecovery(VesselRecord vessel, short portIndex = -1, uint actorOnMarket = 0)
+        private void PublishVesselRecovery(VesselRecord vessel, short portIndex, uint actorOnMarket = 0,
+            WorldClientSession requester = null, uint requestId = 0, HashSet<uint> riders = null)
         {
             VesselManifestDto manifest = BuildVesselManifest(vessel);
             byte recoveryFlags = vessel.NeedsInitialDockMooring
                 ? VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth
                 : VesselLifecycleStateMsg.RecoveryFlagNone;
-            foreach (WorldClientSession peer in _sessionsById.Values)
+            // Queuing the delta can disconnect a loading peer on mailbox overflow.
+            foreach (WorldClientSession peer in new List<WorldClientSession>(_sessionsById.Values))
             {
-                if (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                bool loading = peer.Stage == PeerJoinStage.LoadingBootstrap;
+                if (!loading && peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
                 byte channel = actorOnMarket != 0 && peer.SessionId == actorOnMarket ? PeerExt.MarketChannel : PeerExt.InteractiveChannel;
-                SendManifestItemOwnerships(peer, enqueueIfLoading: false, manifest, channel);
-                _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                SendManifestItemOwnerships(peer, loading, manifest, channel);
+                bool rider = riders?.Contains(peer.SessionId) == true;
+                var notice = new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport, Succeeded = true,
-                    RecoveryFlags = recoveryFlags, DestinationPortIndex = portIndex,
+                    RequestId = peer == requester ? requestId : 0u,
+                    PoseEpoch = peer == requester || rider ? peer.PlayerPoseEpoch : 0u,
+                    RecoveryFlags = (byte)(recoveryFlags | (rider ? VesselLifecycleStateMsg.RecoveryFlagStayAboard : 0)),
+                    DestinationPortIndex = portIndex,
                     BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId, RealPos = vessel.RealPos,
                     Rot = vessel.Rot, OwnerCrewId = vessel.OwnerCrewId, Manifest = manifest,
-                });
+                };
+                if (loading) EnqueueCatchUp(peer, channel, notice);
+                else _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, notice);
             }
         }
     }

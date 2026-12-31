@@ -58,7 +58,8 @@ namespace SailwindCoop.WorldServer
         }
 
         public VesselSpawnPlan PlanStarterSpawn(int region, int prefabIndex = 10)
-            => VesselSpawnService.PlanStarterSpawn(_host.Database, region, prefabIndex, _host.Ports);
+            => VesselSpawnService.PlanStarterSpawn(_host.Database, region, prefabIndex, _host.Ports,
+                _host.VesselCatalog, reserveShowcase: false);
 
         public VesselSpawnPlan PlanPurchaseSpawn(int portIndex, int prefabIndex, Vector3 requestedPos, Quaternion requestedRot)
         {

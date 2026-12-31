@@ -109,6 +109,18 @@ internal static partial class Program
         var nextPlan=reopened.PrepareAdminPlayerMove(nearTarget,Guid.NewGuid());
         Assert(nextPlan.Preview.Blocked.Length==0&&nextPlan.Facts.Port!=21,
             "NearPlayerId skips a full pier-only harbour");
+        // All 25 rows and the fixed survey fallback lie within one parked Jong's clearance.
+        var origin=new Vector3(chronosEntry.X+250f,0,chronosEntry.Z);
+        reopened.Ports.RegisterCustomAnchorage(21,new VesselSpawnService.AnchorageSpec(
+            origin,Vector3.right,Vector3.forward,-.6f,Quaternion.identity,1,28,1.2f));
+        var blocker=reopened.Database.AddStarterVessel(105,origin+Vector3.right*18f);
+        blocker.PrefabIndex=70;
+        var fullPort=reopened.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=ownerId,VesselId=moved.VesselId,
+            Generation=moved.Generation,Port=21},Guid.NewGuid());
+        Assert(fullPort.Preview.Blocked.Length!=0,"explicit full harbour must not silently change the destination");
+        var alternate=reopened.PrepareAdminPlayerMove(nearTarget,Guid.NewGuid());
+        Assert(alternate.Preview.Blocked.Length==0&&alternate.Facts.Port!=21,
+            "NearPlayerId skips a full anchorage as well as a full pier");
 
         // Legacy APVM1 WAL records without the optional trailing pier byte remain readable alongside tagged records.
         byte[] EncodeFacts(bool? pierFlag)

@@ -77,6 +77,13 @@ internal static partial class Program
         Assert(target.Moorings.Count == 0 && inbound.Moorings.Count == 1 &&
                inbound.Moorings[0].TargetDockId == 99 && bystander.Moorings.Count == 1,
             "recovery must preserve dock links and links to other vessels");
+        var delayed = new[] { new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = target.BoatIndex },
+            inbound.Moorings[0], bystander.Moorings[0] };
+        Assert(host.FilterUnavailableMooringsExternal(delayed).SequenceEqual(delayed.Skip(1)),
+            "an in-flight source checkpoint cannot restore a line to the just-relocated hull");
+        target.SuppressPoseUpdatesUntilLogicMs = 0;
+        Assert(host.FilterUnavailableMooringsExternal(delayed).Length == 3,
+            "fresh vessel links are allowed again once the relocation fence expires");
         Assert(host.Database.LastOperationId == operation,
             "protocol 143 recovery must not introduce a durable writer without a safe operation identity");
 
@@ -144,6 +151,7 @@ internal static partial class Program
         var riderPr = host.Database.Players[riderId.PlayerId];
         riderPr.SupportKind = SupportAnchorKind.Shore;
         riderPr.SupportVesselId = Guid.Empty;
+        riderSess.Stage = PeerJoinStage.LoadingBootstrap;
         wire.Sent.Clear();
         SendModWireMsg(host, sid, new RecoverVesselRequestMsg
         {
@@ -163,6 +171,13 @@ internal static partial class Program
                player.SupportKind == SupportAnchorKind.Vessel &&
                player.SupportVesselId == target.VesselId,
             "ModePlayerAndVesselAboard must keep solo player aboard with StayAboard=true and UsedPierBerth=true");
+        var queued = riderSess.CatchUpQueue.Select(delta => delta.Value).OfType<VesselLifecycleStateMsg>()
+            .Single(m => m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.BoatIndex == target.BoatIndex);
+        Assert(queued.UsedPierBerth && queued.DestinationPortIndex == alNilem.PortIndex &&
+            queued.Manifest.Generation == target.Generation && queued.RealPos == target.RealPos &&
+            !queued.StayAboard && queued.PoseEpoch == 0 && queued.RequestId == 0,
+            "a loading observer catches up on the new pier and generation without personal rider state");
+        riderSess.Stage = PeerJoinStage.Playing;
 
         // Second vessel recovering to Al'Nilem takes the next free pier berth; once all pier berths are full,
         // a further vessel falls back to the surveyed harbour anchorage.

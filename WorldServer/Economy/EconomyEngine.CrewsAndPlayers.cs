@@ -380,7 +380,8 @@ namespace SailwindCoop.WorldServer
                         prefabIdx = primaryBoatIndex;
                         grantStarterBoat = true;
 
-                        VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx, Ports);
+                        VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx,
+                            Ports, VesselCatalog, reserveShowcase: true);
                         if (!TryRunVesselSpawnPlanningHook(ref starterPlan, prefabIdx, isStarterSpawn: true, out _))
                         {
                             createdNewVessel = false;
@@ -570,7 +571,8 @@ namespace SailwindCoop.WorldServer
 
                         if (assignNewStarterPose)
                         {
-                            VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx, Ports);
+                            VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx,
+                                Ports, VesselCatalog, reserveShowcase: allocatedBoatIndex != primaryBoatIndex);
                             if (!TryRunVesselSpawnPlanningHook(ref starterPlan, prefabIdx, isStarterSpawn: true, out _))
                             {
                                 createdNewVessel = false;

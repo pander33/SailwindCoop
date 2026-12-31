@@ -264,6 +264,9 @@ internal static partial class Program
                 "independent guest spawns in chosen region (Aestrin)");
             Assert(createdBoat && guestBoat != null && db.Vessels.Count == boatsBefore + 1 && guestBoat.IsDynamicClone,
                 "independent guest receives a dynamic clone starter boat, keeping canonical scene indices free for owner");
+            Assert(VesselSpawnService.TryGetUnownedStarterShowcasePos(db, 18, out var cog) &&
+                guestBoat.RealPos != cog && guestBoat.NeedsInitialDockMooring,
+                "independent starter uses another pier berth while the vanilla Cog is for sale");
             Assert(guest.CrewId != owner.CrewId && guest.StarterBoatGranted &&
                 guestBoat.OwnerCrewId == guest.CrewId && guestBoat.OriginalOwnerPlayerId == guest.PlayerId,
                 "independent guest stays in their own solo crew and owns their starter boat");
@@ -298,6 +301,8 @@ internal static partial class Program
                 "boarding guest can claim starter boat later");
             Assert(claimedLater != null && claimedLater.IsDynamicClone && claimedLater.OwnerCrewId == boardingGuest.CrewId,
                 "ClaimStarterBoatLater in hosted world also allocates a dynamic clone");
+            Assert(claimedLater.RealPos != cog && claimedLater.RealPos != guestBoat.RealPos,
+                "late clone claim avoids both the Cog showcase and the first guest");
             claimedBoatId = claimedLater.VesselId;
         }
 

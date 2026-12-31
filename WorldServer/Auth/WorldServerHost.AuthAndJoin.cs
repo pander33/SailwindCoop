@@ -2060,7 +2060,9 @@ namespace SailwindCoop.WorldServer
                                         (Database.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrim) &&
                                          existingPrim.OwnerCrewId != Guid.Empty &&
                                          (!Database.IsNewWorld || anySpawned));
-                    bool pierBerthFree = !primaryTaken || Database.TryFindFreeStarterPierBerth(r, out _);
+                    bool pierBerthFree = !primaryTaken || VesselSpawnService.TryFindFreePierBerthForAdmin(Database,
+                        VesselSpawnService.GetStarterPortIndexForRegion(r), out _, out _, out _, default,
+                        VesselCatalog.GetHullAnchorageClearance(primaryBoatIndex), Ports, VesselCatalog);
                     subtitle = !primaryTaken
                         ? portName + " - Starter " + hullName + " moored at pier"
                         : pierBerthFree

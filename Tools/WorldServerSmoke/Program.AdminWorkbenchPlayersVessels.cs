@@ -110,6 +110,11 @@ internal static partial class Program
             var jong=host.AdminRosterPrepareSpawn(large,Guid.NewGuid());
             Assert(jong.Preview.Blocked.Length==0 && VesselSpawnService.TryGetUnownedStarterShowcasePos(host.Database,18,out var cog) &&
                 (jong.Plan.RealPos-cog).sqrMagnitude>=28f*28f,"admin Jong spawn clears unowned Cog at Siren Song");
+            var display=VesselSpawnService.GetRegionStarterBerths(2)[0].BoatPos;
+            host.Ports.RegisterCustomAnchorage(18,new VesselSpawnService.AnchorageSpec(
+                display-Vector3.right*37.1f,Vector3.right,Vector3.forward,-.6f,Quaternion.identity,1,28,1.1f,36));
+            Assert(host.AdminRosterPrepareSpawn(large,Guid.NewGuid()).Preview.Blocked.Length!=0,
+                "admin spawn rejects a full grid when the fixed fallback is the unowned display hull");
             var denied=AdminNativeVesselSpawnWire.Decode(AdminNativeVesselSpawnWire.Encode(spawnRequest));
             denied.TemplateSceneIndex=20;
             Assert(host.AdminRosterPrepareSpawn(denied,Guid.NewGuid()).Preview.Blocked.Length!=0,"A4 different template refused");

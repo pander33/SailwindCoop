@@ -13079,6 +13079,11 @@ internal static partial class Program
                     new Vector3(neverdinPort.X, 0, neverdinPort.Z), Quaternion.identity);
                 Assert(portBuy.RealPos != neverdinBerths[0].BoatPos,
                     "Purchase by port coordinates must avoid the unowned scene hull at the surveyed berth");
+                var secondDisplay = neverdinBerths[1].BoatPos;
+                var otherBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 20, 0, secondDisplay, Quaternion.identity);
+                Assert(DistXz(otherBuy.RealPos, neverdinBerths[0].BoatPos) >= 14f &&
+                       DistXz(otherBuy.RealPos, secondDisplay) >= 14f,
+                    "A separate shipyard display and an unowned starter must both stay clear");
                 Assert(!jongPlan.UsedPierBerth && jongPlan.AnchorSet && !jongPlan.NeedsInitialDockMooring,
                     "Large Jong (28m clearance > 23m) recovery must fall back to harbour anchorage");
                 var jongVr = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), 1000, 1u, 70, Guid.Empty, Guid.Empty, 45000, jongPlan);
@@ -13145,6 +13150,22 @@ internal static partial class Program
                        overflow.RealPos.y == grid.WaterlineY &&
                        full.Vessels.Values.All(b => DistXz(b.RealPos, overflow.RealPos) >= 28f),
                     "Purchases and recoveries stay clear when the entire surveyed grid including its fallback is occupied");
+
+                // At these coordinates the float step is 1/64 m. The second hull is just
+                // outside the ideal tangent but overlaps the old rounded overflow point.
+                var diagonal = new VesselSpawnService.AnchorageSpec(new Vector3(200000, 0, 200000),
+                    new Vector3(.0337f, 4, 1), Vector3.right, -.6f, Quaternion.identity, 1, 28, 1.1f, 36);
+                var custom = new PortCatalogService();
+                custom.RegisterCustomAnchorage(2, diagonal);
+                var tangent = new WorldDatabase();
+                var fallback = VesselSpawnService.ResolveCustomAnchorageGrid(2, diagonal).FallbackPosition();
+                tangent.AddStarterVessel(101, fallback);
+                tangent.AddStarterVessel(102, fallback + new Vector3(28.921875f, 0, 26.84375f));
+                var clear = VesselSpawnService.PlanRecoveryAnchorage(tangent, neverdinPort, 70, 0,
+                    Quaternion.identity, portCatalog: custom);
+                Assert(clear.RealPos.y == diagonal.WaterlineY && clear.RealPos.z > fallback.z &&
+                       tangent.Vessels.Values.All(b => DistXz(b.RealPos, clear.RealPos) >= 28f),
+                    "Overflow stays level and clears a tangent hull after world-coordinate rounding");
             }
         }
 

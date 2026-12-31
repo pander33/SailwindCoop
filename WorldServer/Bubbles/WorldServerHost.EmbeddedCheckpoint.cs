@@ -278,7 +278,7 @@ namespace SailwindCoop.WorldServer
             vessel.AnchorLength.Equals(dto.Anchor.CurrentLength) && vessel.HullDamage.Equals(dto.Damage.HullDamage) &&
             vessel.WaterLevel.Equals(dto.Damage.WaterLevel) &&
             vessel.Oakum.Equals(CaulkOakumObservation(vessel, producer, tick, dto.Damage.Oakum)) &&
-            SamePaidMoorings(vessel.Moorings.ToArray(), FilterStoredMoorings(dto.Moorings));
+            SamePaidMoorings(vessel.Moorings.ToArray(), FilterUnavailableMoorings(dto.Moorings));
 
         private static bool SameEmbeddedRotation(UnityEngine.Quaternion a, UnityEngine.Quaternion b) =>
             a.Equals(b) || a.Equals(new UnityEngine.Quaternion(-b.x, -b.y, -b.z, -b.w));

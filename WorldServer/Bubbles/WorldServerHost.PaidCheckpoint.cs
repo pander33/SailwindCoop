@@ -178,7 +178,7 @@ namespace SailwindCoop.WorldServer
             ObserveIncident(vr);
             vr.Oakum = CaulkOakumObservation(vr, producer, tick, dto.Damage.Oakum);
             vr.Moorings.Clear();
-            vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
+            vr.Moorings.AddRange(FilterUnavailableMoorings(dto.Moorings));
             if (vr.NeedsInitialDockMooring && (vr.Moorings.Count > 0 || dto.Anchor.Set || vr.LinearVel.sqrMagnitude > 1.0f))
                 vr.NeedsInitialDockMooring = false;
             return applied;

@@ -45,5 +45,10 @@ internal static partial class Program
         }
         Assert(Directory.GetFileSystemEntries(mapDir).Length == 1 && image.SequenceEqual(File.ReadAllBytes(path)),
             "no world data was created or the operator file changed");
+        var invalid = new VesselSpawnService.AnchorageSpec(UnityEngine.Vector3.zero, UnityEngine.Vector3.zero,
+            UnityEngine.Vector3.right, float.NaN, UnityEngine.Quaternion.identity, 1, 28, 30);
+        offline.RegisterCustomAnchorage(201, invalid);
+        Assert(!VesselSpawnService.TryFindSurveyedAnchoragePose(emptyWorld, 201, 18f, out var rejected, out _, portCatalog: offline)
+            && rejected == UnityEngine.Vector3.zero, "a non-finite custom waterline cannot become a vessel pose");
     }
 }

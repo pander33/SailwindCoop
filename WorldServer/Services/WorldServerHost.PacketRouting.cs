@@ -1118,8 +1118,8 @@ namespace SailwindCoop.WorldServer
                 PluginHost.NotifyPeerJoined(BuildPeerSnapshot(session));
         }
 
-        internal MooringLinkDto[] FilterStoredMooringsExternal(MooringLinkDto[] links)
-            => FilterStoredMoorings(links);
+        internal MooringLinkDto[] FilterUnavailableMooringsExternal(MooringLinkDto[] links)
+            => FilterUnavailableMoorings(links);
 
         internal bool ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap, uint producer, bool commit)
             => ApplyHandoverSnapshotToDb(hSnap, producer, commit);

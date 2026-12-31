@@ -777,7 +777,8 @@ namespace SailwindCoop.WorldServer
 
                 if (assignNewStarterPose)
                 {
-                    VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx, Ports);
+                    VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx,
+                        Ports, VesselCatalog, reserveShowcase: allocatedBoatIndex != primaryBoatIndex);
                     if (!TryRunVesselSpawnPlanningHook(ref starterPlan, prefabIdx, isStarterSpawn: true, out string denyReason))
                     {
                         error = string.IsNullOrEmpty(denyReason) ? "Starter vessel spawn denied." : denyReason;
@@ -881,7 +882,8 @@ namespace SailwindCoop.WorldServer
                     VesselRecord vr = toRestore[i];
                     int region = Math.Max(0, Math.Min(2, (int)vr.StarterRegion));
 
-                    VesselSpawnPlan restorePlan = VesselSpawnService.PlanStarterSpawn(_db, region, vr.PrefabIndex, Ports);
+                    VesselSpawnPlan restorePlan = VesselSpawnService.PlanStarterSpawn(_db, region, vr.PrefabIndex,
+                        Ports, VesselCatalog, reserveShowcase: vr.IsDynamicClone);
                     if (!TryRunVesselSpawnPlanningHook(ref restorePlan, vr.PrefabIndex, isStarterSpawn: true, out _))
                         continue;
                     Vector3 targetPos = restorePlan.RealPos;
