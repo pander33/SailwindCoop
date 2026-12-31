@@ -491,6 +491,21 @@ internal static partial class Program
         var ack6 = ReportFrames(84).Single(f => f.Type == SupportReportWire.Kind.Ack);
         Assert(ack6.ReportId == r6 && ack6.Status == SupportReportWire.AckCode.RateLimited, "rapid Begin spam is rate-limited");
         Assert(Directory.GetFiles(ticketDir, "*.json").Length == 2, "aborted begins do not create tickets");
+
+        // 3. Server without SupportTickets (e.g. Embedded Host) must NOT advertise SupportReportWire.Ready
+        var noStoreCfg = new ServerConfig { WorldId = "support-tickets-nostore", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var txNoStore = new ModApiSmokeTransport();
+        using var noStoreHost = new WorldServerHost(Path.Combine(root, noStoreCfg.WorldId), txNoStore, noStoreCfg);
+        uint nsNet = AuthenticateModClient(noStoreHost, txNoStore, 85, guest1, "SailorOne", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(nsNet > 1, "no-store peer authenticated");
+        txNoStore.Sent.Clear();
+        SendModWireMsg(noStoreHost, 85, AdminSupportWire.Hello());
+        bool gotSupportReady = txNoStore.Sent.Where(p => p.SessionId == 85).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Any(m => AdminSupportWire.TryRead(m, out var f) && f.Type == AdminSupportWire.Kind.Ready);
+        bool gotReportReady = txNoStore.Sent.Where(p => p.SessionId == 85).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Any(m => SupportReportWire.TryRead(m, out var f) && f.Type == SupportReportWire.Kind.Ready);
+        Assert(gotSupportReady && !gotReportReady, "server without SupportTickets advertises AdminSupport but not SupportReportWire.Ready");
     }
 }
 

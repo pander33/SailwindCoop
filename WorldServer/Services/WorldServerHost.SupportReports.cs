@@ -47,7 +47,7 @@ namespace SailwindCoop.WorldServer
 
         private void SendSupportReportReady(WorldClientSession s)
         {
-            if (!SupportPeer(s)) return;
+            if (SupportTickets == null || !SupportPeer(s)) return;
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 SupportReportWire.Ready());
         }
@@ -97,7 +97,7 @@ namespace SailwindCoop.WorldServer
         internal void HandleSupportReport(WorldClientSession s, WorldAdminEnvelopeMsg packet)
         {
             PruneSupportReports();
-            if (!SupportPeer(s) || s.AdminBodyFlight != null || s.AdminDirectTeleportPending) return;
+            if (SupportTickets == null || !SupportPeer(s) || s.AdminBodyFlight != null || s.AdminDirectTeleportPending) return;
             if (!SupportReportWire.TryRead(packet, out var frame)) return;
             long now = ClockMs;
 
@@ -211,6 +211,7 @@ namespace SailwindCoop.WorldServer
 
             bool hasLogs = logArchiveBytes != null && logArchiveBytes.Length > 0;
             string savedId = "";
+            bool saved = false;
             if (SupportTickets != null)
             {
                 bool known = Database.Players.TryGetValue(s.PlayerId, out var playerRecord);
@@ -239,20 +240,24 @@ namespace SailwindCoop.WorldServer
                     ClientEdition = clientEdition ?? "",
                     Description = description ?? "",
                 };
-                SupportTickets.SaveTicket(record, logArchiveBytes, out savedId);
+                saved = SupportTickets.SaveTicket(record, logArchiveBytes, out savedId);
             }
 
             string logPreview = description.Replace('\n', ' ');
             if (logPreview.Length > 120) logPreview = logPreview.Substring(0, 120) + "...";
             EmitLog("[Support] Help request " + (savedId.Length > 0 ? savedId + " " : "") +
                 "from " + SupportLabel(s) +
-                (hasLogs ? " (logs " + logArchiveBytes.Length + " B)" : " (no logs)") +
+                (hasLogs ? (saved ? " (logs " + logArchiveBytes.Length + " B)" : " (logs failed to save)") : " (no logs)") +
                 ": " + logPreview);
 
-            string ackText = hasLogs
+            bool logsSaved = saved && hasLogs;
+            string helpCaption = logsSaved
+                ? "Help requested (logs attached)."
+                : (hasLogs ? "Help requested (logs failed to save)." : "Help requested.");
+            string ackText = logsSaved
                 ? "Help request and client logs sent to server admins."
-                : "Help request sent to server admins.";
-            SupportSend(s, K.HelpOpen, hasLogs ? "Help requested (logs attached)." : "Help requested.");
+                : (hasLogs ? "Help request sent, but client logs could not be saved." : "Help request sent to server admins.");
+            SupportSend(s, K.HelpOpen, helpCaption);
             SendSupportReportAck(s, reportId, Ack.Accepted, ackText);
 
             if (now >= _nextSupportAlertAt)

@@ -117,6 +117,11 @@ namespace SailwindCoop.Runtime
                 error = "Admin help is not available right now.";
                 return false;
             }
+            if (SupportHelpOpen)
+            {
+                error = "Help is already requested.";
+                return false;
+            }
             if (_supportReportPhase != SupportReportPhase.Idle)
             {
                 error = "A help request is already being sent.";
