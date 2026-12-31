@@ -18,6 +18,8 @@ namespace SailwindCoop.WorldServer
                 string.IsNullOrEmpty(msg.Key) || msg.Key.Length > MaxStringChars ||
                 !IsFinite(msg.R) || !IsFinite(msg.G) || !IsFinite(msg.B) || !IsFinite(msg.A))
                 return false;
+            // Debounced colour can arrive after sale. Stored hulls still have a vessel row.
+            if (TryReadVesselKey(msg.Key, out Guid vessel) && !_db.Vessels.ContainsKey(vessel)) return false;
             if (!_boatColors.ContainsKey(msg.Key) && _boatColors.Count >= MaxEntriesPerMap)
                 return false;
 

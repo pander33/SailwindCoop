@@ -71,11 +71,14 @@ namespace SailwindCoop.WorldServer
         {
             var taken = new HashSet<uint>();
             foreach (CrewRecord other in db.Crews.Values)
+            {
+                if (other == null) continue;
                 foreach (MissionEntry mission in other.SavedMissions)
                     if ((other.CrewId != crew || mission.MissionIndex != slot) && EconomyEngine.TryFreight(db, other.CrewId, mission, out _, out uint[] ids, out _))
                         taken.UnionWith(ids);
+            }
             foreach (ContractRecord contract in db.Contracts.Values)
-                if (contract != null && !contract.Completed && !contract.Abandoned) taken.UnionWith(contract.CargoItemIds);
+                if (contract?.CargoItemIds != null && !contract.Completed && !contract.Abandoned) taken.UnionWith(contract.CargoItemIds);
             return taken;
         }
 

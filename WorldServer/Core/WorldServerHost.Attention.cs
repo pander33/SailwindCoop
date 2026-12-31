@@ -10,7 +10,8 @@ namespace SailwindCoop.WorldServer
     // What is wrong in the world and needs an admin. Only reads: every row names an action that already exists.
     public sealed partial class WorldServerHost
     {
-        private const int AttentionMaxRows = 100;
+        private const int AttentionDefaultRows = 100;
+        private const int AttentionMaxRows = AttentionDefaultRows + 500; // allow for hidden rows in the panel
         private const int AttentionMinIdleDays = 14; // the automatic storing starts earlier, too early for a warning
         private const float AttentionSunkWater = 0.95f;
         private const float AttentionFloodingWater = 0.5f;
@@ -62,8 +63,9 @@ namespace SailwindCoop.WorldServer
             }
             // The lists are already in the order of ship numbers and item IDs; the sort is stable.
             rows = rows.OrderByDescending(r => (int)r["severity"]).ToList();
-            bool truncated = rows.Count > AttentionMaxRows;
-            if (truncated) rows.RemoveRange(AttentionMaxRows, rows.Count - AttentionMaxRows);
+            int limit = Math.Max(1, Math.Min(AttentionMaxRows, SimpleJson.GetInt(req, "limit", AttentionDefaultRows)));
+            bool truncated = rows.Count > limit;
+            if (truncated) rows.RemoveRange(limit, rows.Count - limit);
             return new Row { ["world"] = db.WorldId, ["truncated"] = truncated, ["counts"] = counts, ["rows"] = rows };
         }
 

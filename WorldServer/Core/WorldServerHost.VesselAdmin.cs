@@ -108,6 +108,7 @@ namespace SailwindCoop.WorldServer
                 using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true, standardStandaloneWorlds: true))
                 {
                     host._skipShutdownCheckpoint = true;
+                    host.Database.ReadOfflineAdminCatalogs(world);
                     var result = DispatchBuiltInAdminRpc(host.Database, host, host.Config, request);
                     if (result.ContainsKey("applied")) host.WriteAndPruneCheckpoint();
                     return result;
@@ -593,7 +594,8 @@ namespace SailwindCoop.WorldServer
             if (aboard.Count != 0 && !(mode == "preview" && action == "recover" && previewRidersMayTravel)) blocked.Add("aboard");
             if (purge && offline.Count != 0) blocked.Add("offline");
 
-            var cargo = new HashSet<uint>(db.Contracts.Values.Where(c => !c.Completed && !c.Abandoned).SelectMany(c => c.CargoItemIds));
+            // A damaged crate may have lost its slot while the journal still lists its ID.
+            var cargo = MissionCargo.TakenByOthers(db, Guid.Empty, -1);
             var belts = new HashSet<uint>(db.Players.Values.SelectMany(p => p.BeltItemIds ?? Array.Empty<uint>()));
             var items = new Dictionary<uint, int>();
             int foreign = 0, missions = 0;
@@ -649,6 +651,7 @@ namespace SailwindCoop.WorldServer
             // Other people's and mission cargo needs an explicit choice. A purge cannot be undone,
             // so it never deletes the cargo of an active mission.
             if ((hide || purge) && cargoChoice == "" && foreign > 0) blocked.Add("foreign");
+            if (purge && cargoChoice != "ashore" && items.Count > EconomyEngine.MaxAdminPurgeItems) blocked.Add("storage");
             if ((cargoChoice == "" && hide || cargoChoice != "ashore" && purge) && missions > 0) blocked.Add("mission");
 
             // Transfer target validation (Stage 5.3)
@@ -863,6 +866,10 @@ namespace SailwindCoop.WorldServer
                 };
             string providedConfirm = Field(req, "confirm").Trim();
             if (blocked.Count > 0 || fingerprint != expected) return AdminError("conflict");
+            // A previous attempt can have committed its unload but not the hull change.
+            // Never reuse its receipt for cargo added to that hull since then.
+            if (unload.Count > 0 && EconomyEngine.FindAdminReceipt(db, DeriveSubOperationId(op, 0)) != null)
+                return AdminError("conflict");
             if (purge)
             {
                 if (!string.Equals(providedConfirm, "PURGE " + boat, StringComparison.OrdinalIgnoreCase) &&

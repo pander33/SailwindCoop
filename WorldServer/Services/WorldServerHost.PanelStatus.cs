@@ -198,6 +198,8 @@ namespace SailwindCoop.WorldServer
             }
 
             if (inspection != null)
+            {
+                loadedDb.ReadOfflineAdminCatalogs(worldDir);
                 return DispatchBuiltInAdminRpc(
                     loadedDb,
                     host: null,
@@ -206,6 +208,7 @@ namespace SailwindCoop.WorldServer
                     portCatalogOverride: new PortCatalogService(worldDir),
                     vesselCatalogOverride: new VesselCatalogService(worldDir),
                     itemCatalogOverride: new ItemCatalogService(worldDir));
+            }
             foreach (PlayerRecord pr in loadedDb.Players.Values)
             {
                 if (pr != null)

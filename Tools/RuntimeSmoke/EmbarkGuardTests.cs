@@ -82,7 +82,12 @@ internal static partial class Program
                 foreach (string prefix in new[] { "PreEmbarkEnter", "PreEmbarkExit", "PreBoatMembership" })
                     Assert(patches.Methods.Single(m => m.Name == prefix).Body.HasExceptionHandlers,
                         "missing guard in " + prefix);
-                var calls = plugin.MainModule.Types.Single(t => t.Name == "ItemSync").Methods
+                var methods = plugin.MainModule.Types.Single(t => t.Name == "ItemSync").Methods;
+                var exit = methods.Single(m => m.Name == "AllowEmbarkExit").Body.Instructions;
+                Assert(exit.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "Recheck") &&
+                    methods.Single(m => m.Name == "AllowBoatMembership").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "Recheck"),
+                    "a protected item must recheck the lost trigger after sleep or fixture release");
+                var calls = methods
                     .Single(m => m.Name == "ApplyHandoverDeckItems").Body.Instructions
                     .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
                 int parent = calls.IndexOf("EnsureBoatParentState"), pose = calls.IndexOf("SetPositionAndRotation");

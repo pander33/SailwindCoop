@@ -240,11 +240,21 @@ internal static class ModCompatTests
                 Calls(Method("RetryRejectedUses")).Contains("Send"), "a use refused during a handover is sent again");
 
             var retry = Method("RetryRejectedUses").Body.Instructions;
+            assert(Method("OnDespawnObject").Body.Instructions.Any(i => i.Operand is Mono.Cecil.FieldReference f && f.Name == "_itemUses"),
+                "a same-frame admin despawn and restore cancels the previous use");
             assert(retry.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && ((Mono.Cecil.FieldReference)i.Operand).Name == "_consumingItem") &&
                 retry.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && ((Mono.Cecil.FieldReference)i.Operand).Name == "_consumeRefresh"),
                 "the new leader must mark the item as consumed, or no despawn is sent");
 
             var next = dll.GetType("SailwindCoop.Sync.ItemSync", true).GetMethod("NextUseStep", flags);
+            var own = dll.GetType("SailwindCoop.Sync.ItemSync", true).GetMethod("RetryOwnHand", flags);
+            bool Hand(bool leaderNow, bool gone, bool back, bool sent) =>
+                (bool)own.Invoke(null, new object[] { leaderNow, gone, back, sent });
+            assert(Hand(true, true, false, false) && !Hand(false, true, false, false) &&
+                !Hand(true, false, false, false) && !Hand(true, true, true, false) && !Hand(true, true, false, true),
+                "only an elected holder without a copy asks the server once to settle its hand");
+            assert(Calls(Method("OnLocalRodHook")).Contains("RememberUse") && Calls(Method("RetryRejectedUses")).Contains("DeckAuthorityHeld"),
+                "hook uses share retry tracking and a retry observes the deck fence");
             string Step(bool settled, bool rejected, bool back, bool taken, bool leader, bool ready) =>
                 next.Invoke(null, new object[] { settled, rejected, back, taken, leader, ready }).ToString();
             assert(Step(false, true, true, false, false, true) == "Resend", "a copy sent again by the new leader must not cancel the use");

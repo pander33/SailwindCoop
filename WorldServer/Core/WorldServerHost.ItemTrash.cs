@@ -1,12 +1,47 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using SailwindCoop.Net;
 using UnityEngine;
 using Row = System.Collections.Generic.Dictionary<string, object>;
 
 namespace SailwindCoop.WorldServer
 {
+    public sealed partial class WorldDatabase
+    {
+        // Transient, populated only for stopped-world inspections and their locked apply.
+        internal CargoCarrierFeeCatalog OfflineCarrierFees;
+        internal bool OfflineTradeWithoutCredit;
+
+        internal void ReadOfflineAdminCatalogs(string directory)
+        {
+            OfflineCarrierFees = null;
+            OfflineTradeWithoutCredit = false;
+            // A pin alone says neither which carriers are managed nor whether credit
+            // is enabled. Keep the conservative guards if the pinned files are unavailable.
+            if (Sidecars.TryGetValue(CargoTradeCatalog.PinKey, out byte[] trade) && trade != null)
+            {
+                try
+                {
+                    var catalog = CargoTradeCatalog.Read(Path.Combine(directory, CargoTradeCatalog.FileName));
+                    OfflineTradeWithoutCredit = catalog.Digest == Encoding.ASCII.GetString(trade) && catalog.Credit == null;
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is FormatException || e is ArgumentException) { }
+            }
+            if (Sidecars.TryGetValue(CargoCarrierFeeCatalog.PinKey, out byte[] fees) && fees != null)
+            {
+                try
+                {
+                    var catalog = CargoCarrierFeeCatalog.Read(Path.Combine(directory, CargoCarrierFeeCatalog.FileName));
+                    if (catalog.Digest == Encoding.ASCII.GetString(fees)) OfflineCarrierFees = catalog;
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is FormatException || e is ArgumentException) { }
+            }
+        }
+    }
+
     public sealed partial class WorldServerHost
     {
         private struct ItemDestination
@@ -93,10 +128,19 @@ namespace SailwindCoop.WorldServer
         }
 
         // Lumber can be another crew's mission cargo or the security of a loan. Using it up would end neither.
-        internal bool MayRemove(ItemRequestMsg use, PlayerRecord actor, ItemRecord item) =>
-            use.IsPhysicalConsumption && !(TentAndPlankItems.UsesUp(item.PrefabIndex) &&
-                (item.MissionIndex >= 0 || ModCompat?.IsLoanLocked(item.ItemId) == true)) ||
-            Config.ItemOwnershipPolicy == ItemOwnershipPolicy.Open || Economy.CanUse(actor, item);
+        internal bool MayRemove(ItemRequestMsg use, PlayerRecord actor, ItemRecord item)
+        {
+            if (use.IsPhysicalConsumption)
+            {
+                if (!TentAndPlankItems.UsesUp(item.PrefabIndex)) return true;
+                if (ModCompat?.IsLoanLocked(item.ItemId) == true) return false;
+                if (item.MissionIndex < 0 && !MissionCargo.TryOpenMission(Database, item, out _, out _) &&
+                    !Database.Contracts.Values.Any(c => c != null && !c.Completed && !c.Abandoned &&
+                        c.CargoItemIds != null && c.CargoItemIds.Contains(item.ItemId)))
+                    return true;
+            }
+            return Config.ItemOwnershipPolicy == ItemOwnershipPolicy.Open || Economy.CanUse(actor, item);
+        }
 
         /// <summary>A moved item no longer hangs on a hook, and nothing hangs on a moved hook. Without this a player who joins
         /// later hangs the item back on a hook that lies on the pier.</summary>
@@ -110,7 +154,6 @@ namespace SailwindCoop.WorldServer
             internal readonly ServerModCompatCoordinator Compat;
             internal readonly ModStateStore Mods;
             internal int Rows; // with what is in the trash already
-            private readonly HashSet<uint> _plannedIds = new HashSet<uint>();
 
             internal TrashPlan(WorldDatabase db, WorldServerHost host, ServerConfig cfg = null)
             {
@@ -123,10 +166,7 @@ namespace SailwindCoop.WorldServer
             {
                 Entries.Add(entry);
                 Rows += entry.Rows.Length;
-                for (int i = 0; i < entry.Rows.Length; i++) _plannedIds.Add(entry.Rows[i].ItemId);
             }
-
-            internal bool ContainsItem(uint itemId) => _plannedIds.Contains(itemId);
         }
 
         private static bool IsCarrierProtected(WorldDatabase db, WorldServerHost host, ServerConfig cfg, ItemRecord item)
@@ -135,7 +175,8 @@ namespace SailwindCoop.WorldServer
             if (host != null && !host._offlineMaintenanceMode) return host.IsManagedCarrierItem(unchecked((int)item.ItemId));
             ServerConfig effective = host?.Config ?? cfg;
             bool active = effective?.AuthoritativeCargoCarrierFees == true || db.Sidecars.ContainsKey(CargoCarrierFeeCatalog.PinKey);
-            return active && CargoCarrierIndex(item) >= 0;
+            int carrier = CargoCarrierIndex(item);
+            return active && carrier >= 0 && (db.OfflineCarrierFees?.ContainsCarrier(carrier) ?? true);
         }
 
         private static bool IsCreditProtected(WorldDatabase db, WorldServerHost host, ServerConfig cfg, uint itemId, ServerModCompatCoordinator compat = null)
@@ -155,7 +196,7 @@ namespace SailwindCoop.WorldServer
             ServerConfig effective = host?.Config ?? cfg;
             return EconomyEngine.HasCargoCreditLedger(db) ||
                 (db.RequiredDurableFeatures & DurableWorldFeatures.CargoBatchCreditV1) != 0 ||
-                (effective?.AuthoritativeCargoTrade == true && db.Sidecars.ContainsKey(CargoTradeCatalog.PinKey));
+                (effective?.AuthoritativeCargoTrade == true && db.Sidecars.ContainsKey(CargoTradeCatalog.PinKey) && !db.OfflineTradeWithoutCredit);
         }
 
         // Why this tree cannot be thrown away. The caller has already checked hands, the yard and a handover.
@@ -193,9 +234,9 @@ namespace SailwindCoop.WorldServer
         }
 
         // Drawings, paintings and mod data belong to the number of an item, and a restored item gets a new one.
-        private static string[] TrashWarnings(WorldDatabase db, WorldServerHost host, List<uint> tree, TrashPlan plan = null)
+        private static string[] TrashWarnings(WorldDatabase db, WorldServerHost host, ServerConfig cfg, List<uint> tree, TrashPlan plan)
         {
-            plan = plan ?? new TrashPlan(db, host);
+            plan = plan ?? new TrashPlan(db, host, cfg);
             foreach (uint id in tree)
                 if (plan.Compat.HasItemData(id) || plan.Mods.HasItemEntry(id) || DurableChartCheckpoint.Has(db, id)) return new[] { "linked_data" };
             return Array.Empty<string>();

@@ -7,6 +7,16 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
+        // Validate before append as well as on replay. A rejected record must never enter the journal.
+        internal const int MaxAdminPurgeItems = 16384, MaxAdminPurgeVessels = 512;
+        private const int MaxAdminItemTree = 4096, MaxAdminAshoreCount = 65536;
+
+        private static int AdminCount(int count, int limit, string field)
+        {
+            if (count < 0 || count > limit) throw new InvalidDataException("Invalid " + field + " count.");
+            return count;
+        }
+
         // ------------------------------------------------------------------
         // Stage 3b: AdminItemMove (CrewMutationSubOp = 41)
         // ------------------------------------------------------------------
@@ -27,7 +37,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                int descCount = descendantIds != null ? descendantIds.Count : 0;
+                int descCount = AdminCount(descendantIds?.Count ?? 0, MaxAdminItemTree, "AdminItemMove descendant");
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(operationId ?? "");
@@ -66,7 +76,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                int count = affectedIds != null ? affectedIds.Count : 0;
+                int count = AdminCount(affectedIds?.Count ?? 0, MaxAdminItemTree, "AdminItemMove set-owner");
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(operationId ?? "");
@@ -112,13 +122,13 @@ namespace SailwindCoop.WorldServer
                     w.Write(fingerprint ?? "");
                     w.Write(nowUtcMs);
                     w.Write((byte)3); // subAction = MoveAshore
-                    w.Write(moves.Count);
+                    w.Write(AdminCount(moves.Count, MaxAdminAshoreCount, "AdminItemMove ashore"));
                     foreach (ShoreMove move in moves)
                     {
                         w.Write(move.Root);
                         w.Write(move.Pos.x); w.Write(move.Pos.y); w.Write(move.Pos.z);
                         w.Write(move.Rot.x); w.Write(move.Rot.y); w.Write(move.Rot.z); w.Write(move.Rot.w);
-                        w.Write(move.Subtree.Count);
+                        w.Write(AdminCount(move.Subtree.Count, MaxAdminAshoreCount, "AdminItemMove ashore descendant"));
                         foreach (uint id in move.Subtree) w.Write(id);
                     }
                 });
@@ -147,8 +157,7 @@ namespace SailwindCoop.WorldServer
                 var newPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
                 var newRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
                 bool clearNailed = br.ReadBoolean();
-                int descCount = br.ReadInt32();
-                if (descCount < 0 || descCount > 4096) throw new InvalidDataException("Invalid AdminItemMove descendant count.");
+                int descCount = AdminCount(br.ReadInt32(), MaxAdminItemTree, "AdminItemMove descendant");
                 var descIds = new uint[descCount];
                 for (int i = 0; i < descCount; i++) descIds[i] = br.ReadUInt32();
 
@@ -158,8 +167,7 @@ namespace SailwindCoop.WorldServer
             }
             else if (subAction == 3)
             {
-                int count = br.ReadInt32();
-                if (count < 0 || count > 65536) throw new InvalidDataException("Invalid AdminItemMove ashore count.");
+                int count = AdminCount(br.ReadInt32(), MaxAdminAshoreCount, "AdminItemMove ashore");
                 var moves = new ShoreMove[count];
                 for (int i = 0; i < count; i++)
                 {
@@ -169,8 +177,7 @@ namespace SailwindCoop.WorldServer
                         Pos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
                         Rot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
                     };
-                    int size = br.ReadInt32();
-                    if (size < 0 || size > 65536) throw new InvalidDataException("Invalid AdminItemMove ashore descendant count.");
+                    int size = AdminCount(br.ReadInt32(), MaxAdminAshoreCount, "AdminItemMove ashore descendant");
                     move.Subtree = new List<uint>(size);
                     for (int k = 0; k < size; k++) move.Subtree.Add(br.ReadUInt32());
                 }
@@ -186,8 +193,7 @@ namespace SailwindCoop.WorldServer
                 var newOwnerPlayerId = new Guid(br.ReadBytes(16));
                 var newOwnerCrewId = new Guid(br.ReadBytes(16));
                 br.ReadBoolean(); // applyToChildren
-                int count = br.ReadInt32();
-                if (count < 0 || count > 4096) throw new InvalidDataException("Invalid AdminItemMove set-owner count.");
+                int count = AdminCount(br.ReadInt32(), MaxAdminItemTree, "AdminItemMove set-owner");
                 var affected = new uint[count];
                 for (int i = 0; i < count; i++) affected[i] = br.ReadUInt32();
 
@@ -277,7 +283,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                int count = deletedIds != null ? deletedIds.Count : 0;
+                int count = AdminCount(deletedIds?.Count ?? 0, MaxAdminPurgeItems, "AdminItemDelete");
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(operationId ?? "");
@@ -301,8 +307,7 @@ namespace SailwindCoop.WorldServer
             string fingerprint = br.ReadString();
             long now = br.ReadInt64();
             string reason = br.ReadString();
-            int count = br.ReadInt32();
-            if (count < 0 || count > 16384) throw new InvalidDataException("Invalid AdminItemDelete count.");
+            int count = AdminCount(br.ReadInt32(), MaxAdminPurgeItems, "AdminItemDelete");
             var ids = new uint[count];
             for (int i = 0; i < count; i++) ids[i] = br.ReadUInt32();
 
@@ -339,7 +344,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                int count = attachedItemIds != null ? attachedItemIds.Count : 0;
+                int count = AdminCount(attachedItemIds?.Count ?? 0, MaxAdminPurgeItems, "AdminVesselPurge item");
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(operationId ?? "");
@@ -365,8 +370,7 @@ namespace SailwindCoop.WorldServer
             long now = br.ReadInt64();
             var vesselId = new Guid(br.ReadBytes(16));
             ushort boatIndex = br.ReadUInt16();
-            int count = br.ReadInt32();
-            if (count < 0 || count > 16384) throw new InvalidDataException("Invalid AdminVesselPurge item count.");
+            int count = AdminCount(br.ReadInt32(), MaxAdminPurgeItems, "AdminVesselPurge item");
             var itemIds = new uint[count];
             for (int i = 0; i < count; i++) itemIds[i] = br.ReadUInt32();
 
@@ -609,9 +613,9 @@ namespace SailwindCoop.WorldServer
                 }
                 if (RentalWal.HasActiveLease(_db, playerId, disbandedCrewId))
                     throw new InvalidOperationException("Return the rented vessel before purging this profile.");
-                int pvCount = purgeVessels != null ? purgeVessels.Count : 0;
-                int uvCount = unclaimVessels != null ? unclaimVessels.Count : 0;
-                int tiCount = tombstoneItems != null ? tombstoneItems.Count : 0;
+                int pvCount = AdminCount(purgeVessels?.Count ?? 0, MaxAdminPurgeVessels, "AdminPlayerPurge purgeVessels");
+                int uvCount = AdminCount(unclaimVessels?.Count ?? 0, MaxAdminPurgeVessels, "AdminPlayerPurge unclaimVessels");
+                int tiCount = AdminCount(tombstoneItems?.Count ?? 0, MaxAdminPurgeItems, "AdminPlayerPurge tombstoneItems");
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(operationId ?? "");
@@ -639,16 +643,13 @@ namespace SailwindCoop.WorldServer
             string fingerprint = br.ReadString();
             long now = br.ReadInt64();
             var playerId = new Guid(br.ReadBytes(16));
-            int pvCount = br.ReadInt32();
-            if (pvCount < 0 || pvCount > 512) throw new InvalidDataException("Invalid AdminPlayerPurge purgeVessels count.");
+            int pvCount = AdminCount(br.ReadInt32(), MaxAdminPurgeVessels, "AdminPlayerPurge purgeVessels");
             var purgeVessels = new Guid[pvCount];
             for (int i = 0; i < pvCount; i++) purgeVessels[i] = new Guid(br.ReadBytes(16));
-            int uvCount = br.ReadInt32();
-            if (uvCount < 0 || uvCount > 512) throw new InvalidDataException("Invalid AdminPlayerPurge unclaimVessels count.");
+            int uvCount = AdminCount(br.ReadInt32(), MaxAdminPurgeVessels, "AdminPlayerPurge unclaimVessels");
             var unclaimVessels = new Guid[uvCount];
             for (int i = 0; i < uvCount; i++) unclaimVessels[i] = new Guid(br.ReadBytes(16));
-            int tiCount = br.ReadInt32();
-            if (tiCount < 0 || tiCount > 16384) throw new InvalidDataException("Invalid AdminPlayerPurge tombstoneItems count.");
+            int tiCount = AdminCount(br.ReadInt32(), MaxAdminPurgeItems, "AdminPlayerPurge tombstoneItems");
             var tombstoneItems = new uint[tiCount];
             for (int i = 0; i < tiCount; i++) tombstoneItems[i] = br.ReadUInt32();
 

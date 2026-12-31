@@ -45,6 +45,10 @@ internal static partial class Program
         Assert(from > 0 && from < 4, "two regions");
         TakeMission(host, crew, Late(2, 3), shore, 100, 101, 102);
         DeliverOne(db, crew, 2, 100);
+        host.ModCompat.HandleModMessage(new HookAttachmentMsg { Kind = HookAttachmentKind.Item, Attached = true,
+            HookId = 700, HookPrefab = 1, ItemId = 101, ItemPrefab = MissionGood },
+            new ModCompatSenderContext { IsPlaying = true, NetId = 2, SessionId = 29, ModFeatures = ModFeatures.HooksHangMore }, null, null);
+        Assert(host.ModCompat.HasItemData(101), "fixture has a hook bond");
         host.ExecuteAdminCommand("save");
         string id = MissionId(crew, 2);
         EconomyEngine.CalculatePreparedFreightRewardV1(101, 34.5f, 2, out int each, out int rep);
@@ -67,12 +71,14 @@ internal static partial class Program
                 now.Items[i].TombstoneReason == "MissionDeliver"), what + ": closed");
         }
         Paid(db, "applied");
+        Assert(!host.ModCompat.HasItemData(101), "closed cargo no longer occupies a hook");
         Assert(host.Economy.FreightId(crew.CrewId, 2) == Guid.Empty && SimpleJson.GetBool(host.RunPanelRpc(apply), "applied", false), "no record, repeat");
         Paid(db, "repeated");
         host.SimulateCrashDispose();
         host = new WorldServerHost(world, new NullTransport(), cfg);
         db = host.Database; crew = db.Crews[crew.CrewId]; anna = db.Players[anna.PlayerId]; boris = db.Players[boris.PlayerId];
         Paid(db, "after a crash");
+        Assert(!host.ModCompat.HasItemData(101), "replay also releases the hook");
         Assert(host.Economy.FreightId(crew.CrewId, 2) == Guid.Empty && SimpleJson.GetBool(host.RunPanelRpc(apply), "applied", false), "repeat after a crash");
         Paid(db, "repeated after a crash");
 

@@ -392,6 +392,7 @@ namespace SailwindCoop.WorldServer
                 Reputation = pays ? EconomyEngine.ReputationWith(db, crew, rep, regions) : Array.Empty<AdminMissionChange.ReputationAfter>(),
             });
             host.RequestCheckpoint();
+            host.ReleaseHooks(ids);
             foreach (WorldClientSession s in host._sessionsById.Values)
                 if (freightId != Guid.Empty && s.SpawningFreight[entry.MissionIndex].Id == freightId) s.SpawningFreight[entry.MissionIndex] = default;
             foreach (uint id in ids)

@@ -502,6 +502,8 @@ internal static partial class Program
                 TargetBoatIndex = a.BoatIndex, TargetVesselId = sold });
             w.Wait(() => w.Follower.ReceivedLifecycles.Any(m =>
                 m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.VesselId == sold && m.Succeeded));
+            Assert(!h.ModCompat.HandleModMessage(new BoatColorStateMsg { Key = Prefix(sold) + " hull", R = 1, A = 1 },
+                sender, null, null), "late paint cannot recreate the palette of a sold hull");
             Check(h);
         }, Check, reopen: true);
     }

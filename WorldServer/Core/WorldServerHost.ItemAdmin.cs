@@ -576,6 +576,9 @@ namespace SailwindCoop.WorldServer
                     else
                     {
                         uint dstParentId = (uint)rawParent;
+                        if (dstCont.Item.UnpaidPurchase || dstCont.Item.BeforeSale != null ||
+                            dstCont.ParentChain.Any(p => db.Items.TryGetValue(p, out var ancestor) &&
+                                (ancestor.UnpaidPurchase || ancestor.BeforeSale != null))) blocked.Add("pending_trade");
                         if (dstParentId == itemId || subtree.Contains(dstParentId))
                             blocked.Add("cycle");
                         if (dstCont.EffectiveLocationKind == "PlayerHand" || dstCont.EffectiveLocationKind == "PlayerBelt")
@@ -634,6 +637,7 @@ namespace SailwindCoop.WorldServer
 
                 if (applyToChildren)
                 {
+                    if (hasCycle || depthOverflow) blocked.Add("container");
                     if (anyMission) blocked.Add("mission");
                 }
                 else if (targetNode.IsMissionCargo)
@@ -683,11 +687,23 @@ namespace SailwindCoop.WorldServer
             else if (action == "trash")
             {
                 AddTrashBlocks(db, host, cfgOverride, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked, plannedTrash);
+                brokenNodeOnly = (hasCycle || depthOverflow) && subtree.Count == 1;
             }
 
             List<uint> affectedIds = (action == "set-owner" && !applyToChildren)
                 ? new List<uint> { itemId }
                 : subtree;
+
+            if (action == "move" || action == "set-owner")
+            {
+                foreach (uint affectedId in affectedIds)
+                {
+                    if (!db.Items.TryGetValue(affectedId, out var row) || row == null) continue;
+                    if (row.UnpaidPurchase || row.BeforeSale != null) blocked.Add("pending_trade");
+                    if (IsCarrierProtected(db, host, cfgOverride, row)) blocked.Add("carrier");
+                    if (action == "set-owner" && IsCreditProtected(db, host, cfgOverride, affectedId)) blocked.Add("credit");
+                }
+            }
 
             // Build deterministic SHA-256 fingerprint.
             var facts = new List<string>(affectedIds.Count + 4);
@@ -750,7 +766,7 @@ namespace SailwindCoop.WorldServer
                     ["descendantCount"] = Math.Max(0, affectedIds.Count - 1),
                     ["brokenNodeOnly"] = brokenNodeOnly,
                     ["targetSummary"] = targetSummary,
-                    ["warnings"] = action == "trash" ? TrashWarnings(db, host, subtree, plannedTrash) : Array.Empty<string>(),
+                    ["warnings"] = action == "trash" ? TrashWarnings(db, host, cfgOverride, subtree, plannedTrash) : Array.Empty<string>(),
                     ["blocked"] = blocked.Distinct().ToArray(),
                     ["requiresBackup"] = isDelete,
                     ["offlineOnly"] = isDelete,

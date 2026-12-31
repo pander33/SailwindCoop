@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
         // Trash, move and set-owner for up to 50 items. One graph serves the whole request, and an apply
         // commits the plans of its own preview: the chosen trees do not overlap and nothing runs in between.
         private static Row ItemBatch(WorldDatabase db, WorldServerHost host, ServerConfig cfg, Row req, Row target, string action, List<string> ids,
-            Dictionary<string, string> coveredBy, PortCatalogService portCatalogOverride, VesselCatalogService vesselCatalogOverride,
+            bool includeChildren, PortCatalogService portCatalogOverride, VesselCatalogService vesselCatalogOverride,
             ItemCatalogService itemCatalogOverride)
         {
             string note = Field(req, "note"), op = Field(req, "operationId");
@@ -27,7 +27,7 @@ namespace SailwindCoop.WorldServer
             var warnings = new HashSet<string>(StringComparer.Ordinal);
             int affected = 0;
 
-            void PreviewItem(string id)
+            bool PreviewItem(string id)
             {
                 var planned = new List<Action<string, long>>();
                 Row one = ItemAdmin(db, host, new Row
@@ -41,7 +41,7 @@ namespace SailwindCoop.WorldServer
                 {
                     fpById[id] = id + ":ERR:" + error;
                     rows[id] = new Row { ["id"] = id, ["ready"] = false, ["error"] = error };
-                    return;
+                    return false;
                 }
                 var why = (string[])one["blocked"];
                 string blockedSig = string.Join(",", why.Distinct().OrderBy(s => s, StringComparer.Ordinal));
@@ -57,31 +57,20 @@ namespace SailwindCoop.WorldServer
                     ["id"] = id, ["ready"] = why.Length == 0, ["blocked"] = why, ["fingerprint"] = fingerprint,
                     ["layoutWarning"] = Field(one, "layoutWarning"),
                 };
+                return why.Length == 0 && SimpleJson.GetBool(one, "brokenNodeOnly", false);
             }
 
-            foreach (string id in ids)
-                if (!coveredBy.ContainsKey(id)) PreviewItem(id);
-
-            // An item inside a chosen one shares its fate only when the parent actually includes it
-            // (a broken trash parent trimmed to itself leaves selected descendants untouched).
-            var effectiveCovered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var coveredBy = PreviewBatchRoots(db, ids, includeChildren, PreviewItem);
             foreach (string id in ids)
             {
                 if (!coveredBy.TryGetValue(id, out string outer)) continue;
                 Row parentRow = rows[outer];
                 bool parentReady = (bool)parentRow["ready"];
-                if (parentReady && trash != null && uint.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint childId) && !trash.ContainsItem(childId))
-                {
-                    PreviewItem(id);
-                    continue;
-                }
-                effectiveCovered[id] = outer;
                 fpById[id] = id + ":COVERED:" + outer + ":" + (parentReady ? "1" : "0");
                 var row = new Row(parentRow) { ["id"] = id, ["fingerprint"] = "" };
                 if (parentReady) row["coveredByParent"] = true;
                 rows[id] = row;
             }
-            coveredBy = effectiveCovered;
             var fingerprints = ids.Select(id => fpById[id]).ToList();
 
             int ready = rows.Values.Count(r => (bool)r["ready"]);

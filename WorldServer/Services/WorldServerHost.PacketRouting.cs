@@ -283,7 +283,7 @@ namespace SailwindCoop.WorldServer
                     ItemRequestMsg waterCustodyRequest = null;
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
-                    if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
+                    if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader || directItem.IsPhysicalConsumption ||
                         _cargoTradeCatalog?.Credit != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
                     {
                         var action = directItem; // already decoded with strict payload boundary
@@ -293,11 +293,13 @@ namespace SailwindCoop.WorldServer
                         if (frozen || session.BeltWithdrawal != null)
                             ObserveFrozenBeltRequest(session, dualBubble, action, payload, channel, method,
                                 frozen);
-                        if (frozen)
+                        // The member already used the item locally. Without a simulator
+                        // to forward to, ask the member to retry after election.
+                        if (frozen || (dualBubble.LeaderNetId == 0 && action.IsPhysicalConsumption))
                         {
                             // Preserve exclusive belt-withdrawal buffering; for ordinary requests hit by a
                             // handover fence, emit a correlated NACK instead of silently stranding client gates.
-                            if (session.BeltWithdrawal == null && action.IsInteraction && action.RequestId != 0u &&
+                            if ((session.BeltWithdrawal == null || action.IsPhysicalConsumption) && action.IsInteraction && action.RequestId != 0u &&
                                 action.Action != ItemAction.Pose && action.Action != ItemAction.AltHeld &&
                                 session.SupportsDeckHandoverFence)
                             {
@@ -327,6 +329,27 @@ namespace SailwindCoop.WorldServer
                             // A holder-generated use is distinct from the legacy one-way removal
                             // used by fallback sales and belt claims. The simulator checks its actual type.
                             if (action.Action == ItemAction.Consume && !MayRemove(action, Database.Players[session.PlayerId], item)) return;
+                            if (action.IsPhysicalConsumption && item.Placement == ItemPlacementKind.PlayerHand &&
+                                item.HolderPlayerId == session.PlayerId)
+                            {
+                                if (session.Routing.IsBubbleLeader && dualBubble.LeaderNetId == session.NetId)
+                                {
+                                    // The promoted holder destroyed its only copy before election.
+                                    // Apply the usual leader despawn only while it still owns this hand.
+                                    var removal = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = action.InstanceId };
+                                    if (HandleBubbleLeaderDespawnObject(dualBubble, removal))
+                                    {
+                                        MarkFormerLeaderItemChanged(item.ItemId);
+                                        PublishItemUpdate(removal);
+                                    }
+                                    return;
+                                }
+                                // The holder no longer streams poses after consumption. Seed the
+                                // new simulator's hand before the request on the same ordered channel.
+                                if (_sessionsByNetId.TryGetValue(dualBubble.LeaderNetId, out var simulator) &&
+                                    IsPlayingHandScope(simulator, dualBubble))
+                                    SendMissionCargoIdentity(simulator, dualBubble, item);
+                            }
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
@@ -339,6 +362,7 @@ namespace SailwindCoop.WorldServer
                                 waterCustodyRequest = action;
                         }
                     }
+                    if (session.Routing.IsBubbleLeader && directItem?.IsPhysicalConsumption == true) return;
                     if (session.Routing.IsBubbleLeader)
                         Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);
                     else if (Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method) &&

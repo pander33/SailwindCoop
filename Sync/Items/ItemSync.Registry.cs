@@ -597,6 +597,8 @@ namespace SailwindCoop.Sync
             if (msg.Kind != (byte)NetObjKind.Item || BlocksNativeLampLegacyItem(msg.InstanceId)) return;
             if (msg.InstanceId > 0)
             {
+                // An admin move can revive the same ID before the next retry tick.
+                _itemUses.Remove(msg.InstanceId);
                 _restoringItems.Remove(msg.InstanceId);
                 _givenItems.Remove(msg.InstanceId);
                 _legacyDeck.Forget(msg.InstanceId);

@@ -92,7 +92,12 @@ namespace SailwindCoop.WorldServer
                 }
                 if (hookRemove.Count > 0)
                 {
-                    for (int i = 0; i < hookRemove.Count; i++) _hooks.Remove(hookRemove[i]);
+                    foreach (string key in hookRemove)
+                    {
+                        var bond = _hooks[key];
+                        _hooks.Remove(key);
+                        if (bond != null) Broadcast(transport, peers, 0u, ModFeatures.HooksHangMore, bond.CopyBond(false));
+                    }
                     removed += hookRemove.Count;
                     SaveHooks();
                 }

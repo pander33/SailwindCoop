@@ -113,7 +113,13 @@ namespace SailwindCoop.Sync
             if (!ItemEmbarkPolicy.ShouldResolveExit(!tagged || ValidItemTrigger(other), matches, own) ||
                 RemoteBoatMembership(item)) return false;
             if (item.currentActualBoat == null) return true;
-            if (ProtectedMembership(item)) return false;
+            if (ProtectedMembership(item))
+            {
+                // Exit will not fire again when sleep, a fixture or a crate releases this item.
+                // Keep its support for now, but do not trust the old trigger after release.
+                PendingFor(item, true).Recheck = true;
+                return false;
+            }
             return ResolveEmbark(item, matches ? null : stayed, pending, exiting: true);
         }
 

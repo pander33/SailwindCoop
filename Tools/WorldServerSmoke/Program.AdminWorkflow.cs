@@ -392,6 +392,11 @@ internal static partial class Program
         for (uint i = 1001; i <= 1150; i++) Item(i, 0, 5000);
         list = Attention(host);
         Assert(((List<Row>)list["rows"]).Count == 100 && (bool)list["truncated"] && (int)((Row)list["counts"])["item_lost"] == 150, "at most 100 rows, full totals");
+        list = host.RunPanelRpc(new Row { ["entity"] = "attention", ["mode"] = "list", ["limit"] = 150 });
+        Assert(((List<Row>)list["rows"]).Count == 150 && !(bool)list["truncated"], "panel can fill gaps left by hidden rows");
+        for (uint i = 1151; i <= 1601; i++) Item(i, 0, 5000);
+        list = host.RunPanelRpc(new Row { ["entity"] = "attention", ["mode"] = "list", ["limit"] = 10000 });
+        Assert(((List<Row>)list["rows"]).Count == 600 && (bool)list["truncated"], "panel overfetch stays bounded");
     }
 
     private static void TestWorkflowAttentionSpeed(string root)

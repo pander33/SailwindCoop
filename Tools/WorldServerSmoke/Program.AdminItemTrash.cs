@@ -65,8 +65,14 @@ internal static partial class Program
         Assert(RpcError(host.RunPanelRpc(ApplyOf(TrashItem(crate, "in the way"), preview))) == "conflict" &&
             saved.Placement == ItemPlacementKind.WorldShore && TrashEntries(host).Count == 0, "a changed item is previewed again");
 
+        host.Sessions.ById[observer].ModFeatures |= ModFeatures.HooksHangMore;
+        host.ModCompat.HandleModMessage(new HookAttachmentMsg { Kind = HookAttachmentKind.Item, Attached = true,
+            HookId = (int)crate, HookPrefab = 53, ItemId = (int)inside, ItemPrefab = 54 },
+            new ModCompatSenderContext { IsPlaying = true, SessionId = 80, NetId = first, ModFeatures = ModFeatures.HooksHangMore }, null, null);
         wire.Sent.Clear();
         var apply = RescueApply(host, TrashItem(crate, "in the way"), host.RunPanelRpc(TrashItem(crate, "in the way")));
+        Assert(wire.Sent.Any(s => s.SessionId == observer && s.Msg is HookAttachmentMsg h && !h.Attached && h.HookId == (int)crate),
+            "trash releases the surviving client's hook tracker");
         Assert(db.Items[crate].Placement == ItemPlacementKind.Tombstone && db.Items[inside].Placement == ItemPlacementKind.Tombstone &&
             db.Items[crate].TombstoneReason == "AdminTrashed", "gone");
         foreach (uint session in new uint[] { 80, 81 })
@@ -179,6 +185,8 @@ internal static partial class Program
         Only(104, "item_fixture");
         TrashCrate(db, 105, shore).UnpaidPurchase = true;
         Only(105, "pending_trade");
+        Assert(Blocks(host.RunPanelRpc(new Row(TrashItem(105)) { ["action"] = "move", ["target"] = ToSunspire })).Contains("pending_trade"),
+            "an uncommitted purchase is absent from the admin checkpoint");
         TrashCrate(db, 106, shore, 107); TrashCrate(db, 107, shore, 106);
         Assert(Why(106).Contains("container"), "a loop");
         TrashCrate(db, 108, shore, vessel: ship.VesselId);
@@ -403,6 +411,76 @@ internal static partial class Program
         TakeMission(host, crewA, MissionOf(db, 1, 1), shore, 2100);
         ItemAccessPolicyEngine.SetAccess(db.Items[2100], ItemAccessMode.Crew, crewB.CrewId);
         Assert(Blocks(host.RunPanelRpc(TrashItem(2100))).Contains("mission"), "cross-crew bound mission crate cannot be trashed");
+        db.Items[2100].MissionIndex = -1;
+        Assert(Blocks(WorldServerHost.DispatchBuiltInAdminRpc(db, null, host.Config,
+            new Row(TrashItem(2100)) { ["action"] = "delete" })).Contains("mission"), "the durable freight list protects a crate with a lost slot");
+
+        // A root with a missing parent and too many children can only be removed alone.
+        // The grandchild sorts before both ancestors, but belongs to exactly one trash entry.
+        TrashCrate(db, 3200, shore, 999999);
+        TrashCrate(db, 3100, shore, 3200);
+        TrashCrate(db, 3000, shore, 3100);
+        for (uint id = 3300; id < 3365; id++) TrashCrate(db, id, shore, 3200);
+        request = TrashBatch("set-owner", new uint[] { 3200, 3364 }, new Row { ["accessMode"] = "public", ["applyToChildren"] = true });
+        Assert((int)host.RunPanelRpc(request)["readyCount"] == 0, "a partial tree cannot be reassigned");
+        request = TrashBatch("trash", new uint[] { 3000, 3100, 3200 });
+        preview = host.RunPanelRpc(request);
+        Assert((int)preview["affectedCount"] == 3 && (int)preview["readyCount"] == 3, "three distinct items");
+        reply = host.RunPanelRpc(ApplyOf(request, preview));
+        Assert(BatchStatus(reply, 3000) == "covered_by_parent" && AdminItemTrash.Read(db)
+            .SelectMany(e => e.Rows).Count(i => i.ItemId == 3000) == 1, "no duplicate after restoring both entries");
+
+        var offline = new WorldDatabase { IsNewWorld = true };
+        var cfg = new ServerConfig { OwnerBoundFinancedCargo = true };
+        _ = new ServerModCompatCoordinator(offline, cfg);
+        TrashCrate(offline, 1, shore);
+        Assert(Blocks(WorldServerHost.DispatchBuiltInAdminRpc(offline, null, cfg, TrashItem(1))).Length == 0,
+            "offline warnings use the same loan book as the eligibility check");
+
+        string folder = Path.Combine(root, "offline-admin-catalogs");
+        Directory.CreateDirectory(folder);
+        WriteCarrierBackupFixture(folder);
+        string trade = Path.Combine(folder, CargoTradeCatalog.FileName);
+        WriteTradeBackupFixture(trade);
+        var plain = new WorldDatabase();
+        var options = new ServerConfig { AuthoritativeCargoTrade = true, AuthoritativeCargoCarrierFees = true };
+        plain.Sidecars[CargoTradeCatalog.PinKey] = System.Text.Encoding.ASCII.GetBytes(CargoTradeCatalog.Read(trade).Digest);
+        plain.Sidecars[CargoCarrierFeeCatalog.PinKey] = System.Text.Encoding.ASCII.GetBytes(
+            CargoCarrierFeeCatalog.Read(Path.Combine(folder, CargoCarrierFeeCatalog.FileName)).Digest);
+        plain.ReadOfflineAdminCatalogs(folder);
+        Assert(plain.OfflineTradeWithoutCredit, "a pinned trade catalog need not enable credit");
+        var cart = TrashCrate(plain, 1, shore);
+        string[] CartBlocks(int slot)
+        {
+            cart.SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + slot);
+            return Blocks(WorldServerHost.DispatchBuiltInAdminRpc(plain, null, options, TrashItem(1)));
+        }
+        Assert(CartBlocks(5).Contains("carrier") && !CartBlocks(6).Contains("carrier"), "only the pinned cart is managed offline");
+        var plainCrew = MissionTeam(plain, true, out _, out _);
+        plainCrew.SavedMissions.Add(MissionOf(plain, 1, 1));
+        var settle = Settle(MissionId(plainCrew, 1));
+        bool CreditBlocked() => Blocks(WorldServerHost.DispatchBuiltInAdminRpc(plain, null, options, settle)).Contains("mod_rules");
+        Assert(!CreditBlocked(), "no credit guard for trade alone");
+        plain.ReadOfflineAdminCatalogs(Path.Combine(folder, "missing"));
+        Assert(CreditBlocked() && CartBlocks(6).Contains("carrier"), "a missing catalog cannot reuse an earlier exemption");
+    }
+
+    private static void TestBrokenDeleteBatch(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "broken-delete", Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg,
+            prelockedCheckpoints: null, offlineMaintenanceMode: true);
+        var db = host.Database;
+        TrashCrate(db, 5000, Vector3.zero, 999999);
+        for (uint id = 4000; id < 4064; id++) TrashCrate(db, id, Vector3.zero, 5000);
+        var request = TrashBatch("delete", new uint[] { 4000, 5000 });
+        var preview = host.RunPanelRpc(request);
+        var apply = ApplyOf(request, preview);
+        apply["backupId"] = "before.zip";
+        apply["confirm"] = preview["confirmText"];
+        var result = host.RunPanelRpc(apply);
+        Assert(BatchStatus(result, 4000) == "applied" && BatchStatus(result, 5000) == "skipped" &&
+            db.Items[4001].Placement == ItemPlacementKind.Container, "a repaired tree cannot expand a confirmed root-only delete");
     }
 
     private static void TestItemTrashEmpty(string root)

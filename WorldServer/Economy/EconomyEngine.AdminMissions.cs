@@ -173,6 +173,7 @@ namespace SailwindCoop.WorldServer
             foreach (ItemRecord row in change.Rows)
             {
                 _db.Items[row.ItemId] = row;
+                if (_replayingWal && row.Placement == ItemPlacementKind.Tombstone) ReplayedItemMoves.Add(row.ItemId);
                 if (row.Placement == ItemPlacementKind.Tombstone) ClearBeltReference(_db, row.ItemId);
                 KeepNextItemIdAbove(row.ItemId);
             }

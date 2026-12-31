@@ -452,7 +452,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             SendRequest(e, ItemAction.Consume, reliable: true);
-            RememberUse(e);
+            RememberUse(item, e.PendingInteraction);
             Remember("out consume #" + e.Index + " '" + item.name + "'");
         }
 
@@ -537,11 +537,13 @@ namespace SailwindCoop.Sync
                         bool sharedWorld = SessionGateway.IsDedicatedPlaying;
                         uint useRequest = sharedWorld ? ++_nextRequest : 0u;
                         if (sharedWorld && useRequest == 0) useRequest = ++_nextRequest;
-                        SessionGateway.Send(new ItemRequestMsg
+                        var use = new ItemRequestMsg
                         {
                             Action = ItemAction.Consume, InstanceId = hookId, PrefabIndex = hookPrefab,
                             IsInteraction = sharedWorld, RequestId = useRequest,
-                        }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        };
+                        RememberUse(consumedHook, use);
+                        SessionGateway.Send(use, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                 }
                 SessionGateway.Send(BuildRequest(e, ItemAction.RodHook, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);

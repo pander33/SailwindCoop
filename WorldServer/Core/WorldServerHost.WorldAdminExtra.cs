@@ -342,6 +342,46 @@ namespace SailwindCoop.WorldServer
         // Stage 4.2: entity == "batch" (<= 10 vessels or <= 50 items)
         // ------------------------------------------------------------------
 
+        // Preview ancestors first. A damaged container may be removed alone. In that case
+        // its selected children become roots, but still cover their own descendants.
+        private static Dictionary<string, string> PreviewBatchRoots(WorldDatabase db, List<string> ids,
+            bool includeChildren, Func<string, bool> previewRootOnly)
+        {
+            var covered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var selected = new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase);
+            var trimmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<uint>();
+            do
+            {
+                bool retry = false;
+                foreach (string id in ids)
+                {
+                    if (planned.Contains(id)) continue;
+                    string outer = null;
+                    if (includeChildren && uint.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint uid))
+                    {
+                        seen.Clear();
+                        uint cur = uid;
+                        while (seen.Add(cur) && db.Items.TryGetValue(cur, out var item) && item != null && item.ParentItemId != 0)
+                        {
+                            cur = item.ParentItemId;
+                            if (cur == uid) { outer = null; break; }
+                            string parent = cur.ToString(CultureInfo.InvariantCulture);
+                            if (selected.Contains(parent) && !trimmed.Contains(parent) &&
+                                db.Items.TryGetValue(cur, out var ancestor) && ancestor != null && ancestor.Placement != ItemPlacementKind.Tombstone)
+                                outer = parent;
+                        }
+                    }
+                    if (outer != null) { covered[id] = outer; continue; }
+                    covered.Remove(id);
+                    planned.Add(id);
+                    if (previewRootOnly(id)) { trimmed.Add(id); retry = true; }
+                }
+                if (!retry) return covered;
+            } while (true);
+        }
+
         private static Row BatchAdmin(
             WorldDatabase db,
             WorldServerHost host,
@@ -382,30 +422,8 @@ namespace SailwindCoop.WorldServer
             bool requiresBackup = (targetEntity == "item" && action == "delete") || (targetEntity == "vessel" && action == "purge");
             if (requiresBackup && !isOffline) return AdminError("offlineOnly");
 
-            // An item inside another chosen one goes with it. Value: the outermost chosen container.
-            var coveredByParent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (targetEntity == "item" && (action == "delete" || action == "trash" || action == "move" ||
-                action == "set-owner" && SimpleJson.GetBool(targetObj, "applyToChildren", false)))
-            {
-                var selectedItemUints = new HashSet<uint>();
-                for (int i = 0; i < ids.Count; i++)
-                    if (uint.TryParse(ids[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint uid) && uid > 0)
-                        selectedItemUints.Add(uid);
-                for (int i = 0; i < ids.Count; i++)
-                {
-                    if (!uint.TryParse(ids[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint uid)) continue;
-                    uint cur = uid;
-                    int hops = 0;
-                    while (hops++ < 1000 && db.Items.TryGetValue(cur, out ItemRecord ir) && ir != null && ir.ParentItemId != 0u)
-                    {
-                        cur = ir.ParentItemId;
-                        if (cur == uid) { coveredByParent.Remove(ids[i]); break; } // a loop has no outermost item
-                        if (selectedItemUints.Contains(cur) && db.Items.TryGetValue(cur, out ItemRecord anc) &&
-                            anc != null && anc.Placement != ItemPlacementKind.Tombstone)
-                            coveredByParent[ids[i]] = cur.ToString(CultureInfo.InvariantCulture);
-                    }
-                }
-            }
+            bool includeChildren = targetEntity == "item" && (action == "delete" || action == "trash" || action == "move" ||
+                action == "set-owner" && SimpleJson.GetBool(targetObj, "applyToChildren", false));
 
             // Detect if a vessel hide batch removes ALL active vessels of any crew (last-ship confirmation safety).
             bool hidesLastVessel = false;
@@ -426,18 +444,17 @@ namespace SailwindCoop.WorldServer
             }
 
             if (targetEntity == "item" && action != "delete")
-                return ItemBatch(db, host, cfg, req, targetObj, action, ids, coveredByParent, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                return ItemBatch(db, host, cfg, req, targetObj, action, ids, includeChildren, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
 
             string note = Field(req, "note");
             int port = SimpleJson.GetInt(req, "port", -1);
             var fpById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var rowById = new Dictionary<string, Row>(StringComparer.OrdinalIgnoreCase);
-            var brokenOnlyById = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var blocked = new List<string>();
             int readyCount = 0, cargoItems = 0, cargoForeign = 0, cargoMissions = 0;
             var pierPlaces = new List<Vector3>();
 
-            void PreviewTarget(string tid)
+            bool PreviewTarget(string tid)
             {
                 var subReq = new Row
                 {
@@ -457,7 +474,7 @@ namespace SailwindCoop.WorldServer
                     string errStr = Convert.ToString(errObj) ?? "invalid";
                     fpById[tid] = tid + ":ERR:" + errStr;
                     rowById[tid] = new Row { ["id"] = tid, ["error"] = errStr, ["ready"] = false };
-                    return;
+                    return false;
                 }
                 string subFp = Field(subPrev, "fingerprint");
                 var subBlocked = subPrev.TryGetValue("blocked", out object bObj) && bObj is string[] arr ? arr : Array.Empty<string>();
@@ -465,7 +482,6 @@ namespace SailwindCoop.WorldServer
                 fpById[tid] = tid + ":" + subFp + ":" + blockedSig;
                 bool canRun = subBlocked.Length == 0;
                 if (canRun) readyCount++;
-                if (SimpleJson.GetBool(subPrev, "brokenNodeOnly", false)) brokenOnlyById.Add(tid);
                 if (targetEntity == "vessel")
                 {
                     cargoItems += SimpleJson.GetInt(subPrev, "items", 0);
@@ -481,23 +497,15 @@ namespace SailwindCoop.WorldServer
                     ["layoutWarning"] = Field(subPrev, "layoutWarning"),
                     ["cargoPortName"] = Field(subPrev, "cargoPortName"),
                 };
+                return canRun && SimpleJson.GetBool(subPrev, "brokenNodeOnly", false);
             }
 
-            for (int i = 0; i < ids.Count; i++)
-                if (!coveredByParent.ContainsKey(ids[i])) PreviewTarget(ids[i]);
-
-            var effectiveCovered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var coveredByParent = PreviewBatchRoots(db, ids, includeChildren, PreviewTarget);
             for (int i = 0; i < ids.Count; i++)
             {
                 if (!coveredByParent.TryGetValue(ids[i], out string outer)) continue;
                 Row parentRow = rowById[outer];
                 bool parentReady = SimpleJson.GetBool(parentRow, "ready", false);
-                if (parentReady && brokenOnlyById.Contains(outer))
-                {
-                    PreviewTarget(ids[i]);
-                    continue;
-                }
-                effectiveCovered[ids[i]] = outer;
                 fpById[ids[i]] = ids[i] + ":COVERED:" + outer + ":" + (parentReady ? "1" : "0");
                 var childRow = new Row(parentRow) { ["id"] = ids[i], ["fingerprint"] = "" };
                 if (parentReady)
@@ -507,7 +515,6 @@ namespace SailwindCoop.WorldServer
                 }
                 rowById[ids[i]] = childRow;
             }
-            coveredByParent = effectiveCovered;
             var perTargetFingerprints = ids.Select(id => fpById[id]).ToList();
             var previewRows = ids.Select(id => rowById[id]).ToList();
 
@@ -596,7 +603,9 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
-                string subOp = DeriveSubOperationId(op, i);
+                // A retry can contain only deferred rows. Bind the receipt to the target.
+                string subOp = targetEntity == "vessel" && Guid.TryParse(ids[i], out var vesselId)
+                    ? DeriveSubOperationId(op, vesselId.ToString("N")) : DeriveSubOperationId(op, ids[i]);
                 if (EconomyEngine.FindAdminReceipt(db, subOp) != null)
                 {
                     results.Add(new Row { ["id"] = ids[i], ["status"] = "applied", ["idempotent"] = true });
@@ -633,6 +642,14 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
                 string freshFp = Field(freshPrev, "fingerprint");
+                // Removing a selected child can bring a damaged tree back under the
+                // traversal limit. Never expand a confirmed one-row delete to the full tree.
+                if (targetEntity == "item" && freshFp != Field(pRow, "fingerprint"))
+                {
+                    skippedCount++;
+                    results.Add(new Row { ["id"] = ids[i], ["status"] = "skipped", ["reason"] = "conflict" });
+                    continue;
+                }
                 string subConfirm = Field(freshPrev, "confirmText");
 
                 var subApply = new Row
@@ -663,6 +680,16 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            // A covered ID may sort before its root. Only a successful root covered it.
+            foreach (var pair in coveredByParent)
+            {
+                Row child = results[ids.IndexOf(pair.Key)], parent = results[ids.IndexOf(pair.Value)];
+                if (Field(child, "status") != "covered_by_parent" || Field(parent, "status") == "applied") continue;
+                child["status"] = Field(parent, "status");
+                child["reason"] = Field(parent, "reason");
+                appliedCount--;
+                skippedCount++;
+            }
             if (!budgetExceeded)
                 host.Economy.CommitAdminReceiptOnly(op, combinedFingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
@@ -680,10 +707,13 @@ namespace SailwindCoop.WorldServer
         }
 
         private static string DeriveSubOperationId(string batchOp, int index)
+            => DeriveSubOperationId(batchOp, index.ToString(CultureInfo.InvariantCulture));
+
+        private static string DeriveSubOperationId(string batchOp, string key)
         {
             using (var sha = SHA256.Create())
             {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(batchOp + "#" + index.ToString(CultureInfo.InvariantCulture)));
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(batchOp + "#" + key));
                 byte[] g = new byte[16];
                 Buffer.BlockCopy(hash, 0, g, 0, 16);
                 return new Guid(g).ToString("N");
@@ -1263,6 +1293,8 @@ namespace SailwindCoop.WorldServer
             purgeVessels.Sort();
             unclaimVessels.Sort();
             var tombstoneList = tombstoneItems.OrderBy(x => x).ToList();
+            if (tombstoneList.Count > EconomyEngine.MaxAdminPurgeItems || purgeVessels.Count > EconomyEngine.MaxAdminPurgeVessels ||
+                unclaimVessels.Count > EconomyEngine.MaxAdminPurgeVessels) blocked.Add("storage");
 
             bool nativeFixtureBlocked = false;
             var purgeBoatSet = new HashSet<ushort>();

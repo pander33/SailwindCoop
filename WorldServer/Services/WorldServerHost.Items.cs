@@ -973,6 +973,8 @@ namespace SailwindCoop.WorldServer
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
             {
                 if (!IsItemInBubbleScope(rec, stateBubble) || Economy.IsBoundFreightItem(rec) ||
+                    (rec.MissionIndex < 0 && TentAndPlankItems.UsesUp(rec.PrefabIndex) &&
+                        MissionCargo.TryOpenMission(Database, rec, out _, out _)) ||
                     rec.TombstoneReason == "MissionAbandon")
                     return false;
                 if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.NativeSocketReleaseRevision != 0)

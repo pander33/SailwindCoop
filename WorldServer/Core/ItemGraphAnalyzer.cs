@@ -162,6 +162,7 @@ namespace SailwindCoop.WorldServer
             if (db == null) return snap;
 
             // 1. Index active contracts and player belts.
+            snap.ActiveMissionCargoIds.UnionWith(MissionCargo.TakenByOthers(db, Guid.Empty, -1));
             foreach (ContractRecord c in db.Contracts.Values)
             {
                 if (c == null || c.Completed || c.Abandoned || c.CargoItemIds == null) continue;
@@ -169,7 +170,6 @@ namespace SailwindCoop.WorldServer
                 {
                     uint iid = c.CargoItemIds[i];
                     if (iid == 0u) continue;
-                    snap.ActiveMissionCargoIds.Add(iid);
                     if (!snap.ContractByCargoItemId.ContainsKey(iid))
                         snap.ContractByCargoItemId[iid] = c.ContractId;
                 }

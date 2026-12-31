@@ -131,6 +131,33 @@ internal static partial class Program
             "a crash after the move must not put the item back on its hook");
     }
 
+    private static void TestVesselUnloadRetry(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "hide-cargo-retry", Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        var db = host.Database;
+        var (a, b) = SeedForeignCargo(db);
+        var request = HideRequest(a, "quarantine", "ashore");
+        var apply = ApplyOf(request, host.RunPanelRpc(request));
+        string op = (string)apply["operationId"];
+        string Step(string key) => new Guid(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(op + "#" + key)).Take(16).ToArray()).ToString("N");
+        host.Economy.CommitAdminItemsAshore(Step("0"), (string)apply["fingerprint"], 1,
+            new[] { new EconomyEngine.ShoreMove { Root = 102, Subtree = new List<uint> { 102 }, Rot = Quaternion.identity, Pos = NearSunspire(2) } });
+        apply["fingerprint"] = host.RunPanelRpc(request)["fingerprint"];
+        Assert(RpcError(host.RunPanelRpc(apply)) == "conflict" && !a.IsStored && db.Items[100].VesselId == a.VesselId,
+            "a receipt for an earlier unload cannot hide the remaining cargo");
+
+        var retry = new Row { ["entity"] = "batch", ["mode"] = "preview", ["action"] = "quarantine",
+            ["target"] = new Row { ["entity"] = "vessel", ["cargo"] = "ashore" }, ["ids"] = new List<object> { b.VesselId.ToString("N") } };
+        var preview = host.RunPanelRpc(retry);
+        var retryApply = ApplyOf(retry, preview);
+        retryApply["operationId"] = op;
+        retryApply["confirm"] = preview["confirmText"];
+        Assert(SimpleJson.GetBool(host.RunPanelRpc(retryApply), "applied", false) && b.IsStored &&
+            db.Items[200].Placement == ItemPlacementKind.WorldShore, "deferred boat must not inherit the first row's receipt");
+    }
+
     // A fresh batch unloads both boats, and the second one does not stack on the first.
     private static void TestVesselHideBatchCargo(string root)
     {
@@ -167,7 +194,7 @@ internal static partial class Program
     // A crewmate may use up a plank whoever owns it, but not another crew's mission lumber.
     private static void TestUsedUpMaterialOwnership(string root)
     {
-        var cfg = new ServerConfig { WorldId = "used-up-material", Port = 0 };
+        var cfg = new ServerConfig { WorldId = "used-up-material", Port = 0, OwnerBoundFinancedCargo = true, UseRealStarterWorld = true };
         using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
         var actor = new PlayerRecord { PlayerId = Guid.NewGuid(), CrewId = Guid.NewGuid() };
         ItemRecord Item(int prefab, int mission, Guid crew) => new ItemRecord { ItemId = 5, PrefabIndex = prefab, MissionIndex = mission,
@@ -180,7 +207,30 @@ internal static partial class Program
         Assert(!host.MayRemove(use, actor, Item(217, 2, Guid.NewGuid())), "another crew's mission lumber stays");
         Assert(host.MayRemove(use, actor, Item(217, 2, actor.CrewId)), "the owner decides about its own cargo");
         Assert(host.MayRemove(use, actor, Item(55, 2, Guid.NewGuid())), "food is eaten as before");
+        var crew = MissionTeam(host.Database, true, out _, out _);
+        TakeMission(host, crew, MissionOf(host.Database, 2, 1, 217), NearSunspire(20), 2100);
+        var lumber = host.Database.Items[2100];
+        lumber.MissionIndex = -1;
+        Assert(!host.MayRemove(use, actor, lumber), "the freight journal still identifies a crate that lost its mission slot");
+        var loanLumber = new ItemRecord { ItemId = 2200, PrefabIndex = 217, MissionIndex = -1,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = actor.PlayerId };
+        host.Database.Players[actor.PlayerId] = actor;
+        host.Database.Items[2200] = loanLumber;
+        var loanPeer = new ModCompatSenderContext { NetId = 2u, SessionId = 1u, PlayerId = actor.PlayerId,
+            IsPlaying = true, IsBubbleLeader = true, BubbleId = 1u,
+            ModFeatures = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.DedicatedFinancedCargo124 };
+        var loanMsg = new FinancedCargoMsg { Enabled = true, WorldEpoch = host.Database.WorldEpoch, Revision = 1ul,
+            InstanceIds = Array.Empty<int>(),
+            Owned = new[] { new CargoLoanTerms { Id = 2200, Principal = 48, Interest = 12, Region = 1, Port = 3, Reservation = 9.5, Gold = true } },
+            Closed = Array.Empty<CargoLoanTerms>() };
+        var loanWriter = new LiteNetLib.Utils.NetDataWriter();
+        loanMsg.Serialize(loanWriter);
+        host.ModCompat.SetPrimaryEconomyLeader(loanPeer.NetId);
+        Assert(host.ModCompat.HandleModMessage(loanMsg.Type, loanWriter.CopyData(), loanPeer, null, Array.Empty<ModCompatSenderContext>()), "seed loan lock");
+        Assert(!host.MayRemove(use, actor, loanLumber), "even the borrower cannot consume financed lumber");
+        Assert(host.MayRemove(sale, actor, loanLumber), "the borrower can still sell financed lumber");
         cfg.ItemOwnershipPolicy = ItemOwnershipPolicy.Open;
+        Assert(!host.MayRemove(use, actor, loanLumber), "an open world still refuses consuming financed lumber");
         Assert(host.MayRemove(sale, actor, Item(641, -1, Guid.Empty)), "an open world checks nothing");
     }
 
@@ -208,6 +258,37 @@ internal static partial class Program
             ["ids"] = new List<object> { a.VesselId.ToString("N"), b.VesselId.ToString("N") } });
         var rows = (List<Row>)preview["rows"];
         Assert((int)preview["readyCount"] == 1 && rows.Count(r => ((string[])r["blocked"]).Contains("pier_full")) == 1, "one of the two has no room");
+    }
+
+    private static void TestAdminRecordBounds(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "admin-wal-bounds", out var cfg);
+        var db = host.Database;
+        var boat = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1020, PrefabIndex = 40, StorageKind = 3, RealPos = NearSunspire(20) };
+        db.Vessels[boat.VesselId] = boat;
+        db.VesselByBoatIndex[boat.BoatIndex] = boat.VesselId;
+        var ids = new uint[EconomyEngine.MaxAdminPurgeItems + 1];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            uint id = ids[i] = (uint)i + 1;
+            db.Items[id] = new ItemRecord { ItemId = id, Placement = ItemPlacementKind.VesselDeck, VesselId = boat.VesselId };
+        }
+        var preview = WorldServerHost.DispatchBuiltInAdminRpc(db, null, cfg, HideRequest(boat, "purge", "with"));
+        Assert(Blocks(preview).Contains("storage"), "the panel must not offer a purge that cannot be replayed");
+        string op = Guid.NewGuid().ToString("N");
+        ulong before = db.LastOperationId;
+        void Rejected(Action commit)
+        {
+            try { commit(); }
+            catch (InvalidDataException) { return; }
+            throw new Exception("accepted an oversized record");
+        }
+        Rejected(() => host.Economy.CommitAdminVesselPurge(op, "fp", 1, boat.VesselId, boat.BoatIndex, ids));
+        Rejected(() => host.Economy.CommitAdminPlayerPurge(op, "fp", 1, Guid.NewGuid(), new Guid[513], null, null));
+        Rejected(() => host.Economy.CommitAdminItemsAshore(op, "fp", 1, new EconomyEngine.ShoreMove[65537]));
+        Assert(db.LastOperationId == before && db.Vessels.ContainsKey(boat.VesselId), "no partial effects");
+        host.Economy.CommitAdminReceiptOnly(op, "fp", 2);
+        Assert(db.LastOperationId == before + 1, "invalid input has not fenced subsequent writes");
     }
 
     private static void TestVesselPurgeCargoChoice(string root)

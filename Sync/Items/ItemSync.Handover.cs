@@ -824,18 +824,26 @@ namespace SailwindCoop.Sync
         {
             internal ItemRequestMsg Request;
             internal ShipItem Item; // a bundle on a deck is destroyed only a physics step after its use
-            internal float Deadline, RetryAt;
-            internal bool Rejected;
+            internal float Deadline, RetryAt, Expires;
+            internal bool Rejected, SentAsLeader, WasHeld;
+            internal uint BoatGeneration;
         }
 
         private const float UseRetrySeconds = 10f;
         private readonly Dictionary<int, ItemUse> _itemUses = new Dictionary<int, ItemUse>();
 
-        private void RememberUse(ItemEntry entry)
+        private void RememberUse(ShipItem item, ItemRequestMsg request)
         {
-            var request = entry.PendingInteraction;
             if (request == null || !request.IsPhysicalConsumption || !SessionGateway.IsDedicatedPlaying) return;
-            _itemUses[entry.InstanceId] = new ItemUse { Request = request, Item = entry.Item, Deadline = Time.unscaledTime + UseRetrySeconds };
+            float now = Time.unscaledTime;
+            _itemUses[request.InstanceId] = new ItemUse
+            {
+                Request = request, Item = item, Deadline = now + UseRetrySeconds,
+                Expires = now + UseRetrySeconds + (HandoverCoordinator.ScopedFinalTimeoutMs + HandoverCoordinator.ScopedPrepareTimeoutMs) / 1000f,
+                WasHeld = IsHandConsumable(item) || LocalHand(item) ||
+                    _byItem.TryGetValue(item, out var entry) && entry.HolderNetId == SessionGateway.LocalNetId(),
+                BoatGeneration = request.Frame == CoordFrame.Boat ? BoatGenerationBook.Session.Get(request.BoatIndex) : 0,
+            };
         }
 
         internal enum UseStep : byte { Wait, Done, Resend, Destroy }
@@ -852,6 +860,11 @@ namespace SailwindCoop.Sync
             return back ? UseStep.Destroy : UseStep.Wait;
         }
 
+        // A public hand is never replayed to its own holder. If elected after destruction,
+        // ask the server once to settle that exact hand instead of waiting for a local copy.
+        internal static bool RetryOwnHand(bool leader, bool gone, bool back, bool sentAsLeader) =>
+            leader && gone && !back && !sentAsLeader;
+
         private void RetryRejectedUses()
         {
             if (_itemUses.Count == 0) return;
@@ -864,19 +877,30 @@ namespace SailwindCoop.Sync
             {
                 var use = pair.Value;
                 bool back = _byInstanceId.TryGetValue(pair.Key, out var entry) && entry.Item != null && !ReferenceEquals(entry.Item, use.Item);
-                bool taken = back && (LocalHand(entry.Item) || InPersonalInventory(entry.Item) ||
+                bool taken = back && (entry.ParkedRemoteHand || entry.InventorySlot >= 0 ||
+                    LocalHand(entry.Item) || InPersonalInventory(entry.Item) ||
                     entry.HolderNetId != 0 && entry.HolderNetId != myNetId);
-                bool ready = now >= use.RetryAt && (leader ? back && !DeckAuthorityHeld(entry)
-                    : SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected() &&
-                      Runtime.CoopBehaviour.Instance?.Authority?.LeaderNetId > 0);
-                var step = NextUseStep(now >= use.Deadline || _tombstones.Contains(pair.Key), use.Rejected, back, taken, leader, ready);
-                if (step == UseStep.Resend)
+                bool ownHand = use.WasHeld && RetryOwnHand(leader, use.Item == null, back, use.SentAsLeader);
+                bool fenced = use.Request.Frame == CoordFrame.Boat && DeckAuthorityHeld(use.Request.BoatIndex) ||
+                    back && DeckAuthorityHeld(entry);
+                bool route = leader || SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected() &&
+                    Runtime.CoopBehaviour.Instance?.Authority?.LeaderNetId > 0;
+                // Scoped preparation alone may take 15s. Count the retry window from
+                // the end of a known fence, not from the start of the handover.
+                if (fenced || !route && use.Rejected) use.Deadline = now + UseRetrySeconds;
+                bool ready = now >= use.RetryAt && !fenced && route;
+                bool stale = use.Request.Frame == CoordFrame.Boat && BoatGenerationBook.Session.Get(use.Request.BoatIndex) != use.BoatGeneration ||
+                    back && entry.PrefabIndex != use.Request.PrefabIndex;
+                var step = NextUseStep(stale || now >= use.Deadline || now >= use.Expires || _tombstones.Contains(pair.Key),
+                    use.Rejected, back, taken, leader, ready);
+                if (step == UseStep.Resend || step == UseStep.Wait && ownHand && ready)
                 {
                     // A new request ID distinguishes this attempt from a delayed refusal.
                     if (++_nextRequest == 0) ++_nextRequest;
                     use.Request.RequestId = _nextRequest;
                     use.Request.Tick = _clock.ServerTick;
                     use.Rejected = false;
+                    use.SentAsLeader = leader;
                     SessionGateway.Send(use.Request, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 else if (step != UseStep.Wait)
@@ -984,9 +1008,11 @@ namespace SailwindCoop.Sync
             var auth = Runtime.CoopBehaviour.Instance?.Authority;
             uint myNetId = SessionGateway.LocalNetId();
             if (frame.Action == ItemAction.Consume && frame.Reason == ItemRejectReason.HandoverFence &&
-                _itemUses.TryGetValue(frame.InstanceId, out var use) && use.Request.RequestId == frame.RequestId)
+                _itemUses.TryGetValue(frame.InstanceId, out var use) && use.Request.RequestId == frame.RequestId &&
+                frame.BoatIndex == (use.Request.Frame == CoordFrame.Boat ? use.Request.BoatIndex : 0))
             {
                 use.Rejected = true;
+                use.SentAsLeader = false;
                 use.RetryAt = Time.unscaledTime + 0.25f;
                 return;
             }

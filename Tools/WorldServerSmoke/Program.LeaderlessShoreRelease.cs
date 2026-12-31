@@ -167,6 +167,14 @@ internal static partial class Program
 
         Gap();
         var before = host.Database.LastOperationId;
+        holder.SupportsDeckHandoverFence = true;
+        SendModWireMsg(host, holder.SessionId, new ItemRequestMsg { Action = ItemAction.Consume, IsInteraction = true,
+            RequestId = 28, InstanceId = (int)id, PrefabIndex = 91, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = pos, Rot = Quaternion.identity, Sold = true });
+        Assert(wire.Sent.Any(p => p.SessionId == holder.SessionId && p.Msg is BubbleControlEnvelopeMsg e &&
+            DeckFenceWire.TryReadItemRequestRejected(e, out var nack) && nack.InstanceId == (int)id &&
+            nack.RequestId == 28 && nack.Action == ItemAction.Consume && nack.Reason == ItemRejectReason.HandoverFence),
+            "a member may retry a physical use that no simulator received");
         SendModWireMsg(host, holder.SessionId, drop);
         SendModWireMsg(host, holder.SessionId, drop);
         SendModWireMsg(host, holder.SessionId, new ItemRequestMsg { Action=ItemAction.Pickup, IsInteraction=true, RequestId=30,
@@ -233,5 +241,26 @@ internal static partial class Program
         Gap(); Elect();
         Assert(!wire.Sent.Any(p => p.Msg is SpawnObjectMsg snapshot && PublicHandSnapshot.IsSnapshot(snapshot) &&
             snapshot.InstanceId==(int)id), "later simulator election cannot resurrect a released hand");
+
+        var use = new ItemRequestMsg { Action = ItemAction.Consume, IsInteraction = true, RequestId = 32,
+            InstanceId = (int)id, PrefabIndex = 91, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = pos, Rot = Quaternion.identity, Sold = true };
+        SendModWireMsg(host, leader.SessionId, use);
+        Assert(item.Placement == ItemPlacementKind.WorldShore, "a promoted holder cannot retire a loose copy through hand recovery");
+        SendModWireMsg(host, leader.SessionId, new ItemStateMsg { InstanceId = (int)id, PrefabIndex = 91,
+            Revision = item.ItemRevision + 1, Tick = 70, HolderNetId = holder.NetId, Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = pos, Rot = Quaternion.identity, Sold = true });
+        wire.Sent.Clear();
+        SendModWireMsg(host, holder.SessionId, use);
+        if (electActor)
+            Assert(item.Placement == ItemPlacementKind.Tombstone && wire.Sent.Any(p => p.Msg is DespawnObjectMsg d &&
+                d.InstanceId == (int)id && p.SessionId == holder.SessionId), "the new leader can finish its own confirmed hand without a copy");
+        else
+        {
+            int hand = wire.Sent.FindIndex(p => p.SessionId == leader.SessionId && p.Msg is SpawnObjectMsg s &&
+                s.InstanceId == (int)id && s.HolderNetId == holder.NetId);
+            Assert(hand >= 0 && wire.Sent.FindIndex(p => p.SessionId == leader.SessionId && p.Msg is RelayStampedEnvelopeMsg m &&
+                m.InnerMsgType == MsgType.ItemRequest) > hand, "the new leader must know the hand before accepting its use");
+        }
     }
 }
