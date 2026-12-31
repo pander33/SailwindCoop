@@ -15,6 +15,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _defaults;
         private static readonly string[] Parts = { " hull", " cabin", " trim" };
         private static readonly Dictionary<ushort, GameObject> CloneBodies = new Dictionary<ushort, GameObject>();
+        private static readonly Dictionary<ushort, string> CloneNames = new Dictionary<ushort, string>();
         private const string VesselPrefix = "vessel:";
         private const string CloneMark = "_CoopClone_";
         // A ship put into storage loses its hull and gets a new one when it returns. The server
@@ -87,6 +88,7 @@ namespace SailwindCoop.Sync
                 _cache.Invoke(null, new object[] { body.transform });
                 UseTemplateDefaults(body.name);
                 CloneBodies[(ushort)slot] = body.gameObject;
+                CloneNames[(ushort)slot] = body.name;
                 RequeueClonePaint();
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Clone: " + e.GetBaseException().Message); }
@@ -165,7 +167,16 @@ namespace SailwindCoop.Sync
                 foreach (var pair in CloneBodies)
                     if (pair.Value == null) (dead ?? (dead = new List<ushort>())).Add(pair.Key);
                 if (dead != null)
-                    for (int i = 0; i < dead.Count; i++) CloneBodies.Remove(dead[i]);
+                    for (int i = 0; i < dead.Count; i++)
+                    {
+                        ushort slot = dead[i];
+                        CloneBodies.Remove(slot);
+                        if (CloneNames.TryGetValue(slot, out string deadName))
+                        {
+                            CloneNames.Remove(slot);
+                            ForgetMaterials(deadName);
+                        }
+                    }
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Reset clones: " + e.Message); }
         }
@@ -178,6 +189,7 @@ namespace SailwindCoop.Sync
                 var save = body.GetComponent<SaveableObject>();
                 if (save == null || !CloneBodies.TryGetValue((ushort)save.sceneIndex, out var current) || current != body) return;
                 CloneBodies.Remove((ushort)save.sceneIndex);
+                CloneNames.Remove((ushort)save.sceneIndex);
                 ForgetMaterials(body.name);
             }
             catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Release: " + e.Message); }

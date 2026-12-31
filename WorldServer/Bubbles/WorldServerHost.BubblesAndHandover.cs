@@ -1350,7 +1350,8 @@ namespace SailwindCoop.WorldServer
                         if (waveOnlyReemit)
                         {
                             for (int v = 0; v < groupVessels.Count; v++)
-                                manifests.Add(BuildVesselManifest(groupVessels[v]));
+                                if (state.SentBoats.Contains(groupVessels[v].BoatIndex))
+                                    manifests.Add(BuildVesselManifest(groupVessels[v]));
                         }
                         if (manifests.Count == 0)
                             continue;
@@ -1425,6 +1426,7 @@ namespace SailwindCoop.WorldServer
                             };
 
                         skippedPrewarmBoats ??= new HashSet<ushort>();
+                        int skippedBefore = skippedPrewarmBoats.Count;
                         SendPrewarmManifestChunks(
                             sess,
                             enqueueIfLoading: false,
@@ -1437,8 +1439,10 @@ namespace SailwindCoop.WorldServer
                             logicNowMs,
                             includeMissionOwnership: !waveOnlyReemit,
                             skippedBoats: skippedPrewarmBoats);
+                        int skippedInGroup = skippedPrewarmBoats.Count - skippedBefore;
+                        bool sentAnyInGroup = skippedInGroup < manifests.Count;
 
-                        if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
+                        if (sentAnyInGroup && srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
                         {
                             state.WaveSourceBubbleId = srcBubbleId;
                             state.WaveSourceEpoch = currentWaveEpoch;

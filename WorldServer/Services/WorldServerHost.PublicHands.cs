@@ -114,6 +114,7 @@ namespace SailwindCoop.WorldServer
             CoordFrame handFrame = state.Frame;
             ushort handBoat = state.BoatIndex;
             Vector3 handPos = state.Pos;
+            Quaternion handRot = state.Rot;
             Vector3 handVel = state.Vel;
             bool HasUsableHolderPos() => holder.Routing.RealPos != Vector3.zero && IsReasonablePos(holder.Routing.RealPos);
             if (sample.VesselId != Guid.Empty)
@@ -128,6 +129,7 @@ namespace SailwindCoop.WorldServer
                     handFrame = CoordFrame.World;
                     handBoat = 0;
                     handPos = holder.Routing.RealPos;
+                    handRot = Quaternion.identity;
                     handVel = Vector3.zero;
                 }
             }
@@ -146,7 +148,7 @@ namespace SailwindCoop.WorldServer
                 Kind = (byte)NetObjKind.Item, IsSnapshot = true,
                 InstanceId = state.InstanceId, PrefabIndex = item.PrefabIndex,
                 HolderNetId = holder.NetId, Tick = state.SampleTick, Revision = item.ItemRevision,
-                Frame = handFrame, BoatIndex = handBoat, Pos = handPos, Rot = state.Rot, Vel = handVel,
+                Frame = handFrame, BoatIndex = handBoat, Pos = handPos, Rot = handRot, Vel = handVel,
                 Sold = true, Amount = item.Amount, Health = item.Health, Nailed = item.Nailed,
                 MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item), LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
             };

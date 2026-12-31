@@ -1113,6 +1113,9 @@ namespace SailwindCoop.Sync
 
             if (acceptLeaderHandSnapshot && (e.Revision > msg.Revision || LocalHand(e.Item) || InPersonalInventory(e.Item)))
                 return ItemApplyStatus.Applied;
+            if (acceptLeaderHandSnapshot && e.Revision == msg.Revision && e.HolderNetId == msg.HolderNetId &&
+                e.HeldSample != null && e.HeldSample.Tick >= msg.SampleTick)
+                return ItemApplyStatus.Applied;
             if (PlacementPending(e))
             {
                 if (msg.Revision < e.Revision) return ItemApplyStatus.Applied;

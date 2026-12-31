@@ -247,7 +247,10 @@ namespace SailwindCoop.WorldServer
             if (!TryPrepareStagedPaidVesselOffer(vessel, lease, nowMs, out var paid)) return false;
             if (!SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
                 new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs))
+            {
+                pending.ScopedManifestOverflow = true;
                 return false;
+            }
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeasePrepare, lease));
             if (paid != null)
