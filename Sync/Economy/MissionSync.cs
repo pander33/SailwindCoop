@@ -584,7 +584,12 @@ namespace SailwindCoop.Sync
                 if (!IsPeerInLeaderCrew(fromPeer))
                 {
                     if (port == null || good == null)
+                    {
+                        // Free the server's hand-in route now. Otherwise it blocks every retry for 30 seconds.
+                        if (msg.PrepareOnly)
+                            ReplyDelivery(fromPeer, msg, false, "The player leading this area does not see this cargo yet. Move it out and try again.");
                         return;
+                    }
                     // The server already checked the persisted owner, slot, prefab and destination.
                     if (!ItemOwnership.TryMissionSlot(msg.InstanceId, out int goodSlot, out bool local) ||
                         local || goodSlot < 0 || goodSlot >= Slots || msg.PostalDropOff)

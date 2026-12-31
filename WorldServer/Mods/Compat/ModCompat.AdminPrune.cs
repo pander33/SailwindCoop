@@ -54,6 +54,15 @@ namespace SailwindCoop.WorldServer
 
             if (deletedVesselId != Guid.Empty)
             {
+                string paintKey = "vessel:" + deletedVesselId.ToString("N");
+                int colors = 0;
+                foreach (string part in new[] { " hull", " cabin", " trim" })
+                    if (_boatColors.Remove(paintKey + part)) colors++;
+                if (colors > 0)
+                {
+                    removed += colors;
+                    SaveBoatColors();
+                }
                 if (!_petStoreBlocked && (_vesselPets.Remove(deletedVesselId) | _petScenes.Remove(deletedVesselId)))
                 {
                     removed++;
@@ -391,13 +400,21 @@ namespace SailwindCoop.WorldServer
             return renamed.Count > 0;
         }
 
+        /// <summary>Boat Colors paint of a cloned hull: "vessel:" + vessel ID + part. Its digits are not a boat slot.</summary>
+        internal static bool TryReadVesselKey(string key, out Guid vessel)
+        {
+            vessel = Guid.Empty;
+            return key.StartsWith("vessel:", StringComparison.Ordinal) && key.Length >= 39 &&
+                Guid.TryParseExact(key.Substring(7, 32), "N", out vessel);
+        }
+
         // The keys come from the mods: "16/1/233/0", "boat:16/mast:1/sail:0". The boat is the first number in both;
         // the later ones are masts, sail prefabs and counters, which can equal the slot of another ship.
         internal static bool TryFindBoatNumber(string key, out int start, out int end, out ushort boat)
         {
             start = end = 0;
             boat = 0;
-            if (string.IsNullOrEmpty(key)) return false;
+            if (string.IsNullOrEmpty(key) || TryReadVesselKey(key, out _)) return false;
             while (start < key.Length && !IsDigit(key[start])) start++;
             end = start;
             while (end < key.Length && IsDigit(key[end])) end++;

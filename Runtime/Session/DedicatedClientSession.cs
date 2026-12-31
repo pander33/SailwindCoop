@@ -64,6 +64,12 @@ namespace SailwindCoop.Runtime
         internal long NextJoinTicket => _joinAttempt.NextTicket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
+        internal void MissingScenePrefab(long ticket, int slot)
+        {
+            if (IsCurrentJoin(ticket))
+                EndLink("missing-scene-prefab", "Item prefab #" + slot +
+                    " did not load. Check the required mods and their assets, then retry.");
+        }
         internal bool IsApplyingJoinCatchUp(NetPeer peer) =>
             _joinAttempt.IsApplyingCatchUp && (!SupportsScopedAuthorityV1 || _projectingScopedJoin) &&
             State == DedicatedClientState.Playing && IsServerPeer(peer);

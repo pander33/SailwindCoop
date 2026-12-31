@@ -267,17 +267,21 @@ namespace SailwindCoop.Sync
         internal static void Apply(ItemOwnershipMsg update, bool refresh = true)
         {
             if (update.ItemId == 0) return;
+            bool changed;
             if (update.Mode == (byte)ItemAccessMode.Public && update.MissionIndex == -1)
             {
-                Records.Remove(update.ItemId);
-                PublicOrdinary.Add(update.ItemId);
+                bool removed = Records.Remove(update.ItemId);
+                bool added = PublicOrdinary.Add(update.ItemId);
+                changed = removed || added;
             }
             else
             {
-                PublicOrdinary.Remove(update.ItemId);
+                bool removedPublic = PublicOrdinary.Remove(update.ItemId);
+                changed = removedPublic || !Records.TryGetValue(update.ItemId, out var prev) ||
+                    prev.Mode != update.Mode || prev.Owner != update.Owner || prev.MissionIndex != update.MissionIndex;
                 Records[update.ItemId] = update;
             }
-            if (refresh)
+            if (refresh && changed)
             {
                 ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
                 Refresh();

@@ -179,6 +179,7 @@ namespace SailwindCoop.WorldServer
             // Catch-up overflow can disconnect a peer during enumeration.
             foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
             {
+                TrackEvictedLiveItem(peer, message);
                 if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
                     _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, message);
                 else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
@@ -222,11 +223,171 @@ namespace SailwindCoop.WorldServer
                 includeJoiningPeers: true);
         }
 
+        private static void MarkPeerEvictedLiveItem(WorldClientSession peer, uint itemId)
+        {
+            if (peer == null || itemId == 0u) return;
+            (peer.EvictedLiveItems ?? (peer.EvictedLiveItems = new HashSet<uint>())).Add(itemId);
+        }
+
+        // The client keeps a tombstone for every removal. If the row is still live, only an explicit
+        // server restore can bring the item back to this peer.
+        private void TrackEvictedLiveItem(WorldClientSession peer, INetMessage message)
+        {
+            if (!(message is DespawnObjectMsg removal) || removal.Kind != (byte)NetObjKind.Item || removal.InstanceId <= 0 ||
+                (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
+                 peer.Stage != PeerJoinStage.LoadingBootstrap)) return;
+            uint id = (uint)removal.InstanceId;
+            if (Database.Items.TryGetValue(id, out var item) && item != null && item.Placement != ItemPlacementKind.Tombstone)
+                MarkPeerEvictedLiveItem(peer, id);
+            else
+                ClearPeerEvictedLiveItem(peer, id);
+        }
+
+        private static void ClearPeerEvictedLiveItem(WorldClientSession peer, uint itemId)
+        {
+            if (peer?.EvictedLiveItems != null && itemId != 0u)
+                peer.EvictedLiveItems.Remove(itemId);
+        }
+
+        private void ClearAllPeersEvictedLiveItem(uint itemId)
+        {
+            if (itemId == 0u) return;
+            foreach (var peer in _sessionsById.Values)
+                peer.EvictedLiveItems?.Remove(itemId);
+        }
+
+        private static bool IsRevivableNonCustodyPlacement(ItemRecord item) =>
+            item != null &&
+            (item.Placement == ItemPlacementKind.WorldShore ||
+             item.Placement == ItemPlacementKind.VesselDeck ||
+             item.Placement == ItemPlacementKind.Container ||
+             item.Placement == ItemPlacementKind.Fixture);
+
+        private bool TryReviveEvictedItemForPeer(WorldClientSession peer, ItemRecord item, VesselRecord vessel)
+        {
+            if (peer?.EvictedLiveItems == null || !IsRevivableNonCustodyPlacement(item) ||
+                peer.Stage != PeerJoinStage.Playing || !peer.EvictedLiveItems.Contains(item.ItemId))
+                return false;
+            if (vessel != null && (vessel.IsStored || !Database.IsItemAttachedToVessel(item, vessel.VesselId)))
+                return false;
+            if (vessel == null && item.Placement == ItemPlacementKind.VesselDeck)
+                return false;
+            peer.EvictedLiveItems.Remove(item.ItemId);
+            var spawn = BuildDirectItemSpawnMsg(item, vessel);
+            spawn.Tick = Database.ServerTick;
+            SendItemMessageToPeer(peer, spawn, BuildOwnershipMessage(item));
+            return true;
+        }
+
+        private void ReviveEvictedVesselItemsForPeer(WorldClientSession peer, Guid vesselId)
+        {
+            if (peer?.EvictedLiveItems == null || peer.EvictedLiveItems.Count == 0 ||
+                peer.Stage != PeerJoinStage.Playing || vesselId == Guid.Empty ||
+                !Database.Vessels.TryGetValue(vesselId, out VesselRecord vessel) ||
+                vessel == null || vessel.IsStored)
+                return;
+            // Parent-first traversal restores evicted containers before their children
+            // and covers nested items as well as deck items past VesselManifestDto.MaxItems.
+            var ordered = CollectRestoredVesselItemsParentFirst(Database, vesselId);
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                uint id = ordered[i];
+                if (!peer.EvictedLiveItems.Contains(id)) continue;
+                if (Database.Items.TryGetValue(id, out ItemRecord item))
+                    TryReviveEvictedItemForPeer(peer, item, vessel);
+                if (peer.EvictedLiveItems.Count == 0) break;
+            }
+        }
+
+        private struct EvictedRevival
+        {
+            internal ItemRecord Item;
+            internal VesselRecord Vessel;
+            internal int Depth;
+        }
+
+        // A boat already named by an earlier prewarm, or already in this bubble, gets no new manifest.
+        // Restore everything the peer can see on each step instead of relying on an entry event.
+        private void PumpEvictedLiveItems()
+        {
+            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+            {
+                var evicted = peer.EvictedLiveItems;
+                if (evicted == null || evicted.Count == 0 || peer.Stage != PeerJoinStage.Playing ||
+                    !Clusterer.CurrentBubbles.TryGetValue(peer.Routing.BubbleId, out var bubble) ||
+                    !bubble.MemberNetIds.Contains(peer.NetId)) continue;
+                List<uint> retired = null;
+                List<EvictedRevival> ready = null;
+                foreach (uint id in evicted)
+                {
+                    if (!Database.Items.TryGetValue(id, out var item) || item == null ||
+                        item.Placement == ItemPlacementKind.Tombstone)
+                        (retired ?? (retired = new List<uint>())).Add(id);
+                    else if (TryResolveEvictedRevival(peer, bubble, item, out var revival))
+                        (ready ?? (ready = new List<EvictedRevival>())).Add(revival);
+                }
+                if (retired != null) foreach (uint id in retired) evicted.Remove(id);
+                if (ready == null) continue;
+                ready.Sort((a, b) => a.Depth != b.Depth ? a.Depth.CompareTo(b.Depth) : a.Item.ItemId.CompareTo(b.Item.ItemId));
+                foreach (var revival in ready) TryReviveEvictedItemForPeer(peer, revival.Item, revival.Vessel);
+            }
+        }
+
+        private bool TryResolveEvictedRevival(WorldClientSession peer, ActiveBubble bubble, ItemRecord item, out EvictedRevival revival)
+        {
+            revival = new EvictedRevival { Item = item };
+            var root = item;
+            while (root.ParentItemId != 0u)
+                if (++revival.Depth > 8 || !Database.Items.TryGetValue(root.ParentItemId, out root) || root == null) return false;
+            if (!IsRevivableNonCustodyPlacement(root)) return false;
+            if (root.Placement != ItemPlacementKind.WorldShore)
+                return Database.Vessels.TryGetValue(root.VesselId, out revival.Vessel) && revival.Vessel != null && !revival.Vessel.IsStored &&
+                    (bubble.SimulatedBoatIndices.Contains(revival.Vessel.BoatIndex) || bubble.PrewarmBoatIndices.Contains(revival.Vessel.BoatIndex));
+            if (HasSceneStorageParent(root.SceneKey) || !TryGetCargoCarrierShoreAnchor(root, out Vector3 pos)) return false;
+            float dx = peer.Routing.RealPos.x - pos.x, dz = peer.Routing.RealPos.z - pos.z;
+            const float radius = ScopedReplicationService.DefaultShoreItemRadiusMeters;
+            return dx * dx + dz * dz <= radius * radius;
+        }
+
+        // The leader must know the cargo and its owner before it receives the hand-in or drop on the same ordered
+        // channel. A held item goes out as the holder's public hand, never as a loose world copy.
+        private void SendMissionCargoIdentity(WorldClientSession leader, ActiveBubble bubble, ItemRecord item)
+        {
+            if (leader.EvictedLiveItems?.Contains(item.ItemId) == true)
+            {
+                if (item.Placement == ItemPlacementKind.PlayerHand)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(item.HolderPlayerId, out uint sid) && sid != leader.SessionId &&
+                        _sessionsById.TryGetValue(sid, out var holder) && holder.PublicHands != null)
+                        foreach (var sample in holder.PublicHands)
+                            if ((uint)sample.State.InstanceId == item.ItemId &&
+                                TryBuildPublicHandSnapshot(bubble, holder, sample, out var hand, out var owner))
+                            {
+                                SendItemMessageToPeer(leader, hand, owner);
+                                return;
+                            }
+                }
+                else if (item.Placement == ItemPlacementKind.WorldShore)
+                {
+                    if (TryReviveEvictedItemForPeer(leader, item, null)) return;
+                }
+                else if (item.Placement == ItemPlacementKind.VesselDeck &&
+                    Database.Vessels.TryGetValue(item.VesselId, out var vessel) && vessel != null &&
+                    TryReviveEvictedItemForPeer(leader, item, vessel)) return;
+            }
+            if (item.AccessMode != ItemAccessMode.Public || LegacyMissionCargoFence.ProjectSlot(Database, item) >= 0)
+                SendItemMessageToPeer(leader, BuildOwnershipMessage(item), null);
+        }
+
         private void SendItemMessageToPeer(WorldClientSession peer, INetMessage first, INetMessage second)
         {
-            if (peer.ScopedJoinItems != null && first is SpawnObjectMsg added &&
-                added.Kind == (byte)NetObjKind.Item && added.InstanceId > 0)
-                peer.ScopedJoinItems.Add((uint)added.InstanceId);
+            if (first is SpawnObjectMsg added && added.Kind == (byte)NetObjKind.Item && added.InstanceId > 0)
+            {
+                if (peer.ScopedJoinItems != null) peer.ScopedJoinItems.Add((uint)added.InstanceId);
+                if (added.IsBaselineItem && added.IsSnapshot || PublicHandSnapshot.IsSnapshot(added))
+                    ClearPeerEvictedLiveItem(peer, (uint)added.InstanceId);
+            }
+            TrackEvictedLiveItem(peer, first);
             if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
             {
                 _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, first);
@@ -257,6 +418,7 @@ namespace SailwindCoop.WorldServer
                 {
                     uint id = Economy.CancelledCargo[i];
                     _liveMissionCargoItemIds.Remove(id);
+                    ClearAllPeersEvictedLiveItem(id);
                     PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)id });
                 }
                 Economy.CancelledCargo.Clear();
@@ -840,6 +1002,7 @@ namespace SailwindCoop.WorldServer
                 });
             }
             _liveMissionCargoItemIds.Remove(iid);
+            ClearAllPeersEvictedLiveItem(iid);
             return true;
         }
 

@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
             "vessels.rescue-bundle",
             "vessels.purge.offline",
             "vessels.transfer",
+            "vessels.cargo-choice",
             "items.inspect",
             "items.nearby",
             "players.evacuate-vessel",
@@ -370,6 +371,13 @@ namespace SailwindCoop.WorldServer
                 if (host == null) return VesselRescue(db, null, req, ports, vesselCatalog, mode);
                 lock (host.WalTx.SyncRoot) return VesselRescue(db, host, req, ports, vesselCatalog, mode);
             }
+            // Unloading is planned from item rows and committed as several WAL records.
+            string cargoChoice = action == "trash" || action == "quarantine" || action == "purge"
+                ? Field(SubObj(req, "target") ?? new Row(), "cargo") : "";
+            if (cargoChoice != "" && cargoChoice != "with" && cargoChoice != "ashore") return AdminError("invalid");
+            if (cargoChoice == "ashore" && host != null && !System.Threading.Monitor.IsEntered(host.WalTx.SyncRoot))
+                lock (host.WalTx.SyncRoot)
+                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline, previewRidersMayTravel, bundleStep);
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply")
             {
@@ -617,8 +625,10 @@ namespace SailwindCoop.WorldServer
                     (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == Guid.Empty) ||
                     (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == Guid.Empty)) foreign++;
             }
-            if ((hide || purge) && foreign > 0) blocked.Add("foreign");
-            if ((hide || purge) && missions > 0) blocked.Add("mission");
+            // Other people's and mission cargo needs an explicit choice. A purge cannot be undone,
+            // so it never deletes the cargo of an active mission.
+            if ((hide || purge) && cargoChoice == "" && foreign > 0) blocked.Add("foreign");
+            if ((cargoChoice == "" && hide || cargoChoice != "ashore" && purge) && missions > 0) blocked.Add("mission");
 
             // Transfer target validation (Stage 5.3)
             Guid targetCrewId = Guid.Empty;
@@ -750,6 +760,29 @@ namespace SailwindCoop.WorldServer
                 int region = Math.Max(0, Math.Min(2, db.StartRegion));
                 WorldDatabase.GetRegionStarterSpec(region, out _, out _, out _, out shore, out _, out _, out _, out _, out _, out _);
             }
+            int cargoPortId = -1;
+            string cargoPortName = "";
+            var unload = new List<Action<string, long>>();
+            var unloadFacts = new List<string>();
+            if (cargoChoice == "ashore" && items.Count != 0)
+            {
+                cargoPortId = NearestPierPort(ports, IsReasonablePos(vessel.RealPos) ? vessel.RealPos : shore);
+                if (ports != null ? ports.TryGetPort(cargoPortId, out var cargoPort) : WorldPortCatalog.TryGetPort(cargoPortId, out cargoPort))
+                    cargoPortName = cargoPort.Name;
+                var graph = ItemGraphAnalyzer.Build(db, ports, vesselCatalog, host?._liveMissionCargoItemIds, BuildOnlinePlayerSet(host));
+                var reserved = new List<Vector3>();
+                foreach (uint root in items.Where(i => i.Value == 1).Select(i => i.Key).OrderBy(i => i))
+                {
+                    var plan = ItemAdmin(db, host, new Row
+                    {
+                        ["mode"] = "preview", ["action"] = "move", ["id"] = root.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        ["target"] = new Row { ["kind"] = "port_pier", ["portId"] = cargoPortId, ["allBerths"] = true },
+                    }, ports, vesselCatalog, reservedPositions: reserved, sharedGraph: graph, plannedMoves: unload);
+                    if (plan.ContainsKey("error")) { blocked.Add(Field(plan, "error")); continue; }
+                    blocked.AddRange((string[])plan["blocked"]);
+                    unloadFacts.Add(Field(plan, "fingerprint"));
+                }
+            }
             int displacedOffline=0;
             if(transfer)
                 displacedOffline=db.Players.Values.Count(p=>p!=null && p.SupportKind==SupportAnchorKind.Vessel &&
@@ -769,6 +802,7 @@ namespace SailwindCoop.WorldServer
                 ["fallbackBoat"] = fallbackVessel?.BoatIndex ?? 0,
                 ["fallbackLocalY"] = fallbackVessel == null ? 0f : 1.8f, ["displacedOffline"] = displacedOffline,
                 ["targetCrew"] = targetCrewId.ToString("N"), ["targetOwner"] = targetOwnerPlayerId.ToString("N"),
+                ["cargo"] = cargoChoice, ["unload"] = unloadFacts,
             };
             string fingerprint = ComputeSha256Fingerprint(signature);
             string expectedConfirm = purge ? ("PURGE " + boat) : (last ? boat.ToString() : "");
@@ -788,6 +822,7 @@ namespace SailwindCoop.WorldServer
                     ["items"] = items.Count,
                     ["foreign"] = foreign,
                     ["missions"] = missions,
+                    ["cargo"] = cargoChoice, ["cargoPortId"] = cargoPortId, ["cargoPortName"] = cargoPortName,
                     ["last"] = last,
                     ["requiresBackup"] = purge,
                     ["offlineOnly"] = purge,
@@ -820,9 +855,15 @@ namespace SailwindCoop.WorldServer
             if (host == null) return new Row { ["ready"] = true };
 
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            // Cargo goes first: an interrupted operation leaves it on the pier and the hull in place.
+            void Unload()
+            {
+                for (int i = 0; i < unload.Count; i++) unload[i](DeriveSubOperationId(op, i), nowUtcMs);
+            }
             if (purge)
             {
-                var itemList = items.Keys.OrderBy(k => k).ToList();
+                Unload();
+                var itemList = cargoChoice == "ashore" ? new List<uint>() : items.Keys.OrderBy(k => k).ToList();
                 host.Economy.CommitAdminVesselPurge(op, fingerprint, nowUtcMs, id, boat, itemList);
                 for (int i = 0; i < itemList.Count; i++) host._liveMissionCargoItemIds.Remove(itemList[i]);
                 host.ModApi?.PruneOrphanedState(db);
@@ -855,6 +896,7 @@ namespace SailwindCoop.WorldServer
             // validated graph before the WAL can refer to it, even if the process dies immediately.
             if (!skipAdminBaseline)
                 host.WriteAndPruneCheckpoint(adminBaseline: true);
+            Unload();
             if (move)
             {
                 var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
@@ -876,7 +918,9 @@ namespace SailwindCoop.WorldServer
                         Manifest = host.BuildVesselManifest(source)
                     });
                 }
-            host.NotifyAdminVessel(vessel, items.OrderBy(i => i.Value).ThenBy(i => i.Key).Select(i => i.Key).ToList(), action);
+            // Unloaded items were already moved for the players and must not vanish with the hull.
+            host.NotifyAdminVessel(vessel, cargoChoice == "ashore" ? new List<uint>() :
+                items.OrderBy(i => i.Value).ThenBy(i => i.Key).Select(i => i.Key).ToList(), action);
             return new Row
             {
                 ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["port"] = portId,
@@ -906,7 +950,20 @@ namespace SailwindCoop.WorldServer
                 ErrorReason = v.IsStored ? "stored" : action == "restore" ? "restored" : maintenance ? "admin-" + action : "",
                 RealPos = v.IsStored ? Vector3.zero : v.RealPos, Rot = v.IsStored ? Quaternion.identity : v.Rot
             };
-            if (!v.IsStored) notice.Manifest = BuildVesselManifest(v);
+            if (!v.IsStored)
+            {
+                notice.Manifest = BuildVesselManifest(v);
+                if (action != "restore")
+                {
+                    foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+                    {
+                        if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                            SendManifestItemOwnerships(peer, enqueueIfLoading: false, notice.Manifest);
+                        else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
+                            SendManifestItemOwnerships(peer, enqueueIfLoading: true, notice.Manifest);
+                    }
+                }
+            }
             PublishItemUpdate(notice);
             if (v.IsStored)
             {

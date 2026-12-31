@@ -26,6 +26,24 @@ namespace SailwindCoop.Sync
 
         internal static bool Present => Resolve();
 
+        // 0.13.1 instantiates every optional part from a static, empty scene object.
+        // Unity destroys it on return to title, but the readonly field survives the scene.
+        internal static void PreservePartTemplate()
+        {
+            try
+            {
+                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var mod) ||
+                    mod?.Instance == null || mod.Metadata.Version.ToString() != "0.13.1") return;
+                var util = mod.Instance.GetType().Assembly.GetType("ShipyardExpansion.Util");
+                var field = util?.GetField("refObject", BindingFlags.Static | BindingFlags.NonPublic);
+                if (field?.GetValue(null) is UnityEngine.GameObject template && template != null &&
+                    template.transform.parent == null && template.transform.childCount == 0 &&
+                    template.GetComponents<UnityEngine.Component>().Length == 1)
+                    UnityEngine.Object.DontDestroyOnLoad(template);
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[Shipyard] Cannot retain part template: " + e.Message); }
+        }
+
         private static bool Resolve()
         {
             if (_resolved) return _save != null && _load != null;

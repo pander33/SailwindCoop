@@ -460,7 +460,7 @@ namespace SailwindCoop.WorldServer
             var perTargetFingerprints = new List<string>(ids.Count);
             var previewRows = new List<Row>(ids.Count);
             var blocked = new List<string>();
-            int readyCount = 0;
+            int readyCount = 0, cargoItems = 0, cargoForeign = 0, cargoMissions = 0;
             var reservedPositions = new List<Vector3>();
 
             for (int i = 0; i < ids.Count; i++)
@@ -499,6 +499,12 @@ namespace SailwindCoop.WorldServer
                 perTargetFingerprints.Add(ids[i] + ":" + subFp);
                 bool canRun = subBlocked.Length == 0;
                 if (canRun) readyCount++;
+                if (targetEntity == "vessel")
+                {
+                    cargoItems += SimpleJson.GetInt(subPrev, "items", 0);
+                    cargoForeign += SimpleJson.GetInt(subPrev, "foreign", 0);
+                    cargoMissions += SimpleJson.GetInt(subPrev, "missions", 0);
+                }
                 previewRows.Add(new Row
                 {
                     ["id"] = ids[i],
@@ -506,6 +512,7 @@ namespace SailwindCoop.WorldServer
                     ["blocked"] = subBlocked,
                     ["fingerprint"] = subFp,
                     ["layoutWarning"] = Field(subPrev, "layoutWarning"),
+                    ["cargoPortName"] = Field(subPrev, "cargoPortName"),
                 });
             }
 
@@ -539,6 +546,7 @@ namespace SailwindCoop.WorldServer
                     ["readyCount"] = readyCount,
                     ["blockedCount"] = ids.Count - readyCount,
                     ["hidesLastVessel"] = hidesLastVessel,
+                    ["items"] = cargoItems, ["foreign"] = cargoForeign, ["missions"] = cargoMissions,
                     ["rows"] = previewRows,
                     ["blocked"] = blocked.ToArray(),
                     ["requiresBackup"] = requiresBackup,

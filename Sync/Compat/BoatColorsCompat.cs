@@ -15,7 +15,7 @@ namespace SailwindCoop.Sync
     /// ShipColors.UpdateColor(string, Color) and ShipColors.ResetColor(string).
     /// Sync live repaints/resets across the crew and send the host's current palette to late joiners.
     /// </summary>
-    public static class BoatColorsCompat
+    public static partial class BoatColorsCompat
     {
         public const string Guid = "com.nandbrew.boatcolors";
         private const string AssemblyName = "BoatColors";
@@ -29,6 +29,8 @@ namespace SailwindCoop.Sync
         private static bool _syncEnabled;
 
         private const float OutgoingDebounceSeconds = 0.25f;
+        // Every cloned ship has its own three keys. The server keeps this many.
+        private const int MaxPendingColors = 4096;
 
         private struct PendingOutgoing
         {
@@ -62,10 +64,11 @@ namespace SailwindCoop.Sync
                 var applied = new System.Collections.Generic.List<string>();
                 foreach (var kv in _pendingColors)
                 {
-                    if (!dict.Contains(kv.Key)) continue;
+                    string local = LocalKey(kv.Key);
+                    if (local == null || !dict.Contains(local)) continue;
                     var msg = kv.Value;
                     _applying = true;
-                    try { _updateColor.Invoke(null, new object[] { msg.Key, new Color(msg.R, msg.G, msg.B, msg.A) }); }
+                    try { _updateColor.Invoke(null, new object[] { local, new Color(msg.R, msg.G, msg.B, msg.A) }); }
                     finally { _applying = false; }
                     applied.Add(kv.Key);
                 }
@@ -96,6 +99,8 @@ namespace SailwindCoop.Sync
                 _updateColor = type != null ? AccessTools.Method(type, "UpdateColor", new[] { typeof(string), typeof(Color) }) : null;
                 _resetColor = type != null ? AccessTools.Method(type, "ResetColor", new[] { typeof(string) }) : null;
                 _boatMats = type != null ? AccessTools.Field(type, "boatMats") : null;
+                _cache = type?.GetMethod("Cache3", new[] { typeof(Transform) });
+                _defaults = type?.GetField("defaultColors");
                 _syncEnabled = _updateColor != null && _boatMats != null;
                 if (_syncEnabled)
                     Plugin.Logger.LogInfo("[BoatColorsCompat] BoatColors detected; live paint sync enabled.");
@@ -112,6 +117,7 @@ namespace SailwindCoop.Sync
         public static void ApplyPatches(Harmony harmony)
         {
             if (!_syncEnabled || _updateColor == null) return;
+            InstallCacheHooks(harmony);
             try
             {
                 harmony.Patch(_updateColor,
@@ -132,6 +138,7 @@ namespace SailwindCoop.Sync
         private static void QueueColor(BoatColorStateMsg msg, float now)
         {
             _pendingColors.Remove(msg.Key);
+            RememberVesselPaint(msg);
             _pendingOutgoing[msg.Key] = new PendingOutgoing { Message = msg, DueAt = now + OutgoingDebounceSeconds };
         }
 
@@ -153,7 +160,7 @@ namespace SailwindCoop.Sync
                 if (msg == null) continue;
                 try
                 {
-                    var mat = MaterialOf(msg.Key);
+                    var mat = MaterialOf(LocalKey(msg.Key));
                     if (mat != null && Same(mat.color, new Color(msg.R, msg.G, msg.B, msg.A)) && CanSend)
                         PaintDelivery.Send(msg, ModFeatures.BoatColors);
                 }
@@ -179,6 +186,7 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _pendingColors.Clear();
+            _vesselPaint.Clear();
             _pendingOutgoing.Clear();
             _flushScratch.Clear();
             _nextPendingPoll = 0f;
@@ -222,8 +230,9 @@ namespace SailwindCoop.Sync
                 // BoatColors' EnterBoat postfix loads the boat's colours into its config sliders, whose
                 // SettingChanged calls UpdateColor with the colour already shown.
                 // While a send is waiting, even a tiny slider step must replace the colour it carries.
-                if (!__state.Known || (Same(__state.Before, __1) && !_pendingOutgoing.ContainsKey(__0))) return;
-                QueueColor(new BoatColorStateMsg { Key = __0, R = __1.r, G = __1.g, B = __1.b, A = __1.a },
+                string key = WireKey(__0);
+                if (!__state.Known || key == null || (Same(__state.Before, __1) && !_pendingOutgoing.ContainsKey(key))) return;
+                QueueColor(new BoatColorStateMsg { Key = key, R = __1.r, G = __1.g, B = __1.b, A = __1.a },
                     Time.unscaledTime);
             }
             catch (Exception e)
@@ -243,11 +252,13 @@ namespace SailwindCoop.Sync
                 if (mat == null) return;
                 Color c = mat.color;
                 // Already the default colour, and nothing else is on its way.
-                if (!__state.Known || (Same(__state.Before, c) && !_pendingOutgoing.ContainsKey(__0))) return;
-                _pendingColors.Remove(__0);
-                _pendingOutgoing.Remove(__0);
-                PaintDelivery.Send(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
-                    ModFeatures.BoatColors);
+                string key = WireKey(__0);
+                if (!__state.Known || key == null || (Same(__state.Before, c) && !_pendingOutgoing.ContainsKey(key))) return;
+                _pendingColors.Remove(key);
+                _pendingOutgoing.Remove(key);
+                var reset = new BoatColorStateMsg { Key = key, R = c.r, G = c.g, B = c.b, A = c.a };
+                RememberVesselPaint(reset);
+                PaintDelivery.Send(reset, ModFeatures.BoatColors);
             }
             catch (Exception e)
             {
@@ -260,12 +271,14 @@ namespace SailwindCoop.Sync
             if (!Active || msg == null || string.IsNullOrEmpty(msg.Key)) return;
             if (!IsFinite(msg.R) || !IsFinite(msg.G) || !IsFinite(msg.B) || !IsFinite(msg.A)) return;
             _pendingOutgoing.Remove(msg.Key);
+            RememberVesselPaint(msg);
             try
             {
                 var dict = _boatMats?.GetValue(null) as IDictionary;
-                if (dict == null || !dict.Contains(msg.Key))
+                string local = LocalKey(msg.Key);
+                if (dict == null || local == null || !dict.Contains(local))
                 {
-                    if (_pendingColors.Count < 256 || _pendingColors.ContainsKey(msg.Key))
+                    if (_pendingColors.Count < MaxPendingColors || _pendingColors.ContainsKey(msg.Key))
                         _pendingColors[msg.Key] = msg;
                     _nextPendingPoll = 0f;
                 }
@@ -275,7 +288,7 @@ namespace SailwindCoop.Sync
                     _applying = true;
                     try
                     {
-                        _updateColor.Invoke(null, new object[] { msg.Key, new Color(msg.R, msg.G, msg.B, msg.A) });
+                        _updateColor.Invoke(null, new object[] { local, new Color(msg.R, msg.G, msg.B, msg.A) });
                     }
                     finally { _applying = false; }
                 }

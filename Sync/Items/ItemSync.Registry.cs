@@ -374,6 +374,7 @@ namespace SailwindCoop.Sync
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
                     return;
                 ReviveTombstone(msg.InstanceId);
+                _serverEvicted.Remove(msg.InstanceId);
                 if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
@@ -391,6 +392,13 @@ namespace SailwindCoop.Sync
                 {
                     _pendingSpawns.Remove(msg.InstanceId);
                     return;
+                }
+                // An admin move or vessel storage removed this item here, and another player now carries it.
+                if (fromPeer != null && _serverEvicted.Contains(msg.InstanceId))
+                {
+                    if (!ItemDedicatedBridge.TryAcceptServerRestore(msg)) return;
+                    ReviveTombstone(msg.InstanceId);
+                    _serverEvicted.Remove(msg.InstanceId);
                 }
                 if (!CoordSpace.Ready)
                 {
@@ -609,6 +617,8 @@ namespace SailwindCoop.Sync
             }
             EconomyOverhaulCompat.ForgetCondition(msg.InstanceId);
             _tombstones.Add(msg.InstanceId);
+            if (isDirectDedicatedDespawn && fromPeer != null) _serverEvicted.Add(msg.InstanceId);
+            else _serverEvicted.Remove(msg.InstanceId);
             ForgetRetiredCargoAge(msg.InstanceId);
             _saveIdentity.Remove(msg.InstanceId);
             _lastLoadedSaveIdentity.Remove(msg.InstanceId);
@@ -1315,6 +1325,7 @@ namespace SailwindCoop.Sync
         public ShipItem HostFindItem(int instanceId, int prefabIndex)
         {
             if (!SessionGateway.IsBubbleLeader()) return null;
+            if (_restoringItems.ContainsKey(instanceId)) { _nextRestoreCheck = 0f; FlushRestoredItems(); }
             RefreshItems(force: true);
             var e = HostLookup(instanceId, prefabIndex);
             return e != null ? e.Item : null;
@@ -1578,7 +1589,9 @@ namespace SailwindCoop.Sync
                     InvalidateLooseCache();
                     _byItem.Add(item, entry);
                     _byInstanceId.Add(id, entry);
-                    if (restoredLegacyCargo && SessionGateway.IsDedicatedActive) RefreshMissionBinding(id);
+                    if (SessionGateway.IsDedicatedActive &&
+                        (restoredLegacyCargo || ItemOwnership.HasMissionAttribution(id)))
+                        RefreshMissionBinding(id);
                     _registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                     _nextPendingStateRetry = 0f;
                     _clientIndexDirty = true;

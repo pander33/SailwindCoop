@@ -207,6 +207,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
                 byte channel = actorOnMarket != 0 && peer.SessionId == actorOnMarket ? PeerExt.MarketChannel : PeerExt.InteractiveChannel;
+                SendManifestItemOwnerships(peer, enqueueIfLoading: false, manifest, channel);
                 _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport, Succeeded = true,

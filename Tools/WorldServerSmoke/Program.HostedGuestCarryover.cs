@@ -1034,8 +1034,10 @@ internal static partial class Program
         var side = c.Old.Sidecars;
         side["compat:boatcolors"] = CarryCompat(w =>
         {
-            w.Write(3);
-            foreach (string key in new[] { "1010_hull", "10_hull", "hull" }) { w.Write(key); for (int i = 0; i < 4; i++) w.Write(0.25f * i); }
+            w.Write(5);
+            foreach (string key in new[] { "1010_hull", "10_hull", "hull", "vessel:" + c.FirstBoat.VesselId.ToString("N") + " trim",
+                "vessel:" + new Guid("10101010-0000-0000-0000-000000000001").ToString("N") + " trim" })
+            { w.Write(key); for (int i = 0; i < 4; i++) w.Write(0.25f * i); }
         });
         side["compat:sailpaint"] = CarryCompat(w => { w.Write(2); w.Write("boat:1010/mast:20/sail:0"); w.Write("e:star"); w.Write("boat:10/mast:1/sail:0"); w.Write("e:sun"); });
         side["compat:saildamage"] = CarryCompat(w => { w.Write(1); w.Write("20/1/233/0"); for (int i = 0; i < SailDamageEntry.ValueCount; i++) w.Write(0.5f); });
@@ -1050,7 +1052,11 @@ internal static partial class Program
         var report = HostedGuestCarryover.Apply(fresh, c.Old, 1, c.Owner.PlayerId);
         Assert(report.LeftOutSidecars.Count == 0, "left out: " + string.Join(",", report.LeftOutSidecars));
         ushort first = fresh.Vessels[c.FirstBoat.VesselId].BoatIndex, solo = fresh.Vessels[c.SoloBoat.VesselId].BoatIndex;
-        using (var r = ReadCompat(fresh, "compat:boatcolors")) Assert(r.ReadInt32() == 1 && r.ReadString() == first + "_hull" && r.ReadSingle() == 0f && r.ReadSingle() == 0.25f, "colours");
+        using (var r = ReadCompat(fresh, "compat:boatcolors")) {
+            Assert(r.ReadInt32() == 2 && r.ReadString() == first + "_hull" && r.ReadSingle() == 0f && r.ReadSingle() == 0.25f, "colours");
+            r.ReadSingle(); r.ReadSingle();
+            Assert(r.ReadString() == "vessel:" + c.FirstBoat.VesselId.ToString("N") + " trim", "paint keyed by vessel ID follows a carried ship only");
+        }
         using (var r = ReadCompat(fresh, "compat:sailpaint")) Assert(r.ReadInt32() == 1 && r.ReadString() == "boat:" + first + "/mast:20/sail:0" && r.ReadString() == "e:star", "sail paint");
         using (var r = ReadCompat(fresh, "compat:saildamage")) Assert(r.ReadInt32() == 1 && r.ReadString() == solo + "/1/233/0" && r.ReadSingle() == 0.5f, "sail damage");
         using (var r = ReadCompat(fresh, "compat:pet-vessel-v1"))

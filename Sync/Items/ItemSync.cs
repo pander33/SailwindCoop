@@ -331,6 +331,9 @@ namespace SailwindCoop.Sync
 
         private uint _nextRequest;
         private readonly HashSet<int> _tombstones = new HashSet<int>();
+        // Tombstones made by a server removal. A later server hand snapshot proves that such an item is live again.
+        // A local consume or sale never enters here, so a snapshot already in flight cannot undo it.
+        private readonly HashSet<int> _serverEvicted = new HashSet<int>();
         private readonly HashSet<int> _givenItems = new HashSet<int>();
         private readonly ItemMembership<ShipItem> _crateMembership = new ItemMembership<ShipItem>();
         private readonly ItemMembership<ShipItem> _cargoMembership = new ItemMembership<ShipItem>();
@@ -1181,6 +1184,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            _serverEvicted.Clear();
             _givenItems.Clear();
             ClearAuthoritativeCargoAge();
             _hostIds.Clear();
@@ -1239,6 +1243,7 @@ namespace SailwindCoop.Sync
         private void QueueRestoredItem(SpawnObjectMsg msg)
         {
             ReviveTombstone(msg.InstanceId);
+            _serverEvicted.Remove(msg.InstanceId);
             _restoringItems[msg.InstanceId] = msg;
             if (!_seededServerRevisions.TryGetValue(msg.InstanceId, out uint rev) || rev < msg.Revision)
                 _seededServerRevisions[msg.InstanceId] = msg.Revision;
@@ -3481,6 +3486,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            _serverEvicted.Clear();
             _givenItems.Clear();
             ClearAuthoritativeCargoAge();
             _pendingStates.Clear();

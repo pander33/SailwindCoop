@@ -102,6 +102,11 @@ namespace SailwindCoop.WorldServer
                     Reply(request.RequestId, false, "Cargo does not match your current mission.");
                 return;
             }
+            if (foreignCrew && cargo.AccessMode == ItemAccessMode.Public)
+            {
+                Reply(request.RequestId, false, "This cargo has no matching delivery record.");
+                return;
+            }
             Guid freight = journal.HasValue ? Economy.FreightId(crew.CrewId, journal.Value.MissionIndex) : Guid.Empty;
 
             // Both the requester and the leader must understand non-destructive
@@ -256,6 +261,15 @@ namespace SailwindCoop.WorldServer
                 SettlePreparedMissionAfterObservation(source, actor, crew, bubble, route);
                 return;
             }
+            // Ensure the bubble leader has a fresh crew roster (so IsPeerInLeaderCrew
+            // agrees with server foreignCrew) and the cargo with its owner strictly
+            // ahead of MissionDeliver on the same reliable InteractiveChannel.
+            if (_rosterDue)
+                SendCrewRosterToSession(leader);
+            if (cargo == null && request.InstanceId > 0)
+                Database.Items.TryGetValue((uint)request.InstanceId, out cargo);
+            if (cargo != null && cargo.Placement != ItemPlacementKind.Tombstone)
+                SendMissionCargoIdentity(leader, bubble, cargo);
             uint token = QueueDeliveryRoute(route);
             request.RequestId = token;
             var writer = new NetDataWriter();
@@ -579,6 +593,7 @@ namespace SailwindCoop.WorldServer
             // A tombstoned item can never satisfy the current-release settlement check.
             if (route.Release == null) _missionReleases.Remove(cargo.ItemId);
             _liveMissionCargoItemIds.Remove(cargo.ItemId);
+            ClearAllPeersEvictedLiveItem(cargo.ItemId);
             PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = route.Item });
             BroadcastPreparedMissionCommit(crew, delivery.Journal, now, (byte)end.Region, amount, origin, rep, complete);
             return true;

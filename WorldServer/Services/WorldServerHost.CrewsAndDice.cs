@@ -344,6 +344,7 @@ namespace SailwindCoop.WorldServer
                     PrunePlayerCrewInvites(joining);
                     BroadcastWalletStateForCrewId(target.CrewId);
                     BroadcastCrewRosterToAllPlaying();
+                    if (_rosterDue) SendCrewRosterNowToCrew(target.CrewId);
                     BroadcastCrewMissions(target.CrewId, 0u, false, 0, 0, 0, 0, false);
                     if (Database.OwnedHouses.Count > 0) BroadcastHouseOwnershipSyncToAll(0u, 0u);
                     return;
@@ -456,6 +457,12 @@ namespace SailwindCoop.WorldServer
                     FlushPendingCargoChanges();
                     BroadcastWalletStateToCrew(session.PlayerId);
                     BroadcastCrewRosterToAllPlaying();
+                    if (_rosterDue)
+                    {
+                        SendCrewRosterNowToCrew(inv.CrewId);
+                        if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
+                            SendCrewRosterNowToCrew(prevCrewId);
+                    }
                     BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
                     if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
                         BroadcastCrewMissions(prevCrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
@@ -594,12 +601,15 @@ namespace SailwindCoop.WorldServer
 
                     if (vr.IsDynamicClone)
                     {
+                        VesselManifestDto cloneManifest = BuildVesselManifest(vr);
+                        ReviveEvictedVesselItemsForPeer(session, vr.VesselId);
+                        SendManifestItemOwnerships(session, enqueueIfLoading: false, cloneManifest);
                         _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
                         {
                             TargetLeaderNetId = 0u,
                             LeaderOriginStepsX = 0,
                             LeaderOriginStepsZ = 0,
-                            IncomingVessels = new[] { BuildVesselManifest(vr) },
+                            IncomingVessels = new[] { cloneManifest },
                             Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
                             PhasesWindAndInertia = Array.Empty<float>(),
                         });
@@ -1366,6 +1376,19 @@ namespace SailwindCoop.WorldServer
             CrewRosterStateMsg roster = BuildCrewRosterStateMsg(session.PlayerId, session.RequestedRosterBoat);
             if (roster != null)
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, roster);
+        }
+
+        private void SendCrewRosterNowToCrew(Guid crewId)
+        {
+            if (crewId == Guid.Empty || !Database.Crews.TryGetValue(crewId, out CrewRecord crew) || crew == null)
+                return;
+            for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+            {
+                if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint sid) &&
+                    _sessionsById.TryGetValue(sid, out WorldClientSession peer) &&
+                    peer.Stage == PeerJoinStage.Playing)
+                    SendCrewRosterToSession(peer);
+            }
         }
 
         private void BroadcastCrewRosterToAllPlaying()

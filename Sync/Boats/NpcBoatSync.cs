@@ -812,6 +812,15 @@ namespace SailwindCoop.Sync
                 // Towable Boats reparents a towed hull's ropes to its tug. Only remove copies
                 // under the clone's cleats, never a rope registered by either native owner list.
                 Transform towing = clonedBody.transform.Find("towing set");
+                // A prototype captured before end-of-frame Destroy contains both the stock
+                // button and its replacement. RegisterCleats adds one cleat per button.
+                if (towing != null)
+                {
+                    var seen = new HashSet<Transform>();
+                    foreach (var button in towing.GetComponentsInChildren<GPButtonDockMooring>(true))
+                        if (button != null && !seen.Add(button.transform))
+                            UnityEngine.Object.DestroyImmediate(button);
+                }
                 var owner = clonedBody.GetComponent<BoatMooringRopes>();
                 if (towing != null && owner != null)
                 {

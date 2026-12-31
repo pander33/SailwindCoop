@@ -39,6 +39,10 @@ Wind and storms will belong to a place in the world. Today each group of nearby 
 
 Today a purchase or a mission taken by another player while you load can make the game start joining again. We want more of these changes to reach you while you load.
 
+### Server-side character self-reset from the 3D menu
+
+Today `Reset Start` in `F8 → Client` only archives the local identity key (`coop_identity.key`) and leaves the old character and starter boat on the server as unowned. We plan to add a confirmed self-reset option directly in the 3D pause menu (`ESC → Co-op`) that deletes the player's character and starter boat on the server (with safety checks for shared crews, boats, and items), then lets the player pick a new starting region right away without needing an admin.
+
 ## Under consideration
 
 These ideas are not decided yet.

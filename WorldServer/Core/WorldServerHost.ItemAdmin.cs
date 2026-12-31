@@ -621,9 +621,17 @@ namespace SailwindCoop.WorldServer
                         newSceneKey = "";
                         var berths = ports?.GetAllBerthsForPort(portId) ?? VesselSpawnService.GetAllSurveyedBerths(portId);
                         Vector3 along = berths.Count > 0 ? berths[0].Rot * Vector3.forward : Vector3.right;
-                        if (!AdminItemPlacementLayout.TryPier(ResolvePortPierDropPos(ports, pe), along,
-                            AdminItemPlacementLayout.Occupied(db, Guid.Empty, itemId), reservedPositions, out newPos))
-                            blocked.Add("pier_full");
+                        var occupied = AdminItemPlacementLayout.Occupied(db, Guid.Empty, itemId);
+                        bool placed = AdminItemPlacementLayout.TryPier(ResolvePortPierDropPos(ports, pe), along,
+                            occupied, reservedPositions, out newPos);
+                        // A whole hull is unloaded along every berth of the port, not only the first one.
+                        for (int b = 1; !placed && b < berths.Count && SimpleJson.GetBool(targetObj, "allBerths", false); b++)
+                        {
+                            Vector3 dock = berths[b].ToBerth().PlayerDockPos;
+                            placed = IsFinite(dock) && dock != Vector3.zero && AdminItemPlacementLayout.TryPier(
+                                dock + Vector3.up * .5f, berths[b].Rot * Vector3.forward, occupied, reservedPositions, out newPos);
+                        }
+                        if (!placed) blocked.Add("pier_full");
                         if (!IsFinite(newPos)) blocked.Add("pose");
                         targetSummary = pe.Name;
                     }
@@ -901,7 +909,11 @@ namespace SailwindCoop.WorldServer
 
             // action == "delete" (offline-only in Stage 3c)
             host.Economy.CommitAdminItemDelete(op, fingerprint, nowUtcMs, "AdminDeleted", subtree);
-            for (int i = 0; i < subtree.Count; i++) host._liveMissionCargoItemIds.Remove(subtree[i]);
+            for (int i = 0; i < subtree.Count; i++)
+            {
+                host._liveMissionCargoItemIds.Remove(subtree[i]);
+                host.ClearAllPeersEvictedLiveItem(subtree[i]);
+            }
             host.ModApi?.PruneOrphanedState(db);
             host.ModCompat?.PruneDeletedEntities(0, subtree);
 

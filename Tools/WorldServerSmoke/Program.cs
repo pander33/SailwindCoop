@@ -191,6 +191,10 @@ internal static partial class Program
         Test("Mission port policy permits ordinary fallback but not stale prepared settlement", () => TestMissionPortPolicyRouting(tempRoot));
         Test("Missions priced by a mod are handed in through a leader of the same crew", () => TestModMissionHandIn(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
+        Test("Foreign bubble leader receives mission cargo ownership on prewarm, deliver, and release",
+            () => TestForeignBubbleLeaderMissionOwnershipSync(tempRoot));
+        Test("Evicted live cargo returns on boats, shore and in hands before mission use",
+            () => TestEvictedLiveCargoRevival(tempRoot));
         Test("Dedicated staged cargo is settled by the server", () => TestStagedMissionDelivery(tempRoot));
         Test("Dedicated released cargo requires a current holder drop and leader trigger", () => TestReleasedMissionDelivery(tempRoot));
         Test("Released mission receipts survive topology, releaser exit and reused connections",
@@ -1036,6 +1040,11 @@ internal static partial class Program
             Test("Admin rescue thinned generation history and legacy timestamp", () => TestRescueHistory(tempRoot));
             Test("Admin rescue bundle preview, conflict, apply and idempotent replay", () => TestRescueBundle(tempRoot));
             Test("Admin rescue port bundle JSON, capacity limits and selected cargo", () => TestRescuePierBundle(tempRoot));
+            Test("Admin hide with cargo: stored together only on an explicit choice", () => TestVesselHideWithCargo(tempRoot));
+            Test("Admin hide cargo ashore: pier unload, conflict, replay", () => TestVesselHideCargoAshore(tempRoot));
+            Test("Admin hide batch cargo choice", () => TestVesselHideBatchCargo(tempRoot));
+            Test("Admin hide purge cargo choice", () => TestVesselPurgeCargoChoice(tempRoot));
+            Test("Admin hide unload uses every berth of the port", () => TestVesselUnloadUsesAllBerths(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

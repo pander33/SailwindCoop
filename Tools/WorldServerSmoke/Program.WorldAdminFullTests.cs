@@ -317,6 +317,9 @@ internal static partial class Program
             // Populate compat sidecar entries for #1020 and #700/#703
             var sender = new ModCompatSenderContext { SessionId = 1, NetId = 2, PlayerId = aliceId, IsPlaying = true, IsBubbleLeader = true, ModFeatures = ~ModFeatures.None };
             host.ModCompat.HandleModMessage(new BoatColorStateMsg { Key = "1020:hull", R = 1, G = 0, B = 0, A = 1 }, sender, null, null);
+            host.ModCompat.HandleModMessage(new BoatColorStateMsg { Key = "vessel:" + cloneTrashId.ToString("N") + " trim", R = 1 }, sender, null, null);
+            Assert(!ServerModCompatCoordinator.TryFindBoatNumber("vessel:1020abcde12345678901234567890123 hull", out _, out _, out _),
+                "a numeric GUID prefix is not a boat slot");
             host.ModCompat.HandleModMessage(new AlarmClockStateMsg { Action = AlarmClockAction.Setting, InstanceId = 700, PrefabIndex = 1, Minute = 360, Enabled = true }, sender, null, null);
             host.ModCompat.HandleModMessage(new HookAttachmentMsg { Kind = HookAttachmentKind.Item, Attached = true, BoatIndex = 1020, HookId = 703, ItemId = 700 }, sender, null, null);
 
@@ -389,6 +392,8 @@ internal static partial class Program
             // Check compat sidecar pruning
             var baselines = check.ModCompat.BuildBaselineMessages(~ModFeatures.None);
             Assert(!baselines.Any(b => b.Message is BoatColorStateMsg bc && bc.Key == "1020:hull"), "A6: compat:boatcolors must be pruned");
+            Assert(!baselines.Any(b => b.Message is BoatColorStateMsg bc && bc.Key == "vessel:" + cloneTrashId.ToString("N") + " trim"),
+                "A6: purging a vessel must remove its own paint");
             Assert(!baselines.Any(b => b.Message is AlarmClockStateMsg ac && ac.InstanceId == 700), "A6: compat:alarmclock must be pruned");
             Assert(!baselines.Any(b => b.Message is HookAttachmentMsg hk && hk.BoatIndex == 1020), "A6: compat:hookshangmore must be pruned");
         }
