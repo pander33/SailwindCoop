@@ -17,17 +17,20 @@ namespace SailwindCoop.WorldServer
         private const float AttentionSunkHeight = -4f;
         private const float AttentionMaxHeight = 1000f; // also the farthest place on a deck
 
-        // The order also decides which of several equally severe problems of one ship is shown.
-        private static readonly (string Code, int Severity, string Action)[] AttentionCodes =
+        private static int AttentionSeverity(string code) =>
+            code == "vessel_idle" ? 1 : code == "vessel_outlier" || code == "vessel_sunk" || code == "item_lost" ? 3 : 2;
+
+        private static string AttentionAction(string code)
         {
-            ("vessel_outlier", 3, "recover"),
-            ("vessel_sunk", 3, "rescue_bundle"),
-            ("item_lost", 3, "move"),
-            ("vessel_flooding", 2, "drain"),
-            ("vessel_no_owner", 2, "quarantine"),
-            ("vessel_duplicate", 2, "quarantine"),
-            ("vessel_idle", 1, "quarantine"),
-        };
+            switch (code)
+            {
+                case "vessel_outlier": return "recover";
+                case "vessel_sunk": return "rescue_bundle";
+                case "vessel_flooding": return "drain";
+                case "item_lost": return "move";
+                default: return "quarantine";
+            }
+        }
 
         private static bool IsLostPosition(PortCatalogService ports, Vector3 pos)
         {
@@ -64,17 +67,16 @@ namespace SailwindCoop.WorldServer
 
         private static Row AttentionRow(string code, string id, string title, object boat, string owner, Vector3? pos)
         {
-            var kind = AttentionCodes.First(c => c.Code == code);
             bool placed = pos.HasValue && IsFinite(pos.Value);
             return new Row
             {
-                ["code"] = code, ["severity"] = kind.Severity, ["entity"] = code == "item_lost" ? "item" : "vessel",
+                ["code"] = code, ["severity"] = AttentionSeverity(code), ["entity"] = code == "item_lost" ? "item" : "vessel",
                 ["id"] = id, ["title"] = title ?? "", ["boat"] = boat, ["owner"] = owner ?? "",
                 ["other"] = null, ["otherId"] = "", ["also"] = Array.Empty<string>(),
                 ["x"] = placed ? (object)pos.Value.x : null, ["y"] = placed ? (object)(double)pos.Value.y : null,
                 ["z"] = placed ? (object)pos.Value.z : null,
                 ["place"] = placed ? WorldPortCatalog.FormatLocationHint(pos.Value) : "",
-                ["days"] = null, ["water"] = null, ["action"] = kind.Action,
+                ["days"] = null, ["water"] = null, ["action"] = AttentionAction(code),
             };
         }
 
@@ -102,7 +104,7 @@ namespace SailwindCoop.WorldServer
                 long seen = activity[v.VesselId];
                 bool aboard = sessions != null && sessions.Values.Any(s => s != null && s.AboardBoatIndex == v.BoatIndex);
                 bool sunk = v.WaterLevel >= AttentionSunkWater || v.RealPos.y < AttentionSunkHeight;
-                var codes = new List<string>();
+                var codes = new List<string>(); // the worst first: the first one names the row
                 if (!IsFinite(v.Rot) || IsLostPosition(ports, v.RealPos)) codes.Add("vessel_outlier");
                 if (sunk) codes.Add("vessel_sunk");
                 if (!sunk && v.WaterLevel >= AttentionFloodingWater && !aboard) codes.Add("vessel_flooding");
