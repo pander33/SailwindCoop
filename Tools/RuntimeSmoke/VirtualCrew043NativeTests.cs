@@ -37,6 +37,35 @@ internal static class VirtualCrew043NativeTests
                     throw new Exception("native completion may debit before server authority");
             }
         });
+        test("Virtual Crew 0.4.3: Recover completes confirmed native book entries after the authoritative balance", () =>
+        {
+            WithWalletFixture((game,a) =>
+            {
+                foreach (bool recovery in new[] { false, true })
+                    foreach (bool sale in new[] { false, true })
+                    {
+                        int completed = 0;
+                        ExerciseBookWallet(game, a, recovery, sale, true, true, true,
+                            () => ++completed);
+                        if (completed != 1)
+                            throw new Exception((recovery ? "Recover" : "wallet snapshot") + " lost or repeated the confirmed " + (sale ? "sale" : "purchase"));
+                    }
+            });
+        });
+        test("Virtual Crew 0.4.3: Recover preserves refusal and discards completion for changed captain or wallet mode", () =>
+        {
+            WithWalletFixture((game,a) =>
+            {
+                foreach (bool sale in new[] { false, true })
+                    foreach (int kind in new[] { 0, 1, 2 })
+                    {
+                        int completed = 0;
+                        ExerciseBookWallet(game, a, true, sale, kind != 0, kind != 1, kind != 2,
+                            () => ++completed);
+                        if (completed != 0) throw new Exception("Recover completed a refused or out-of-context book entry");
+                    }
+            });
+        });
         test("Virtual Crew 0.4.3: guest BTB wallet waits for its matching accepted cargo batch or expires without dispatch", () =>
         {
             var holds=new SailwindCoop.Sync.HeldTrades<object>();var type=holds.GetType();
@@ -324,32 +353,25 @@ internal static class VirtualCrew043NativeTests
                     unitInfo.GetField("Price",Any).SetValue(committed,300);
                     unitInfo.GetField("Currency",Any).SetValue(committed,3);
                     purchase.Invoke(pay,new object[]{873,77,200,3,7,"source"});
-                    var relay=a.GetType("SailwindCoop.Sync.VirtualCrewBookPayment",true);
-                    var tid=Guid.NewGuid();
                     Action project=()=>recorder.GetType().GetMethod("Apply",Any).Invoke(recorder,
                         new object[]{pay,committed,873,false,10,"destination",new[]{7}});
-                    object Attempt() => Activator.CreateInstance(relay,Any,null,new object[]{tid,(Func<bool>)(()=>true),project},null);
-                    var deny=Attempt();relay.GetMethod("Observe",Any).Invoke(deny,new object[]{tid,(byte)2,0UL});
-                    relay.GetMethod("Finish",Any).Invoke(deny,null);
+                    ExerciseBookWallet(gameAsm,a,true,true,false,true,true,project);
                     var map=(IDictionary)payType.GetProperty("Records",Any).GetValue(pay);object entry=map[873];
                     if(cash!=96||(bool)entry.GetType().GetField("Sold",Any).GetValue(entry))throw new Exception("refused VC sale changed native ledger");
-                    var ok=Attempt();relay.GetMethod("Observe",Any).Invoke(ok,new object[]{tid,(byte)1,456UL});
-                    relay.GetMethod("Finish",Any).Invoke(ok,null);relay.GetMethod("Finish",Any).Invoke(ok,null);
+                    ExerciseBookWallet(gameAsm,a,true,true,true,true,true,project);
                     if(cash!=89||(int)entry.GetType().GetField("SaleDay",Any).GetValue(entry)!=10||
                        (int)entry.GetType().GetField("SharePaid",Any).GetValue(entry)!=7)
-                        throw new Exception("settled real VC ledger must record one payment for ID 873");
-                    // The actual vendor purchase ledger also waits for the proof.
+                        throw new Exception("settled real VC ledger must record one payment for ID 873 after Recover");
+                    // The actual vendor purchase ledger also waits for the proof, including during recovery.
                     var purchased=Activator.CreateInstance(unitInfo);
                     unitInfo.GetField("Price",Any).SetValue(purchased,120);
                     unitInfo.GetField("Currency",Any).SetValue(purchased,2);
                     unitInfo.GetField("Prefab",Any).SetValue(purchased,77);
                     Action buy=()=>recorder.GetType().GetMethod("Apply",Any).Invoke(recorder,
                         new object[]{pay,purchased,874,true,11,"native port",Array.Empty<int>()});
-                    var purchaseRequest=Guid.NewGuid();
-                    var purchaseCut=Activator.CreateInstance(relay,Any,null,new object[]{purchaseRequest,(Func<bool>)(()=>true),buy},null);
-                    relay.GetMethod("Observe",Any).Invoke(purchaseCut,new object[]{purchaseRequest,(byte)1,457UL});
-                    if(map.Contains(874))throw new Exception("a pending payment must not touch the native purchase book");
-                    relay.GetMethod("Finish",Any).Invoke(purchaseCut,null);
+                    ExerciseBookWallet(gameAsm,a,true,false,false,true,true,buy);
+                    if(map.Contains(874))throw new Exception("a refused payment must not touch the native purchase book");
+                    ExerciseBookWallet(gameAsm,a,true,false,true,true,true,buy);
                     entry=map[874];
                     if(entry==null||(int)entry.GetType().GetField("PurchasePrice",Any).GetValue(entry)!=120||
                        (int)entry.GetType().GetField("PurchaseDay",Any).GetValue(entry)!=11||
@@ -683,6 +705,98 @@ internal static class VirtualCrew043NativeTests
             var call=(System.Runtime.Remoting.Messaging.IMethodCallMessage)message;
             try{return new System.Runtime.Remoting.Messaging.ReturnMessage((call.MethodName=="GetType"?_contract:_call(call.MethodName,call.Args)),null,0,call.LogicalCallContext,call);}
             catch(Exception e){return new System.Runtime.Remoting.Messaging.ReturnMessage(e,call);}
+        }
+    }
+
+    private static void WithWalletFixture(Action<Assembly,Assembly> run)
+    {
+        string game=Environment.GetEnvironmentVariable("SAILWIND_GAME_DIR")??@"D:\SteamLibrary\steamapps\common\Sailwind";
+        ResolveEventHandler resolver=(s,e)=>
+        {
+            string name=new AssemblyName(e.Name).Name;
+            foreach(var dir in new[]{Path.GetDirectoryName(ItemReliabilityTests.PluginPath()),Path.Combine(game,@"Sailwind_Data\Managed"),Path.Combine(game,@"BepInEx\core")})
+            {
+                string candidate=Path.Combine(dir,name+".dll");
+                if(File.Exists(candidate))return Assembly.LoadFrom(candidate);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve+=resolver;
+        try
+        {
+            var native=Assembly.LoadFrom(Path.Combine(game,@"Sailwind_Data\Managed\Assembly-CSharp.dll"));
+            run(native,Assembly.Load(File.ReadAllBytes(ItemReliabilityTests.PluginPath())));
+        }
+        finally { AppDomain.CurrentDomain.AssemblyResolve-=resolver; }
+    }
+
+    // Actual client wallet entry points and local book completion, in a managed fixture.
+    // No Unity gameplay, network sends, real save or wallet operations.
+    private static void ExerciseBookWallet(Assembly game, Assembly plugin, bool recovery, bool sale,
+        bool accepted, bool captainCurrent, bool walletModeCurrent, Action completed)
+    {
+        var walletType=plugin.GetType("SailwindCoop.Sync.WalletSync",true);
+        var playing=game.GetType("GameState",true).GetField("playing",Any);
+        var coins=game.GetType("PlayerGold",true).GetField("currency",Any);
+        var oldPlaying=playing.GetValue(null);var oldCoins=coins.GetValue(null);
+        var instance=walletType.GetProperty("Instance",Any);var oldInstance=instance.GetValue(null);
+        try
+        {
+            playing.SetValue(null,true);
+            var live=new[]{sale?120:80,0,0,0};
+            coins.SetValue(null,live);
+            var wallet=Activator.CreateInstance(walletType,true);
+            var pending=(IList)walletType.GetField("_dedicatedPending",Any).GetValue(wallet);
+            var pendingType=walletType.GetNestedType("DedicatedPendingDelta",Any);
+            var receiptType=plugin.GetType("SailwindCoop.Net.OperationReceiptMsg",true);
+            var stateType=plugin.GetType("SailwindCoop.Net.WalletStateMsg",true);
+            var paymentType=plugin.GetType("SailwindCoop.Sync.VirtualCrewBookPayment",true);
+            var request=Guid.NewGuid();
+            // Price was applied locally but the recovery charge may only appear in the server balance.
+            int balance=(accepted?live[0]:100)-(recovery?10:0);
+            int completions=0;
+            Action apply=()=>{
+                if(live[0]!=balance)throw new Exception("book callback preceded authoritative balance");
+                ++completions;completed();
+                if(sale)live[0]-=7;
+            };
+            var payment=Activator.CreateInstance(paymentType,Any,null,new object[]{request,(Func<bool>)(()=>captainCurrent),apply},null);
+            var paymentRow=Activator.CreateInstance(pendingType);
+            void Set(object o,string field,object value)=>o.GetType().GetField(field,Any).SetValue(o,value);
+            Set(paymentRow,"Seq",1u);Set(paymentRow,"WasShared",false);
+            Set(paymentRow,"Delta",new[]{sale?20:-20,0,0,0});Set(paymentRow,"CrewBook",payment);
+            pending.Add(paymentRow);
+            var receipt=Activator.CreateInstance(receiptType);
+            Set(receipt,"ClientRequestGuid",request);Set(receipt,"Status",accepted?(byte)0:(byte)2);
+            Set(receipt,"OperationId",accepted?25UL:0UL);
+            walletType.GetMethod("ObserveNativeBookReceipt",Any).Invoke(wallet,new[]{receipt});
+            if(live[0]!=(sale?120:80))throw new Exception("book changed before balance");
+            var state=Activator.CreateInstance(stateType);
+            Set(state,"Currency",new[]{balance,0,0,0});Set(state,"Shared",!walletModeCurrent);Set(state,"AckSeq",1u);
+            if(recovery)
+            {
+                Set(state,"AckSeq",0u);
+                if((bool)walletType.GetMethod("ApplyNativeRescueWallet",Any).Invoke(wallet,new[]{state})||pending.Count!=1)
+                    throw new Exception("Recover lost a payment not covered by the cumulative wallet ACK");
+                Set(state,"AckSeq",1u);
+                if(!(bool)walletType.GetMethod("ApplyNativeRescueWallet",Any).Invoke(wallet,new[]{state}))
+                    throw new Exception("Recover refused a settled balance");
+            }
+            else walletType.GetMethod("ApplyDedicatedSnapshot",Any).Invoke(wallet,new[]{state});
+            int expected=balance-(accepted&&captainCurrent&&walletModeCurrent&&sale?7:0);
+            if(live[0]!=expected||pending.Count!=0||completions!=(accepted&&captainCurrent&&walletModeCurrent?1:0))
+                throw new Exception("wrong final wallet balance or missing/duplicated book completion after ACK");
+            // A repeated completion of the already-discharged receipt must be inert.
+            walletType.GetMethod("ObserveNativeBookReceipt",Any).Invoke(wallet,new[]{receipt});
+            if(walletModeCurrent) paymentType.GetMethod("Finish",Any).Invoke(payment,null);
+            Set(state,"Currency",new[]{expected,0,0,0});
+            walletType.GetMethod("ApplyDedicatedSnapshot",Any).Invoke(wallet,new[]{state});
+            if(live[0]!=expected||completions!=(accepted&&captainCurrent&&walletModeCurrent?1:0))
+                throw new Exception("completion repeated the book entry or commission");
+        }
+        finally
+        {
+            coins.SetValue(null,oldCoins);playing.SetValue(null,oldPlaying);instance.SetValue(null,oldInstance);
         }
     }
 

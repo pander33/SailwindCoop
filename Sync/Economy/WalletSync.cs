@@ -540,13 +540,16 @@ namespace SailwindCoop.Sync
             uint ack = msg.AckSeq & 0x7FFFFFFFu;
             for (int i = 0; i < _dedicatedPending.Count; i++)
                 if (_dedicatedPending[i].Seq > ack) return false;
-            _dedicatedPending.Clear();
+            var crew = TakeAcknowledgedBookPayments(ack, msg.Shared);
             _waiting = null;
             _dedicatedShared = msg.Shared;
             // Payments still held are not in the server balance yet, but the player has made them.
             int[] seen = _held.WithoutPending(PlayerGold.currency, _dedicatedShared);
             for (int i = 0; i < 4; i++) PlayerGold.currency[i] = msg.Currency[i] - (seen[i] - PlayerGold.currency[i]);
             _dedicatedBaseline = (int[])msg.Currency.Clone();
+            // Recover can acknowledge ordinary trades as well as the rescue itself.
+            // Complete their confirmed local book entries only after installing that balance.
+            FinishBookPayments(crew);
             return true;
         }
 
@@ -557,11 +560,7 @@ namespace SailwindCoop.Sync
             if (wallet == null || currency == null) return;
 
             uint rawAck = msg.AckSeq & 0x7FFFFFFFu;
-            List<ITradeBookPayment> crew=null;
-            foreach(var pending in _dedicatedPending)
-                if(pending.Seq<=rawAck && pending.WasShared==msg.Shared && pending.CrewBook!=null)
-                    (crew??(crew=new List<ITradeBookPayment>())).Add(pending.CrewBook);
-            _dedicatedPending.RemoveAll(p => p.Seq <= rawAck);
+            var crew = TakeAcknowledgedBookPayments(rawAck, msg.Shared);
             int[] unsent = new int[wallet.Length];
             if (_dedicatedBaseline != null)
             {
@@ -587,8 +586,26 @@ namespace SailwindCoop.Sync
                 wallet[i] = val + unsent[i];
                 _dedicatedBaseline[i] = val;
             }
-            if(crew!=null)foreach(var payment in crew)
-                try{payment.Finish();}catch(Exception e){CargoTradeCapture.Report(e);}
+            FinishBookPayments(crew);
+        }
+
+        private List<ITradeBookPayment> TakeAcknowledgedBookPayments(uint ack, bool shared)
+        {
+            List<ITradeBookPayment> crew = null;
+            foreach (var pending in _dedicatedPending)
+                if (pending.Seq <= ack && pending.WasShared == shared && pending.CrewBook != null)
+                    (crew ?? (crew = new List<ITradeBookPayment>())).Add(pending.CrewBook);
+            // Remove all acknowledged deltas before running optional callbacks; a mismatched
+            // wallet mode must not retain an old captain's commission for a later snapshot.
+            _dedicatedPending.RemoveAll(p => p.Seq <= ack);
+            return crew;
+        }
+
+        private static void FinishBookPayments(List<ITradeBookPayment> crew)
+        {
+            if (crew != null)
+                foreach (var payment in crew)
+                    try { payment.Finish(); } catch (Exception e) { CargoTradeCapture.Report(e); }
         }
 
         internal static int[] CargoTradeDifference(int[] before)
