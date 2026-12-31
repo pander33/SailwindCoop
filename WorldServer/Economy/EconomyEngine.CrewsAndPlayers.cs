@@ -1886,6 +1886,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Invalid former-leader tombstone.");
             // A late spawn might not have reached a checkpoint yet. Persist its
             // tombstone as well so an ID never becomes live again after replay.
+            if (_db.Items.TryGetValue(item.ItemId, out var live) && live != null) _db.ReleaseContents(live);
             _db.Items[item.ItemId] = item;
             if (item.ItemId < 0x80000000u && item.ItemId >= _db.NextItemId) _db.NextItemId = item.ItemId + 1u;
         }

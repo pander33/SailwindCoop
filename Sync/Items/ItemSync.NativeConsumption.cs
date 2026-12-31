@@ -371,6 +371,12 @@ namespace SailwindCoop.Sync
                 if (projection.SoupExtras != null) NativeSoupSlice.CopyRecipe(spawn.Details, projection.Amount, projection.Health, projection.SoupExtras);
             }
             if (entry == null || entry.Item == null) return; // Real scope/hand snapshots still own identity and placement.
+            // The server already gave this debit its revision. Were it compared with the state before it, a
+            // leader would raise the revision again and the drinker's next quick sip would be refused.
+            // Anything else still waiting to be published keeps its own revision.
+            bool published = entry.LastSemantic != null && ItemSemanticState.Settled(entry.LastSemantic,
+                BuildStateInto(entry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false, includePose: false, authorRevision: false),
+                LampFull(entry));
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
             {
                 var gate = entry.Gate.CaptureSnapshot();
@@ -401,6 +407,9 @@ namespace SailwindCoop.Sync
                     if (bottle.itemRigidbodyC != null) bottle.itemRigidbodyC.UpdateMass();
                 }
             }
+            if (published)
+                entry.LastSemantic = BuildStateInto(entry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                    includePose: false, authorRevision: false);
         }
     }
 }

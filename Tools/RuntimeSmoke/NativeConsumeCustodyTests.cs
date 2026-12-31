@@ -26,6 +26,16 @@ internal static partial class Program
             var sealProjection = Find(plugin, "ItemSync", "ProjectNativeConsumption");
             Assert(Call(sealProjection, "TryProjectNewerNailDebit") >= 0 && Call(sealProjection, "IsSealCrateNegotiated") >= 0,
                 "canonical sealing debit is wired into the live projection even after speculative placement revision advances");
+            // A debit the server already gave a revision is not a new local change. Without a refreshed
+            // comparison base the leader raises the revision again, and the server refuses the drinker's
+            // next quick sip, which still names the revision of the previous one.
+            int settledBefore = Call(sealProjection, "Settled");
+            int debit = sealProjection.Body.Instructions.ToList().FindLastIndex(i => i.Operand is MethodReference m && m.Name == "ApplyScalarState");
+            int rebased = sealProjection.Body.Instructions.ToList().FindIndex(i => i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.Name == "LastSemantic" && f.DeclaringType.Name == "ItemEntry");
+            Assert(settledBefore >= 0 && settledBefore < debit && rebased > debit &&
+                Call(sealProjection, "BuildStateInto", debit) is int rebuilt && rebuilt > debit && rebuilt < rebased,
+                "a confirmed debit becomes the leader's published state only when nothing else was waiting to be published");
             var seal = Find(plugin, "BetterFishingCompat", "PreSealCrate");
             Assert(Call(seal, "BlockNativeDuringTransition") >= 0 && Call(seal, "UseAtomicSealing") >= 0 &&
                 Call(seal, "IsSealCrateNegotiated") >= 0 && Call(seal, "TryRequest") >= 0 && Call(seal, "RequestSealFishCrate") >= 0,

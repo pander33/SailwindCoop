@@ -994,6 +994,7 @@ namespace SailwindCoop.WorldServer
                         rec.Placement != ItemPlacementKind.Tombstone;
                     var guestSale = TakeGuestSale(rec, stateBubble);
                     if (sellable && (dso.WalletTrade || guestSale != null)) rec.BeforeSale = rec.Clone();
+                    Database.ReleaseContents(rec);
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.TombstoneReason = "BubbleDespawn";
                     rec.LifecycleRevision++;

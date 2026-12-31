@@ -703,6 +703,33 @@ namespace SailwindCoop.WorldServer
             item.LocalRot = item.LastConfirmedRot = rot;
         }
 
+        /// <summary>Call before a container becomes a tombstone: what is inside takes its place in the
+        /// world. A child of a tombstone has no reachable place, so every later state of it would be refused.</summary>
+        internal void ReleaseContents(ItemRecord container)
+        {
+            foreach (var child in Items.Values)
+            {
+                if (child == null || child.ParentItemId != container.ItemId || child.Placement != ItemPlacementKind.Container) continue;
+                if (container.Placement == ItemPlacementKind.Container && container.ParentItemId != 0u)
+                {
+                    child.ParentItemId = container.ParentItemId;
+                    child.VesselId = container.VesselId;
+                    continue;
+                }
+                bool carried = container.Placement == ItemPlacementKind.PlayerHand || container.Placement == ItemPlacementKind.PlayerBelt;
+                child.HolderPlayerId = container.HolderPlayerId;
+                child.LastConfirmedKind = carried ? container.LastConfirmedKind :
+                    container.VesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
+                child.LastConfirmedVesselId = carried ? container.LastConfirmedVesselId : container.VesselId;
+                child.LastConfirmedPos = carried ? container.LastConfirmedPos : container.LocalPos;
+                child.LastConfirmedRot = carried ? container.LastConfirmedRot : container.LocalRot;
+                // A cart or house slot belongs to the container alone.
+                string scene = carried ? container.LastConfirmedSceneKey : container.SceneKey;
+                child.LastConfirmedSceneKey = WorldServerHost.HasNonWorldSceneMetadata(scene) ? "" : scene ?? "";
+                RestoreHandPlacement(child);
+            }
+        }
+
         public bool IsItemAttachedToVessel(ItemRecord item, Guid vesselId) =>
             vesselId != Guid.Empty && AttachedVessel(item) == vesselId;
 
