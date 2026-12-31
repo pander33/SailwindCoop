@@ -111,13 +111,16 @@ namespace SailwindCoop.WorldServer
             BindTransactionService(new WalTransactionService(_db, null, _receipts, readOnlyMode: true));
         }
 
+        internal static bool SharesTreasury(CrewRecord crew, bool singleCrewWorld) =>
+            singleCrewWorld && crew.IsGlobalSingleCrew || crew.UseSharedTreasury &&
+            (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1);
+
         public int[] ResolveActiveWallet(PlayerRecord player, out CrewRecord sharedCrew)
         {
             sharedCrew = null;
             if (player == null) return null;
             if (_db.Crews.TryGetValue(player.CrewId, out CrewRecord crew) && crew != null &&
-                ((!_replayingWal && IsSingleCrewMode && crew.IsGlobalSingleCrew) || (crew.UseSharedTreasury &&
-                 (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
+                SharesTreasury(crew, !_replayingWal && IsSingleCrewMode))
             {
                 sharedCrew = crew;
                 return crew.Treasury;

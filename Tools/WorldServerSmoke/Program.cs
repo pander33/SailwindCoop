@@ -1061,6 +1061,9 @@ internal static partial class Program
             Test("Admin mission: list", () => TestMissionList(tempRoot));
             Test("Admin mission: attach cargo", () => TestMissionAttach(tempRoot));
             Test("Admin mission: attach cargo, players online", () => TestMissionAttachLive(tempRoot));
+            Test("Admin mission: count as delivered", () => TestMissionSettle(tempRoot));
+            Test("Admin mission: pays what a delivery pays", () => TestMissionSettleLikeDelivery(tempRoot));
+            Test("Admin mission: cancel", () => TestMissionCancel(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

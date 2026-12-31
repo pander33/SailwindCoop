@@ -101,6 +101,34 @@ namespace SailwindCoop.WorldServer
             return freight != null;
         }
 
+        /// <summary>The rows of a closed mission. What is gone already is written too: the last save may not know it.</summary>
+        internal static ItemRecord[] CloseCrates(WorldDatabase db, IEnumerable<uint> listed, IEnumerable<ItemRecord> crates, string reason, long nowUtcMs)
+        {
+            var rows = new List<ItemRecord>();
+            foreach (uint id in listed.Union(crates.Select(c => c.ItemId)))
+            {
+                if (!db.Items.TryGetValue(id, out ItemRecord item) || item == null) continue;
+                ItemRecord row = item.Clone();
+                if (row.Placement != ItemPlacementKind.Tombstone) TombstoneItemRecord(row, reason, nowUtcMs);
+                rows.Add(row);
+            }
+            return rows.ToArray();
+        }
+
+        /// <summary>The reputation of everybody in the crew after a reward, as ApplyCrewReputationInternal gives it.</summary>
+        internal static AdminMissionChange.ReputationAfter[] ReputationWith(WorldDatabase db, CrewRecord crew, int gain, IEnumerable<int> regions)
+        {
+            var after = new List<AdminMissionChange.ReputationAfter>();
+            foreach (Guid id in crew.MemberPlayerIds)
+                if (db.Players.TryGetValue(id, out PlayerRecord member) && member != null)
+                    foreach (int region in regions)
+                    {
+                        int now = member.Reputation != null && region < member.Reputation.Length ? member.Reputation[region] : 0;
+                        after.Add(new AdminMissionChange.ReputationAfter { Player = id, Region = (byte)region, Value = Math.Max(0, Math.Min(999999, SaturatingAdd(now, gain))) });
+                    }
+            return after.ToArray();
+        }
+
         /// <summary>Places of the record that no crate fills: never issued, or lost on the way.</summary>
         internal static int FreeFreightPlaces(WorldDatabase db, MissionEntry entry, uint[] items) =>
             entry.GoodCount - items.Length + items.Count(id => LostFreight(db, id) != 0);
@@ -145,6 +173,7 @@ namespace SailwindCoop.WorldServer
             foreach (ItemRecord row in change.Rows)
             {
                 _db.Items[row.ItemId] = row;
+                if (row.Placement == ItemPlacementKind.Tombstone) ClearBeltReference(_db, row.ItemId);
                 KeepNextItemIdAbove(row.ItemId);
             }
             LegacyMissionCargoFence.Release(_db, change.Release);

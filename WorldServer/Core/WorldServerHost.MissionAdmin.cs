@@ -112,7 +112,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if (mode != "detail" && mode != "preview" && mode != "apply" || Field(req, "note").Length > 240 ||
-                mode != "detail" && action != "rebind") return AdminError("invalid");
+                mode != "detail" && action != "rebind" && action != "settle" && action != "cancel") return AdminError("invalid");
             string id = Field(req, "id");
             if (Guid.TryParseExact(id, "N", out Guid contractId) && db.Contracts.TryGetValue(contractId, out ContractRecord contract) && contract != null)
                 return mode == "apply" ? AdminError("conflict") : new Row
@@ -206,6 +206,9 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
+            if (action != "rebind")
+                return CloseMission(db, host, cfg, req, mode, action, view, listed, freightId, ports ?? new PortCatalogService(), blocked, MissionRow);
+
             // Attach cargo.
             List<string> wanted = StringList(SubObj(req, "target"), "items");
             var chosen = new List<uint>();
@@ -272,6 +275,139 @@ namespace SailwindCoop.WorldServer
                 host.RespawnItems(WithContents(db, row.ItemId), ship, row.LocalPos, removeOldFirst: true);
             }
             return new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["id"] = id, ["affected"] = after.Length };
+        }
+
+        // "settle" pays what the crew would get for handing in the rest today, "cancel" pays and costs nothing. Both take the crates away.
+        private static Row CloseMission(WorldDatabase db, WorldServerHost host, ServerConfig cfg, Row req, string mode, string action, MissionView view,
+            uint[] listed, Guid freightId, PortCatalogService ports, List<string> blocked, Func<MissionView, Row> missionRow)
+        {
+            CrewRecord crew = view.Crew;
+            MissionEntry entry = view.Entry;
+            bool pays = action == "settle";
+            Row target = SubObj(req, "target");
+            string wanted = Field(target, "playerId");
+            Guid payee = Guid.Empty;
+            if (target != null && target.Keys.Any(k => !pays || k != "playerId") || wanted.Length > 0 && !Guid.TryParseExact(wanted, "N", out payee)) return AdminError("invalid");
+
+            var facts = new List<string>();
+            var ids = new HashSet<uint>(view.Cargo.Crates.Select(c => c.ItemId));
+            var why = new List<string>();
+            foreach (ItemRecord crate in view.Cargo.Crates)
+            {
+                facts.Add(crate.ItemId + "/" + crate.ItemRevision + "/" + crate.LifecycleRevision + "/" + (byte)crate.Placement);
+                ItemRecord root = MissionCargo.Outermost(db, crate);
+                if (MissionCargo.IsHeld(db, root, out Guid holder) && host != null && host._sessionsById.Values.Any(s => s.PlayerId == holder)) why.Add("held_online");
+                if (host == null) continue;
+                if (host.IsManagedCarrierItem(unchecked((int)crate.ItemId))) why.Add("carrier");
+                if (host.Economy.IsCargoCreditCollateral(crate.ItemId) || host.ModCompat?.IsLoanLocked(crate.ItemId) == true) why.Add("credit");
+                if (!host._offlineMaintenanceMode && host.IsDeckAuthorityPending(itemId: crate.ItemId)) why.Add("authority");
+            }
+            if (db.Items.Values.Any(i => i != null && i.ParentItemId != 0 && i.Placement != ItemPlacementKind.Tombstone && ids.Contains(i.ParentItemId))) why.Add("container");
+
+            int money = 0, rep = 0, late = 0, currency = -1, balance = 0;
+            string recipient = "";
+            CrewRecord treasury = null;
+            PlayerRecord player = null;
+            var regions = new List<int>();
+            if (pays)
+            {
+                if (!PreparedMissionPorts.TryResolve(ports, entry.OriginPort, true, out PortCatalogEntry from) ||
+                    !PreparedMissionPorts.TryResolve(ports, entry.DestinationPort, true, out PortCatalogEntry to)) why.Add("port");
+                else
+                {
+                    currency = to.Region;
+                    regions.Add(to.Region);
+                    if (from.Region != to.Region) regions.Add(from.Region);
+                }
+                if (!EconomyEngine.TryPreparedFreightRewardInputs(entry, out int price, out float baseRep)) why.Add("reward");
+                else
+                {
+                    // Crate by crate, as in a normal delivery: rounding the sum once would pay something else.
+                    late = cfg.MissionTimerMode == ServerConfig.NoDeadline ? 0 : (int)Math.Max(0L, Math.Min(10L, (long)db.GameDay - entry.DueDay));
+                    EconomyEngine.CalculatePreparedFreightRewardV1(price, baseRep, late, out int each, out int eachRep);
+                    long left = Math.Max(0, entry.GoodCount - entry.DeliveredGoods);
+                    money = (int)Math.Min(int.MaxValue, left * each);
+                    rep = (int)Math.Min(int.MaxValue, left * eachRep);
+                }
+                db.Players.TryGetValue(crew.LeaderPlayerId, out PlayerRecord leader);
+                if (leader == null || leader.CrewId != crew.CrewId)
+                    leader = crew.MemberPlayerIds.Select(m => db.Players.TryGetValue(m, out PlayerRecord p) ? p : null).FirstOrDefault(p => p != null);
+                if (leader != null && EconomyEngine.SharesTreasury(crew, cfg.IsSingleCrewMode)) treasury = crew;
+                if (treasury != null) { recipient = treasury.Name ?? ""; player = leader; }
+                else if (payee != Guid.Empty && crew.MemberPlayerIds.Contains(payee) && db.Players.TryGetValue(payee, out player) && player != null) recipient = player.Name ?? "";
+                else { player = null; why.Add("recipient"); }
+                if (player != null && host != null && IsWalletHeld(host, player.PlayerId)) why.Add("recovering");
+                if (currency >= 0 && player != null) balance = (treasury?.Treasury ?? player.Currencies)[currency];
+            }
+            if (!blocked.Contains("unsupported_mission")) blocked.AddRange(why); // no other reason matters then
+
+            string fingerprint = ComputeSha256Fingerprint(new Row
+            {
+                ["world"] = db.WorldId, ["entity"] = "mission", ["action"] = action, ["id"] = view.Id, ["note"] = Field(req, "note"),
+                ["entry"] = MissionText(entry), ["freight"] = freightId.ToString("N"), ["listed"] = listed.Select(i => (object)(long)i).ToList(), ["crates"] = facts,
+                ["money"] = money, ["reputation"] = rep, ["currency"] = currency, ["balance"] = balance,
+                ["treasury"] = (treasury?.CrewId ?? Guid.Empty).ToString("N"), ["player"] = (treasury == null && player != null ? player.PlayerId : Guid.Empty).ToString("N"),
+            });
+            if (mode == "preview")
+            {
+                var reply = new Row
+                {
+                    ["world"] = db.WorldId, ["mission"] = missionRow(view), ["cratesRemoved"] = ids.Count, ["warnings"] = Array.Empty<string>(),
+                    ["blocked"] = blocked.Distinct().ToArray(), ["requiresBackup"] = false, ["offlineOnly"] = false, ["confirmText"] = "", ["fingerprint"] = fingerprint,
+                };
+                if (!pays) return reply;
+                reply["money"] = money; reply["currency"] = currency; reply["reputation"] = rep; reply["daysLate"] = late;
+                reply["shared"] = treasury != null; reply["recipient"] = recipient;
+                reply["recipients"] = treasury != null ? new List<Row>() : crew.MemberPlayerIds.Where(m => db.Players.ContainsKey(m)).Select(m => new Row
+                {
+                    ["id"] = m.ToString("N"), ["name"] = db.Players[m].Name ?? "", ["online"] = host != null && host._sessionsById.Values.Any(s => s.PlayerId == m),
+                }).ToList();
+                return reply;
+            }
+            if (blocked.Count != 0 || fingerprint != Field(req, "fingerprint")) return AdminError("conflict");
+            if (host == null) return new Row { ["ready"] = true };
+
+            string op = Field(req, "operationId");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            MissionEntry[] journal = crew.SavedMissions.Where(m => m.MissionIndex != entry.MissionIndex).ToArray();
+            host.Economy.CommitAdminMissionChange(op, fingerprint, now, new AdminMissionChange
+            {
+                Kind = pays ? AdminMissionChange.Settle : AdminMissionChange.Cancel, Crew = crew.CrewId, Slot = entry.MissionIndex, Journal = journal,
+                Rows = EconomyEngine.CloseCrates(db, listed, view.Cargo.Crates, pays ? "MissionDeliver" : "MissionAbandon", now),
+                Treasury = treasury?.CrewId ?? Guid.Empty, Player = pays && treasury == null ? player.PlayerId : Guid.Empty,
+                Currency = currency, Balance = pays ? WalFactsCodec.SaturatingAdd(balance, money) : 0,
+                Reputation = pays ? EconomyEngine.ReputationWith(db, crew, rep, regions) : Array.Empty<AdminMissionChange.ReputationAfter>(),
+            });
+            host.RequestCheckpoint();
+            foreach (WorldClientSession s in host._sessionsById.Values)
+                if (freightId != Guid.Empty && s.SpawningFreight[entry.MissionIndex].Id == freightId) s.SpawningFreight[entry.MissionIndex] = default;
+            foreach (uint id in ids)
+            {
+                host._liveMissionCargoItemIds.Remove(id);
+                host.ClearAllPeersEvictedLiveItem(id);
+                host.RetireMissionRelease(id, pays ? "The mission was counted as delivered." : "Mission abandoned.");
+                host.PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)id) });
+            }
+            if (pays)
+            {
+                host.BroadcastWalletStateToCrew(player.PlayerId, 0u, refreshRoster: true);
+                // It also keeps an old client from sending its old reputation back.
+                host.BroadcastPreparedMissionCommit(crew, journal, now, (byte)currency, money, regions.Count > 1 ? regions[1] : -1, rep, complete: true);
+            }
+            else host.BroadcastCrewMissions(crew.CrewId, 0u, false, 0, 0, 0, 0, false);
+            return new Row
+            {
+                ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["id"] = view.Id, ["affected"] = ids.Count,
+                ["money"] = money, ["currency"] = currency, ["recipient"] = recipient,
+            };
+        }
+
+        // A rescue in progress has set this balance aside and will write it back.
+        private static bool IsWalletHeld(WorldServerHost host, Guid player)
+        {
+            WorldClientSession session = null;
+            if (host._onlineSessionByPlayerId.TryGetValue(player, out uint id)) host._sessionsById.TryGetValue(id, out session);
+            return session?.NativeRescue?.HoldingWallet == true || session?.NativeRescue?.WaitingForShore == true || host.IsSharedCheckoutWalletRecovering(player);
         }
 
         /// <summary>The item and everything inside it, the container first.</summary>
