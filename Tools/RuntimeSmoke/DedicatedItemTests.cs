@@ -230,30 +230,78 @@ internal static class DedicatedItemTests
                   Calls(items, "TryPublishAuthor", "IsOnForeignDedicatedBoat"),
                 "foreign-bubble boat guard must cover BroadcastSpawn, SendManifest, Tick, SendExtraState, RefreshItems and TryPublishAuthor");
         });
+        test("A deck item being packed into the boat cache is no longer published", () =>
+        {
+            Check(ItemDisappearancePolicy.IsLeavingScene(false, -2) && ItemDisappearancePolicy.IsLeavingScene(true, -1),
+                "an item marked for the cache, or already taken off its boat by DestroyItem, must not be sent");
+            Check(!ItemDisappearancePolicy.IsLeavingScene(false, -1) && !ItemDisappearancePolicy.IsLeavingScene(false, 0) &&
+                  !ItemDisappearancePolicy.IsLeavingScene(false, 10080) && !ItemDisappearancePolicy.IsLeavingScene(false, -3),
+                "shore items, deck items and cargo salvaged from a wreck must stay publishable");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            int Call(string method, string target) => items.Methods.Single(m => m.Name == method).Body.Instructions.ToList()
+                .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
+            Check(Call("Tick", "IsLeavingScene") >= 0 && Call("Tick", "IsLeavingScene") < Call("Tick", "PeekWirePose") &&
+                  Call("SendExtraState", "IsLeavingScene") >= 0 &&
+                  Call("SendExtraState", "IsLeavingScene") < Call("SendExtraState", "BuildSemanticProbe"),
+                "both leader streams must skip a leaving item before they read its pose or lost hook");
+            bool Destroying(string method) => items.Methods.Single(m => m.Name == method).Body.Instructions
+                .Any(i => i.Operand is FieldReference f && f.Name == "_destroyingItems");
+            Check(Destroying("ObserveCompletedItemDestruction") && Destroying("BroadcastSpawn") && Destroying("SendCrateBeforeContents"),
+                "a packed item must be marked at once and refused by spawns and by a crate sent before its contents");
+        });
+        test("Shore items on a wall or a hook follow the origin shift of their hook", () =>
+        {
+            using var game = AssemblyDefinition.ReadAssembly(System.IO.Path.Combine(
+                typeof(DedicatedItemTests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                    .Cast<System.Reflection.AssemblyMetadataAttribute>().First(x => x.Key == "GameDir").Value,
+                "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+            bool Sets(string type, string method, string field) => game.MainModule.GetType(type).Methods.Single(m => m.Name == method)
+                .Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference f && f.Name == field);
+            Check(Sets("ShipItem", "OnDrop", "attached") && !Sets("ShipItem", "OnDrop", "inStove") &&
+                  Sets("HangableItem", "ConnectJoint", "attached") && Sets("HangableItem", "ConnectJoint", "inStove"),
+                "the game no longer marks wall items as attached only, and hung lamps as attached and inStove");
+            Check(game.MainModule.GetType("HangableItem").Methods.Single(m => m.Name == "LateUpdate").Body.Instructions
+                    .Any(i => i.Operand is float offset && offset == -0.128f),
+                "the native lamp offset from its hook changed");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var hooks = plugin.MainModule.GetType("SailwindCoop.Sync.HooksHangMoreCompat");
+            bool Calls(TypeDefinition type, string method, string target) => type.Methods.Any(m => m.Name == method &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target));
+            Check(Calls(items, "ResolveWorldPoseTransform", "FollowShoreLampHook") &&
+                  Calls(items, "FollowShoreLampHook", "ReadVanillaLampSocketClaim") &&
+                  Calls(items, "FollowShoreLampHook", "ResolveWorldPoseTransform") &&
+                  Calls(items, "FollowShoreLampHook", "NativeHangPosition"),
+                "a hung shore lamp must be placed from its hook after the hook itself is resolved");
+            Check(Calls(hooks, "Project", "ResolveWorldPoseTransform"),
+                "a tool must not copy a stale hook visual into its own body");
+        });
         test("Out-of-range unparented WorldShore items read and sync origin-shifted itemRigidbody pose", () =>
         {
             Check(ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(
                     usePlayerFrame: false, held: false, sold: true, onBoat: false, hasVisualParent: false,
                     proxyEnabled: true, proxyShiftedByOrigin: true, outOfRange: true,
-                    inBox: false, inSlot: false, inStove: false, attached: false),
+                    inBox: false, inSlot: false, inStove: false),
                 "unparented out-of-range loose shore item must use its origin-shifted itemRigidbody");
-            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, false, false, false, false, false),
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, false, false, false, false),
                 "in-range item must stay on item.transform");
-            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, false, true, true, false, false, false, false),
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, false, true, true, false, false, false),
                 "disabled puppet proxy must never override item.transform");
-            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, true, true, true, true, false, false, false, false),
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, true, true, true, true, false, false, false),
                 "already-parented item shifts with its parent and must not override item.transform");
-            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, false, true, false, false, false, false),
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, false, true, false, false, false),
                 "proxy outside FloatingOriginManager must not be treated as shifted");
-            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(true, false, true, false, false, true, true, true, false, false, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, true, true, false, false, true, true, true, false, false, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, false, false, false, true, true, true, false, false, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, true, false, true, true, true, false, false, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, true, false, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, true, false, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, false, true, false) &&
-                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, false, false, true),
-                "held, unsold, boat, container, slot, stove or attached items must not use shifted world proxy");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(true, false, true, false, false, true, true, true, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, true, true, false, false, true, true, true, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, false, false, false, true, true, true, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, true, false, true, true, true, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, true, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, true, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, false, true),
+                "held, unsold, boat, container, slot or stove items must not use shifted world proxy");
 
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");

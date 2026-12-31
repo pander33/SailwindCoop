@@ -44,12 +44,19 @@ namespace SailwindCoop.Sync
         // Unparented WorldShore items (item.transform.parent == null) do not translate during
         // FloatingOriginManager.NewShift, while their itemRigidbody (child of _shifting world)
         // does. Once outOfRange suppresses ItemRigidbody.FixedUpdate's copy back to item.transform,
-        // itemRigidbody remains the only origin-shifted world pose.
+        // itemRigidbody remains the only origin-shifted world pose. A wall-mounted item (a lamp hook
+        // itself) or a tool on a hook is no exception: in range vanilla also copies body -> visual.
         internal static bool ShouldUseShiftedWorldProxy(bool usePlayerFrame, bool held, bool sold,
             bool onBoat, bool hasVisualParent, bool proxyEnabled, bool proxyShiftedByOrigin, bool outOfRange,
-            bool inBox, bool inSlot, bool inStove, bool attached)
+            bool inBox, bool inSlot, bool inStove)
             => !usePlayerFrame && !held && sold && !onBoat && !hasVisualParent &&
-               proxyEnabled && proxyShiftedByOrigin && outOfRange && !inBox && !inSlot && !inStove && !attached;
+               proxyEnabled && proxyShiftedByOrigin && outOfRange && !inBox && !inSlot && !inStove;
+
+        // Packing a deck takes up to two frames: BoatLocalItems marks the item -2, then DestroyItem() runs
+        // ExitBoat() and the object lives on, off the boat and unhooked, until the end of the frame.
+        // Published then, a deck item would be stored as a loose shore item.
+        internal static bool IsLeavingScene(bool destroying, int parentObject)
+            => destroying || IsNativeCacheParent(parentObject, sinkingPackWindow: false);
 
         internal static bool SpawnNotOlder(uint revision, long tick, uint minimumRevision, long minimumTick)
             => revision > minimumRevision || (revision == minimumRevision && tick >= minimumTick);

@@ -450,7 +450,11 @@ namespace SailwindCoop.Sync
             if (attachable == null || _positionOffset == null || _rotationOffset == null) return false;
             Vector3 offset = (Vector3)_positionOffset.GetValue(attachable, null);
             Quaternion rotation = Quaternion.Euler((Vector3)_rotationOffset.GetValue(attachable, null));
-            item.transform.SetPositionAndRotation(hook.transform.TransformPoint(offset), hook.transform.rotation * rotation);
+            // Far from the camera only a shore hook's body follows an origin shift. AlignHookProxy copies this
+            // pose into the tool's own body, so a stale hook visual would move the tool 512 m for good.
+            Transform anchor = ItemSync.ResolveWorldPoseTransform(hook, usePlayerFrame: false, held: hook.held != null,
+                syncVisualToProxy: false);
+            item.transform.SetPositionAndRotation(anchor.TransformPoint(offset), anchor.rotation * rotation);
             return true;
         }
 

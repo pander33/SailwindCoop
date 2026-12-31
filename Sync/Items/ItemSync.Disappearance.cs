@@ -65,15 +65,31 @@ namespace SailwindCoop.Sync
                     outOfRange: outOfRange,
                     inBox: proxy.GetCurrentBox() != null,
                     inSlot: proxy.GetCurrentInventorySlot() != null,
-                    inStove: proxy.inStove,
-                    attached: proxy.attached))
+                    inStove: proxy.inStove))
             {
                 if (syncVisualToProxy)
                     item.transform.SetPositionAndRotation(proxyTransform.position, proxyTransform.rotation);
                 return proxyTransform;
             }
+            if (syncVisualToProxy && !held && !usePlayerFrame) FollowShoreLampHook(item);
             return item.transform;
         }
+
+        // A hung lamp's own body stays where the lamp left the hand, so its hook is the only shifted anchor.
+        // Same placement as HangableItem.LateUpdate, which has not run yet when a pose is read in Update.
+        private static void FollowShoreLampHook(ShipItem item)
+        {
+            if (item.currentActualBoat != null || item.itemRigidbodyC == null || !item.itemRigidbodyC.inStove) return;
+            var hook = ReadVanillaLampSocketClaim(item);
+            if (hook == null || hook.held != null || hook.currentActualBoat != null) return;
+            ResolveWorldPoseTransform(hook, usePlayerFrame: false, held: false, syncVisualToProxy: true);
+            item.transform.position = NativeHangPosition(hook);
+        }
+
+        // The object is already gone for the shared world, although Unity destroys it at the end of the frame.
+        private bool IsLeavingScene(ItemEntry entry)
+            => ItemDisappearancePolicy.IsLeavingScene(_destroyingItems.Contains(entry.Item),
+                entry.Saveable != null ? entry.Saveable.GetParentObject() : 0);
 
         internal bool TryCapturePreDestroyEvictionPos(ShipItem item, out Vector3 realPos)
         {
@@ -109,6 +125,7 @@ namespace SailwindCoop.Sync
                 InteractionContext.Source == InteractionSource.Baseline) return;
             entry.Disappearance = ItemDisappearancePolicy.FromNativeDestroy(rangeEviction, localCachePack, rangeHookBound,
                 gameplayRemoval || ReferenceEquals(item, _consumingItem) || _operationApplying);
+            if (entry.Disappearance == ItemDisappearance.LocalCachePack) _destroyingItems.Add(item);
             if (rangeEviction && !localCachePack)
             {
                 if (hasPreDestroyEvictionPos)

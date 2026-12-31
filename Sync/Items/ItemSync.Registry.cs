@@ -125,7 +125,8 @@ namespace SailwindCoop.Sync
         private bool SendCrateBeforeContents(int crateId, out ushort blockedBoat)
         {
             blockedBoat = 0;
-            if (_crateSpawnDepth >= 8 || !_byInstanceId.TryGetValue(crateId, out var crate) || crate.Item == null)
+            if (_crateSpawnDepth >= 8 || !_byInstanceId.TryGetValue(crateId, out var crate) || crate.Item == null ||
+                _destroyingItems.Contains(crate.Item))
                 return false;
             if (!crate.HasHostSentSpawn && !KnownServerItem(crateId))
             {

@@ -17,6 +17,7 @@ All notable user-facing changes are documented in this file.
 - **Server & client sleep tuning:** added optional `server.config.json` keys `MaxSeaSleepRate` (default `16`, up to `24`; set `4` for legacy pacing), `MinSeaSleepRate` (default `4`), and `EnableAdaptiveSleepPacing` (default `true`), plus client BepInEx setting `[Coop] SleepRenderShedding` (default `true`). Server logs now record `[SleepWarp]` transitions and `server.status.json` exposes `sleepWarpMode` and `sleepWarpRate`.
 - A friend who joins at your exact position no longer blocks your view. Their body is hidden while your camera is inside it.
 - **Mod compatibility:** planks, bundles and canvas packs from Tent and Plank are now used up when a crewmate uses them, two ships of the same model keep separate Boat Colors paint, Hanging Hammocks keep their rope length after a server restart, and Towable Boats and Shipyard Expansion work after returning to the main menu. Joining waits for modded items such as the Viking Horn to load.
+- **Cargo and hung items stay where you left them:** crates left on a pier no longer jump away or sink when another player sails off, and items on a ship's deck and hooks keep their places after others sail out of range and come back. The same applies to hooks, lamps and other wall items ashore.
 - **Protocol 158:** update the Dedicated server, host, and all clients together.
 
 ## [0.20.2] - 2026-12-29

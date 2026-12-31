@@ -2056,6 +2056,7 @@ namespace SailwindCoop.Sync
                     DeckAuthorityHeld(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 ResolveComponents(e);
+                if (IsLeavingScene(e)) continue;
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;
 
                 bool hostHeld = LocalHand(e.Item);
@@ -3355,6 +3356,8 @@ namespace SailwindCoop.Sync
                 var e = _items[i];
                 if (e.Item == null || e.ParkedRemoteHand || IsBeltProjectionPending(e.InstanceId) || DeckAuthorityHeld(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item) || IsOnForeignDedicatedBoat(e.Item)) continue;
+                ResolveComponents(e);
+                if (IsLeavingScene(e)) continue;
                 bool dedicatedBelt = SessionGateway.IsDedicatedActive && e.InventorySlot >= 0;
                 // Keep belt poses out of the ordinary stream. A tracked burning lamp has
                 // one existing simulator (this leader) and needs its fuel/final off saved.
