@@ -83,6 +83,9 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static readonly Func<ShipItem, int> _crateIdLookup = CrateIdOf;
+        private Func<int, ShipItem> _instanceItemLookup;
+
         private ushort SpawnSupportIndex(ShipItem item)
         {
             if (item == null) return BoatLocator.NoBoat;
@@ -91,8 +94,10 @@ namespace SailwindCoop.Sync
                 var handBoat = LocalPlayerBoat();
                 return handBoat != null ? BoatLocator.IndexOf(handBoat) : BoatLocator.NoBoat;
             }
-            var effective = DedicatedItemPolicy.ResolveCrateRoot(item, CrateIdOf,
-                id => _byInstanceId.TryGetValue(id, out var parent) ? parent.Item : null);
+            // Called for many items per send tick: the two lookups are cached to allocate nothing.
+            var effective = DedicatedItemPolicy.ResolveCrateRoot(item, _crateIdLookup,
+                _instanceItemLookup ?? (_instanceItemLookup =
+                    id => _byInstanceId.TryGetValue(id, out var parent) && parent.Item != null ? parent.Item : null)); // a destroyed crate is no support
             if (LocalHand(effective))
             {
                 var handBoat = LocalPlayerBoat();
@@ -152,9 +157,38 @@ namespace SailwindCoop.Sync
         private bool IsOnForeignDedicatedBoat(ShipItem item)
         {
             if (item == null || !SessionGateway.IsDedicatedActive || LocalHand(item)) return false;
-            ushort boat = SpawnSupportIndex(item);
-            return !ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, boat, BoatLocator.NoBoat,
-                SessionGateway.IsDedicatedBubbleBoat(boat));
+            return IsForeignDedicatedBoat(SpawnSupportIndex(item));
+        }
+
+        private static bool IsForeignDedicatedBoat(ushort boat)
+            => !ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(SessionGateway.IsDedicatedActive, boat, BoatLocator.NoBoat,
+                SessionGateway.IsDedicatedBubbleBoat(boat), SessionGateway.IsDedicatedKnownVessel(boat));
+
+        // The boat's cache kept a copy of an item that is dead or lives elsewhere. Left in place it would
+        // be given a new shared id as soon as its boat enters our bubble, which duplicates the item.
+        private bool IsStaleForeignCopy(ShipItem item, int id)
+            => !_operationApplying && item.held == null && !InPersonalInventory(item) && !_localHeld.ContainsKey(item) &&
+               !_authoredIdentity.ContainsKey(item) && !_pendingBeltWithdrawals.Contains(item) &&
+               !_localClaimed.Contains(id) && !_restoringItems.ContainsKey(id) && !IsOperationCreated(item);
+
+        private void RemoveStaleForeignCopies(List<ShipItem> stale)
+        {
+            for (int i = 0; i < stale.Count; i++)
+            {
+                var item = stale[i];
+                if (item == null) continue;
+                int id = 0;
+                try
+                {
+                    var saveable = item.GetComponent<SaveablePrefab>();
+                    if (saveable != null) id = saveable.instanceId;
+                    DetachFromContainersBeforeDestroy(item);
+                    if (saveable != null) saveable.Unregister();
+                }
+                catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Stale boat copy cleanup id=" + id + ": " + ex.Message); }
+                UnityEngine.Object.Destroy(item.gameObject);
+                Plugin.Logger.LogInfo("[ItemSync] Removed a stale cached copy of item #" + id + " from a boat outside the bubble.");
+            }
         }
 
         private bool BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
@@ -176,9 +210,7 @@ namespace SailwindCoop.Sync
                     QueueDeferredManifest();
                     return false;
                 }
-                if (!LocalHand(e.Item) && !ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, boat, BoatLocator.NoBoat,
-                    SessionGateway.IsDedicatedBubbleBoat(boat)))
-                    return false;
+                if (!LocalHand(e.Item) && IsForeignDedicatedBoat(boat)) return false;
             }
             if (DeckAuthorityHeld(e))
             {
@@ -1072,8 +1104,9 @@ namespace SailwindCoop.Sync
             public readonly List<OrderedItem> Ordered = new List<OrderedItem>();
             public readonly List<ItemEntry> NewlyAdded = new List<ItemEntry>();
             public readonly List<ShipItem> Scene = new List<ShipItem>();
+            public readonly List<ShipItem> Stale = new List<ShipItem>();
 
-            public void Clear() { Prev.Clear(); Alive.Clear(); Ordered.Clear(); NewlyAdded.Clear(); Scene.Clear(); }
+            public void Clear() { Prev.Clear(); Alive.Clear(); Ordered.Clear(); NewlyAdded.Clear(); Scene.Clear(); Stale.Clear(); }
         }
 
         /// <summary>An item of the pass with its save identity read once.</summary>
@@ -1140,15 +1173,20 @@ namespace SailwindCoop.Sync
                     saveable.RegisterToSave();
                 if (!HasStableIdentity(item, saveable)) continue;
                 int id = saveable.instanceId;
-                bool foreignBoat = isLeader && IsOnForeignDedicatedBoat(item);
                 bool tombstoned = isLeader && _tombstones.Contains(id);
                 ShipItem other = null;
                 bool hasOther = isLeader && alive.TryGetValue(id, out other) && other != item;
                 if (tombstoned || hasOther)
                 {
-                    if (foreignBoat)
+                    if (IsOnForeignDedicatedBoat(item))
                     {
                         // Never mint a fresh shared ID for a stale or colliding replica cached on a foreign boat.
+                        if (IsStaleForeignCopy(item, id))
+                        {
+                            _destroyingItems.Add(item);
+                            buffers.Stale.Add(item);
+                            if (alive.TryGetValue(id, out var tracked) && ReferenceEquals(tracked, item)) alive.Remove(id);
+                        }
                         continue;
                     }
                     if (!tombstoned && hasOther && IsOnForeignDedicatedBoat(other))
@@ -1310,6 +1348,8 @@ namespace SailwindCoop.Sync
                     newlyAdded.Add(e);
                 }
             }
+
+            if (buffers.Stale.Count != 0) RemoveStaleForeignCopies(buffers.Stale);
 
             // Host: items that appeared after load (caught fish, cooked food, crate contents) -> spawn.
             // Publish containers before items inside them so the server's CanPlaceInCrate

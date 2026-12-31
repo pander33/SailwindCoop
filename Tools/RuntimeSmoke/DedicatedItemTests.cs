@@ -189,12 +189,19 @@ internal static class DedicatedItemTests
                   !ItemDisappearancePolicy.RetiresSharedIdentity(false, ItemDisappearance.LocalCachePack),
                 "BoatLocalItems cache pack must never retire or tombstone shared item identity");
             const ushort noBoat = ushort.MaxValue;
-            Check(!ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, false),
+            Check(!ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, false, true),
                 "unsimulated foreign/prewarming boat must not publish passive spawns or world-frame poses");
-            Check(ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, true) &&
-                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, noBoat, noBoat, false) &&
-                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(false, 10080, noBoat, false),
+            Check(ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, true, true) &&
+                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, noBoat, noBoat, false, false) &&
+                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(false, 10080, noBoat, false, true),
                 "simulated boats, loose shore items and non-dedicated sessions must remain publishable");
+            Check(ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 40, noBoat, false, false),
+                "items on an unpurchased showroom hull, which no bubble simulates, must still publish in World frame");
+            Check(ItemDisappearancePolicy.HoldsForeignBoatPose(true, false, 0) &&
+                  ItemDisappearancePolicy.HoldsForeignBoatPose(true, true, 0) &&
+                  !ItemDisappearancePolicy.HoldsForeignBoatPose(true, true, 7) &&
+                  !ItemDisappearancePolicy.HoldsForeignBoatPose(false, true, 0),
+                "a release from the hand must be sent even from a boat outside the bubble");
 
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var patches = plugin.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
@@ -209,7 +216,13 @@ internal static class DedicatedItemTests
             Check(Calls(items, "SpawnSupportIndex", "GetParentObject") &&
                   Calls(items, "SpawnSupportIndex", "FindByIndex"),
                 "SpawnSupportIndex must read SaveablePrefab.GetParentObject() on frame-0 BoatLocalItems unpack");
-            Check(Calls(items, "BroadcastSpawn", "CanAuthorPassiveBoatSpawn") &&
+            Check(Calls(items, "IsForeignDedicatedBoat", "IsDedicatedKnownVessel") &&
+                  Calls(items, "IsForeignDedicatedBoat", "CanAuthorPassiveBoatSpawn") &&
+                  Calls(items, "Tick", "HoldsForeignBoatPose") &&
+                  Calls(items, "RefreshItems", "IsStaleForeignCopy") &&
+                  Calls(items, "RefreshItems", "RemoveStaleForeignCopies"),
+                "foreign means a server vessel outside the bubble, and its stale cached copies are removed instead of re-identified");
+            Check(Calls(items, "BroadcastSpawn", "IsForeignDedicatedBoat") &&
                   Calls(items, "SendManifest", "IsOnForeignDedicatedBoat") &&
                   Calls(items, "Tick", "IsOnForeignDedicatedBoat") &&
                   Calls(items, "SendExtraState", "IsOnForeignDedicatedBoat") &&

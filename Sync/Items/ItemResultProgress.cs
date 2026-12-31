@@ -31,9 +31,15 @@ namespace SailwindCoop.Sync
 
         // A bubble leader must never publish a passive spawn or downgrade a boat-supported item
         // to CoordFrame.World for a vessel outside its simulated bubble (e.g. a Prewarming hull
-        // whose BoatLocalItems unpacked at <=1000 m).
-        internal static bool CanAuthorPassiveBoatSpawn(bool dedicatedActive, ushort supportBoat, ushort noBoat, bool simulatedBoat)
-            => !dedicatedActive || supportBoat == noBoat || simulatedBoat;
+        // whose BoatLocalItems unpacked at <=1000 m). A hull the server does not track (an unpurchased
+        // showroom boat) can never join a bubble: items on it are ordinary shore items in World frame.
+        internal static bool CanAuthorPassiveBoatSpawn(bool dedicatedActive, ushort supportBoat, ushort noBoat,
+            bool simulatedBoat, bool knownVessel)
+            => !dedicatedActive || supportBoat == noBoat || simulatedBoat || !knownVessel;
+
+        // Letting go of an item must reach the server from any deck, otherwise it stays in the hand there.
+        internal static bool HoldsForeignBoatPose(bool foreignBoat, bool hasSentPose, uint sentHolder)
+            => foreignBoat && !(hasSentPose && sentHolder != 0);
 
         // Unparented WorldShore items (item.transform.parent == null) do not translate during
         // FloatingOriginManager.NewShift, while their itemRigidbody (child of _shifting world)
