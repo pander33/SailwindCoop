@@ -818,8 +818,92 @@ namespace SailwindCoop.Sync
             internal bool InFlight;
         }
 
+        // The game destroys an item as it is used, so a request refused during a handover has no
+        // entry left to retry from. Without a second try the item stays in the world for the others.
+        private sealed class ItemUse
+        {
+            internal ItemRequestMsg Request;
+            internal ShipItem Item; // a bundle on a deck is destroyed only a physics step after its use
+            internal float Deadline, RetryAt;
+            internal bool Rejected;
+        }
+
+        private const float UseRetrySeconds = 10f;
+        private readonly Dictionary<int, ItemUse> _itemUses = new Dictionary<int, ItemUse>();
+
+        private void RememberUse(ItemEntry entry)
+        {
+            var request = entry.PendingInteraction;
+            if (request == null || !request.IsPhysicalConsumption || !SessionGateway.IsDedicatedPlaying) return;
+            _itemUses[entry.InstanceId] = new ItemUse { Request = request, Item = entry.Item, Deadline = Time.unscaledTime + UseRetrySeconds };
+        }
+
+        internal enum UseStep : byte { Wait, Done, Resend, Destroy }
+
+        // A new leader sends every deck item again as the fence opens, so a returned copy does not
+        // settle a refused use: only its removal or someone taking the copy does. A player who became
+        // the leader may never get an answer, so for them the returned copy alone proves the use was lost.
+        internal static UseStep NextUseStep(bool settled, bool rejected, bool back, bool taken, bool leader, bool ready)
+        {
+            bool lost = rejected || leader && back;
+            if (settled || lost && back && taken) return UseStep.Done;
+            if (!lost || !ready) return UseStep.Wait;
+            if (!leader) return UseStep.Resend;
+            return back ? UseStep.Destroy : UseStep.Wait;
+        }
+
+        private void RetryRejectedUses()
+        {
+            if (_itemUses.Count == 0) return;
+            float now = Time.unscaledTime;
+            bool leader = SessionGateway.IsBubbleLeader();
+            uint myNetId = SessionGateway.LocalNetId();
+            List<int> done = null;
+            List<ShipItem> used = null;
+            foreach (var pair in _itemUses)
+            {
+                var use = pair.Value;
+                bool back = _byInstanceId.TryGetValue(pair.Key, out var entry) && entry.Item != null && !ReferenceEquals(entry.Item, use.Item);
+                bool taken = back && (LocalHand(entry.Item) || InPersonalInventory(entry.Item) ||
+                    entry.HolderNetId != 0 && entry.HolderNetId != myNetId);
+                bool ready = now >= use.RetryAt && (leader ? back && !DeckAuthorityHeld(entry)
+                    : SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected() &&
+                      Runtime.CoopBehaviour.Instance?.Authority?.LeaderNetId > 0);
+                var step = NextUseStep(now >= use.Deadline || _tombstones.Contains(pair.Key), use.Rejected, back, taken, leader, ready);
+                if (step == UseStep.Resend)
+                {
+                    // A new request ID distinguishes this attempt from a delayed refusal.
+                    if (++_nextRequest == 0) ++_nextRequest;
+                    use.Request.RequestId = _nextRequest;
+                    use.Request.Tick = _clock.ServerTick;
+                    use.Rejected = false;
+                    SessionGateway.Send(use.Request, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
+                else if (step != UseStep.Wait)
+                {
+                    (done ?? (done = new List<int>())).Add(pair.Key);
+                    if (step == UseStep.Destroy) (used ?? (used = new List<ShipItem>())).Add(entry.Item);
+                }
+            }
+            if (done != null) foreach (int id in done) _itemUses.Remove(id);
+            if (used == null) return;
+            // This player became the leader: finish the use here. Marked as consumed, like a member's
+            // request, so that the registry sends the despawn.
+            foreach (var item in used)
+            {
+                WakeSupportedItems(item);
+                var previous = _consumingItem;
+                _consumingItem = item;
+                try { item.DestroyItem(); }
+                catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Finish refused use: " + ex.Message); }
+                finally { _consumingItem = previous; }
+            }
+            _consumeRefresh = true;
+        }
+
         private void ClearDeckRecovery()
         {
+            _itemUses.Clear();
             _pendingPickupReassert.Clear();
             _deferredRejectedDrops.Clear();
             _dropRetryIds.Clear();
@@ -899,6 +983,13 @@ namespace SailwindCoop.Sync
         {
             var auth = Runtime.CoopBehaviour.Instance?.Authority;
             uint myNetId = SessionGateway.LocalNetId();
+            if (frame.Action == ItemAction.Consume && frame.Reason == ItemRejectReason.HandoverFence &&
+                _itemUses.TryGetValue(frame.InstanceId, out var use) && use.Request.RequestId == frame.RequestId)
+            {
+                use.Rejected = true;
+                use.RetryAt = Time.unscaledTime + 0.25f;
+                return;
+            }
             if (!IsClientSession || myNetId == 0 || frame.Reason != ItemRejectReason.HandoverFence ||
                 frame.RequestId == 0 || frame.InstanceId <= 0 || auth == null ||
                 auth.ActiveBubbleId != frame.BubbleId || auth.ActiveBubbleEpoch != frame.BubbleEpoch ||

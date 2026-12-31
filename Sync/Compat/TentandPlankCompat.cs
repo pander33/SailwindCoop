@@ -174,6 +174,9 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_finishPlank,
                         prefix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PreFinishPlank)),
                         postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostFinishPlank)));
+                var blockReason = _unbundle != null ? AccessTools.Method(_unbundle.DeclaringType, "BlockReason", new[] { typeof(ShipItem) }) : null;
+                if (blockReason?.ReturnType == typeof(string))
+                    harmony.Patch(blockReason, postfix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PostBlockReason)));
                 if (_unbundle != null)
                     harmony.Patch(_unbundle,
                         prefix: new HarmonyMethod(typeof(TentandPlankCompat), nameof(PreSpawnItems)),
@@ -240,6 +243,24 @@ namespace SailwindCoop.Sync
                 _tarpQueue.EndIdleFrame();
             }
             catch { }
+        }
+
+        internal static bool UsesUp(int prefab) => _syncEnabled && WorldServer.TentAndPlankItems.UsesUp(prefab);
+
+        // The mod refuses mission and financed lumber by itself, but another crew's cargo has no mission
+        // label on this machine and another player's loan is not in the mod's own records.
+        private static void PostBlockReason(ShipItem __0, ref string __result)
+        {
+            try
+            {
+                if (__result != null || __0 == null || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return;
+                var save = __0.GetComponent<SaveablePrefab>();
+                if (save != null && ItemOwnership.TryMissionSlot(save.instanceId, out _, out _))
+                    __result = "Mission cargo cannot be unbundled";
+                else if (FinancedCargoSync.Instance?.Blocks(__0) == true)
+                    __result = "Repay or sell the financed lumber first";
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[TentandPlankCompat] BlockReason: " + e.Message); }
         }
 
         private struct PlankState

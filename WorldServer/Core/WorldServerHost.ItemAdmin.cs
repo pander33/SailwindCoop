@@ -110,7 +110,7 @@ namespace SailwindCoop.WorldServer
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null,
             ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null,
-            ServerConfig cfgOverride = null)
+            ServerConfig cfgOverride = null, List<EconomyEngine.ShoreMove> plannedAshore = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -733,6 +733,7 @@ namespace SailwindCoop.WorldServer
             {
                 reservedPositions?.Add(newPos);
                 plannedMoves?.Add(CommitMove);
+                plannedAshore?.Add(new EconomyEngine.ShoreMove { Root = itemId, Pos = newPos, Rot = newRot, Subtree = subtree });
             }
             if (mode == "preview" && action == "set-owner" && blocked.Count == 0) plannedMoves?.Add(CommitOwner);
             if (mode == "preview" && action == "trash" && blocked.Count == 0) plannedTrash?.Add(NewTrashEntry(db, subtree, note));
@@ -795,6 +796,7 @@ namespace SailwindCoop.WorldServer
                     itemId, newPlacement, newVesselId, newParentId, newSceneKey,
                     newPos, newRot, clearNailed: true, subtree);
 
+                host.ReleaseHooks(subtree);
                 VesselRecord liveDst = null;
                 if (newVesselId != Guid.Empty) db.Vessels.TryGetValue(newVesselId, out liveDst);
                 Vector3 shoreOrigin = newPos;

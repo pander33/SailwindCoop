@@ -377,6 +377,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        internal void ReleaseHooks(IReadOnlyCollection<uint> items, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (_hooks.Count == 0 || items.Count == 0) return;
+            var moved = new HashSet<uint>(items);
+            List<KeyValuePair<string, HookAttachmentMsg>> gone = null;
+            foreach (var pair in _hooks)
+                if (pair.Value != null && (moved.Contains(unchecked((uint)pair.Value.HookId)) || moved.Contains(unchecked((uint)pair.Value.ItemId))))
+                    (gone ?? (gone = new List<KeyValuePair<string, HookAttachmentMsg>>())).Add(pair);
+            if (gone == null) return;
+            foreach (var pair in gone)
+            {
+                _hooks.Remove(pair.Key);
+                Broadcast(transport, peers, 0u, ModFeatures.HooksHangMore, pair.Value.CopyBond(false));
+            }
+            SaveHooks();
+        }
+
         // Client mods name a ship inside their own text keys, so renumbering finds it by the same
         // rule that pruning a deleted ship uses.
         internal void MoveBoatSlots(IReadOnlyDictionary<ushort, ushort> moved)

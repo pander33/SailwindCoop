@@ -29,6 +29,7 @@ namespace SailwindCoop
     [BepInDependency(Sync.BetterStovesCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.BetterStovesCompat.VittlesGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.BoatColorsCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.ShipyardExpansionRig.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.TentandPlankCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.SailorsKeepsakesCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.BetterFishingCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]

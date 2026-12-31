@@ -89,6 +89,47 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>Items an admin moved after the last checkpoint. The checkpoint still has them on their hooks.</summary>
+        internal readonly HashSet<uint> ReplayedItemMoves = new HashSet<uint>();
+
+        /// <summary>One root of an unloaded ship and the items inside it.</summary>
+        internal sealed class ShoreMove
+        {
+            internal uint Root;
+            internal Vector3 Pos;
+            internal Quaternion Rot;
+            internal List<uint> Subtree;
+        }
+
+        /// <summary>Puts all cargo of a ship ashore in one record: one disk flush and one receipt for any amount.</summary>
+        internal void CommitAdminItemsAshore(string operationId, string fingerprint, long nowUtcMs, IReadOnlyList<ShoreMove> moves)
+        {
+            lock (_txLock)
+            {
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write((byte)3); // subAction = MoveAshore
+                    w.Write(moves.Count);
+                    foreach (ShoreMove move in moves)
+                    {
+                        w.Write(move.Root);
+                        w.Write(move.Pos.x); w.Write(move.Pos.y); w.Write(move.Pos.z);
+                        w.Write(move.Rot.x); w.Write(move.Rot.y); w.Write(move.Rot.z); w.Write(move.Rot.w);
+                        w.Write(move.Subtree.Count);
+                        foreach (uint id in move.Subtree) w.Write(id);
+                    }
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminItemMove, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminItemMove(reader);
+                });
+            }
+        }
+
         private void ApplyAdminItemMove(BinaryReader br)
         {
             string operation = br.ReadString();
@@ -112,48 +153,30 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < descCount; i++) descIds[i] = br.ReadUInt32();
 
                 if (FindAdminReceipt(_db, operation) != null) return;
-
-                if (_db.Items.TryGetValue(rootId, out ItemRecord root) && root != null && root.Placement != ItemPlacementKind.Tombstone)
+                MoveItemTree(rootId, newPlacement, newVesselId, newParentId, newSceneKey, newPos, newRot, clearNailed, descIds, now);
+                RecordAdminReceipt(_db, operation, fingerprint);
+            }
+            else if (subAction == 3)
+            {
+                int count = br.ReadInt32();
+                if (count < 0 || count > 65536) throw new InvalidDataException("Invalid AdminItemMove ashore count.");
+                var moves = new ShoreMove[count];
+                for (int i = 0; i < count; i++)
                 {
-                    ClearBeltReference(_db, rootId);
-                    root.Placement = newPlacement;
-                    root.VesselId = newVesselId;
-                    root.ParentItemId = newParentId;
-                    root.HolderPlayerId = Guid.Empty;
-                    root.SlotKey = 0;
-                    root.SceneKey = newSceneKey ?? "";
-                    root.LocalPos = newPos;
-                    root.LocalRot = newRot;
-                    if (clearNailed) root.Nailed = false;
-                    root.ItemRevision++;
-                    root.LifecycleRevision++;
-                    root.LastTickUtcMs = now;
-                    root.LastConfirmedKind = newVesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
-                    root.LastConfirmedVesselId = newVesselId;
-                    root.LastConfirmedSceneKey = root.SceneKey;
-                    root.LastConfirmedPos = newPos;
-                    root.LastConfirmedRot = newRot;
-                }
-
-                for (int i = 0; i < descCount; i++)
-                {
-                    uint did = descIds[i];
-                    if (did == rootId) continue;
-                    if (_db.Items.TryGetValue(did, out ItemRecord child) && child != null && child.Placement != ItemPlacementKind.Tombstone)
+                    var move = moves[i] = new ShoreMove
                     {
-                        ClearBeltReference(_db, did);
-                        child.VesselId = newVesselId;
-                        child.HolderPlayerId = Guid.Empty;
-                        child.SlotKey = 0;
-                        child.SceneKey = "";
-                        child.ItemRevision++;
-                        child.LifecycleRevision++;
-                        child.LastTickUtcMs = now;
-                        child.LastConfirmedKind = newVesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
-                        child.LastConfirmedVesselId = newVesselId;
-                        child.LastConfirmedSceneKey = "";
-                    }
+                        Root = br.ReadUInt32(),
+                        Pos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                        Rot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                    };
+                    int size = br.ReadInt32();
+                    if (size < 0 || size > 65536) throw new InvalidDataException("Invalid AdminItemMove ashore descendant count.");
+                    move.Subtree = new List<uint>(size);
+                    for (int k = 0; k < size; k++) move.Subtree.Add(br.ReadUInt32());
                 }
+                if (FindAdminReceipt(_db, operation) != null) return;
+                foreach (ShoreMove move in moves)
+                    MoveItemTree(move.Root, ItemPlacementKind.WorldShore, Guid.Empty, 0u, "", move.Pos, move.Rot, true, move.Subtree, now);
                 RecordAdminReceipt(_db, operation, fingerprint);
             }
             else if (subAction == 2)
@@ -189,6 +212,55 @@ namespace SailwindCoop.WorldServer
             else
             {
                 throw new InvalidDataException("Unknown AdminItemMove subAction: " + subAction);
+            }
+        }
+
+        private void MoveItemTree(uint rootId, ItemPlacementKind placement, Guid vesselId, uint parentId, string sceneKey,
+            Vector3 pos, Quaternion rot, bool clearNailed, IReadOnlyList<uint> tree, long now)
+        {
+            if (_replayingWal)
+            {
+                ReplayedItemMoves.Add(rootId);
+                ReplayedItemMoves.UnionWith(tree);
+            }
+            var support = vesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
+            if (_db.Items.TryGetValue(rootId, out ItemRecord root) && root != null && root.Placement != ItemPlacementKind.Tombstone)
+            {
+                ClearBeltReference(_db, rootId);
+                root.Placement = placement;
+                root.VesselId = vesselId;
+                root.ParentItemId = parentId;
+                root.HolderPlayerId = Guid.Empty;
+                root.SlotKey = 0;
+                root.SceneKey = sceneKey ?? "";
+                root.LocalPos = pos;
+                root.LocalRot = rot;
+                if (clearNailed) root.Nailed = false;
+                root.ItemRevision++;
+                root.LifecycleRevision++;
+                root.LastTickUtcMs = now;
+                root.LastConfirmedKind = support;
+                root.LastConfirmedVesselId = vesselId;
+                root.LastConfirmedSceneKey = root.SceneKey;
+                root.LastConfirmedPos = pos;
+                root.LastConfirmedRot = rot;
+            }
+            for (int i = 0; i < tree.Count; i++)
+            {
+                uint did = tree[i];
+                if (did == rootId) continue;
+                if (!_db.Items.TryGetValue(did, out ItemRecord child) || child == null || child.Placement == ItemPlacementKind.Tombstone) continue;
+                ClearBeltReference(_db, did);
+                child.VesselId = vesselId;
+                child.HolderPlayerId = Guid.Empty;
+                child.SlotKey = 0;
+                child.SceneKey = "";
+                child.ItemRevision++;
+                child.LifecycleRevision++;
+                child.LastTickUtcMs = now;
+                child.LastConfirmedKind = support;
+                child.LastConfirmedVesselId = vesselId;
+                child.LastConfirmedSceneKey = "";
             }
         }
 

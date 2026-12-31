@@ -199,7 +199,7 @@ namespace SailwindCoop.WorldServer
             PortCatalogService portCatalogOverride = null,
             VesselCatalogService vesselCatalogOverride = null,
             ItemCatalogService itemCatalogOverride = null,
-            bool skipAdminBaseline = false)
+            bool skipAdminBaseline = false, List<Vector3> reservedPositions = null)
         {
             if (db == null || req == null) return AdminError("invalid");
             string mode = Field(req, "mode").Trim().ToLowerInvariant();
@@ -238,7 +238,7 @@ namespace SailwindCoop.WorldServer
                 case "vessel":
                     if (Field(req, "action").Trim().ToLowerInvariant() == "access" && (mode == "preview" || mode == "apply"))
                         return VesselAccessAdmin(db, host, cfg, req);
-                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
+                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline, reservedPositions: reservedPositions);
                 case "item":
                     return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline, cfgOverride: cfg);
                 case "sweep":
@@ -378,7 +378,8 @@ namespace SailwindCoop.WorldServer
             Row req,
             PortCatalogService portCatalogOverride = null,
             VesselCatalogService vesselCatalogOverride = null,
-            bool skipAdminBaseline = false, bool previewRidersMayTravel = false, bool bundleStep = false)
+            bool skipAdminBaseline = false, bool previewRidersMayTravel = false, bool bundleStep = false,
+            List<Vector3> reservedPositions = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -392,13 +393,13 @@ namespace SailwindCoop.WorldServer
                 if (host == null) return VesselRescue(db, null, req, ports, vesselCatalog, mode);
                 lock (host.WalTx.SyncRoot) return VesselRescue(db, host, req, ports, vesselCatalog, mode);
             }
-            // Unloading is planned from item rows and committed as several WAL records.
+            // Unloading is planned from item rows and committed before the hull, as a WAL record of its own.
             string cargoChoice = action == "trash" || action == "quarantine" || action == "purge"
                 ? Field(SubObj(req, "target") ?? new Row(), "cargo") : "";
             if (cargoChoice != "" && cargoChoice != "with" && cargoChoice != "ashore") return AdminError("invalid");
             if (cargoChoice == "ashore" && host != null && !System.Threading.Monitor.IsEntered(host.WalTx.SyncRoot))
                 lock (host.WalTx.SyncRoot)
-                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline, previewRidersMayTravel, bundleStep);
+                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline, previewRidersMayTravel, bundleStep, reservedPositions);
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply")
             {
@@ -782,7 +783,7 @@ namespace SailwindCoop.WorldServer
             }
             int cargoPortId = -1;
             string cargoPortName = "";
-            var unload = new List<Action<string, long>>();
+            var unload = new List<EconomyEngine.ShoreMove>();
             var unloadFacts = new List<string>();
             if (cargoChoice == "ashore" && items.Count != 0)
             {
@@ -790,14 +791,15 @@ namespace SailwindCoop.WorldServer
                 if (ports != null ? ports.TryGetPort(cargoPortId, out var cargoPort) : WorldPortCatalog.TryGetPort(cargoPortId, out cargoPort))
                     cargoPortName = cargoPort.Name;
                 var graph = ItemGraphAnalyzer.Build(db, ports, vesselCatalog, host?._liveMissionCargoItemIds, BuildOnlinePlayerSet(host));
-                var reserved = new List<Vector3>();
+                // Ships of one batch share the pier. A blocked ship takes no place on it.
+                var reserved = reservedPositions != null ? new List<Vector3>(reservedPositions) : new List<Vector3>();
                 foreach (uint root in items.Where(i => i.Value == 1).Select(i => i.Key).OrderBy(i => i))
                 {
                     var plan = ItemAdmin(db, host, new Row
                     {
                         ["mode"] = "preview", ["action"] = "move", ["id"] = root.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         ["target"] = new Row { ["kind"] = "port_pier", ["portId"] = cargoPortId, ["allBerths"] = true },
-                    }, ports, vesselCatalog, reservedPositions: reserved, sharedGraph: graph, plannedMoves: unload);
+                    }, ports, vesselCatalog, reservedPositions: reserved, sharedGraph: graph, plannedAshore: unload);
                     if (plan.ContainsKey("error")) { blocked.Add(Field(plan, "error")); continue; }
                     blocked.AddRange((string[])plan["blocked"]);
                     unloadFacts.Add(Field(plan, "fingerprint"));
@@ -826,6 +828,7 @@ namespace SailwindCoop.WorldServer
             };
             string fingerprint = ComputeSha256Fingerprint(signature);
             string expectedConfirm = purge ? ("PURGE " + boat) : (last ? boat.ToString() : "");
+            if (mode == "preview" && blocked.Count == 0) reservedPositions?.AddRange(unload.Select(m => m.Pos));
             if (mode == "preview")
                 return new Row
                 {
@@ -878,7 +881,10 @@ namespace SailwindCoop.WorldServer
             // Cargo goes first: an interrupted operation leaves it on the pier and the hull in place.
             void Unload()
             {
-                for (int i = 0; i < unload.Count; i++) unload[i](DeriveSubOperationId(op, i), nowUtcMs);
+                if (unload.Count == 0) return;
+                host.Economy.CommitAdminItemsAshore(DeriveSubOperationId(op, 0), fingerprint, nowUtcMs, unload);
+                host.ReleaseHooks(unload.SelectMany(m => m.Subtree).ToList());
+                foreach (var move in unload) host.RespawnItems(move.Subtree, null, move.Pos, removeOldFirst: true);
             }
             if (purge)
             {

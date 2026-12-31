@@ -92,6 +92,17 @@ namespace SailwindCoop.WorldServer
                 Replication.SendWithinHorizontalRadius(shore, ScopedReplicationService.DefaultShoreItemRadiusMeters, Send, includeJoiningPeers: true);
         }
 
+        // Lumber can be another crew's mission cargo or the security of a loan. Using it up would end neither.
+        internal bool MayRemove(ItemRequestMsg use, PlayerRecord actor, ItemRecord item) =>
+            use.IsPhysicalConsumption && !(TentAndPlankItems.UsesUp(item.PrefabIndex) &&
+                (item.MissionIndex >= 0 || ModCompat?.IsLoanLocked(item.ItemId) == true)) ||
+            Config.ItemOwnershipPolicy == ItemOwnershipPolicy.Open || Economy.CanUse(actor, item);
+
+        /// <summary>A moved item no longer hangs on a hook, and nothing hangs on a moved hook. Without this a player who joins
+        /// later hangs the item back on a hook that lies on the pier.</summary>
+        private void ReleaseHooks(IReadOnlyCollection<uint> moved) =>
+            ModCompat?.ReleaseHooks(moved, _transport, BuildActiveModCompatPeers());
+
         /// <summary>What one batch throws away. Holds what every item would otherwise read again.</summary>
         private sealed class TrashPlan
         {

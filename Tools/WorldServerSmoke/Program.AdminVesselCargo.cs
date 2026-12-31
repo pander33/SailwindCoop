@@ -89,6 +89,14 @@ internal static partial class Program
             host.Sessions.ById.Add(peer.SessionId, peer);
             host.Sessions.ByNetId.Add(peer.NetId, peer);
 
+            // An item and the hook it hangs on both go to the pier. Another ship keeps its hook.
+            peer.ModFeatures = ModFeatures.HooksHangMore;
+            var hanger = new ModCompatSenderContext { SessionId = 29, NetId = 2, IsPlaying = true, ModFeatures = ModFeatures.HooksHangMore };
+            HookAttachmentMsg Hang(int hook, int item) => new HookAttachmentMsg { Kind = HookAttachmentKind.Item, Attached = true, BoatIndex = v.BoatIndex,
+                HookId = hook, HookPrefab = 1, ItemId = item, ItemPrefab = 1 };
+            host.ModCompat.HandleModMessage(Hang(102, 100), hanger, null, null);
+            host.ModCompat.HandleModMessage(Hang(202, 200), hanger, null, null);
+
             var request = HideRequest(v, "trash", "ashore");
             var preview = host.RunPanelRpc(request);
             Assert((int)preview["cargoPortId"] == 16 && ((string)preview["cargoPortName"]).Length > 0, "nearest port gets the cargo");
@@ -97,7 +105,13 @@ internal static partial class Program
                 ["operationId"] = Guid.NewGuid().ToString("N") }), "error", "") == "conflict" && !v.IsStored &&
                 db.Items[100].VesselId == boat, "changed cargo is refused before anything moves");
             wire.Sent.Clear();
+            ulong before = db.LastOperationId;
             apply = RescueApply(host, request, host.RunPanelRpc(request));
+            Assert(db.LastOperationId == before + 2, "all cargo is one journal record, the hull is another");
+            var hooks = host.ModCompat.BuildBaselineMessages(~ModFeatures.None).Select(b => b.Message).OfType<HookAttachmentMsg>()
+                .Where(h => h.Kind == HookAttachmentKind.Item).ToList();
+            Assert(hooks.Count == 1 && hooks[0].HookId == 202, "a hook on the pier holds nothing");
+            Assert(wire.Sent.Any(s => s.Msg is HookAttachmentMsg h && !h.Attached && h.HookId == 102 && h.ItemId == 100), "players take the item off the hook");
             Vector3 dock = host.Ports.GetAllBerthsForPort(16)[0].ToBerth().PlayerDockPos;
             Assert(v.StorageKind == 3 && db.Items.Values.All(i => i.VesselId != boat), "the hidden hull is empty");
             Assert(db.Items[100].Placement == ItemPlacementKind.WorldShore && !db.Items[100].Nailed &&
@@ -112,6 +126,9 @@ internal static partial class Program
         using var replay = new WorldServerHost(world, new NullTransport(), cfg);
         Assert(replay.Database.Vessels[boat].StorageKind == 3 && replay.Database.Items[100].Placement == ItemPlacementKind.WorldShore &&
             replay.Database.Items[101].VesselId == Guid.Empty, "replay keeps the cargo ashore");
+        Assert(replay.ModCompat.BuildBaselineMessages(~ModFeatures.None).Select(b => b.Message).OfType<HookAttachmentMsg>()
+            .Where(h => h.Kind == HookAttachmentKind.Item).Select(h => h.HookId).SequenceEqual(new[] { 202 }),
+            "a crash after the move must not put the item back on its hook");
     }
 
     // A fresh batch unloads both boats, and the second one does not stack on the first.
@@ -145,6 +162,52 @@ internal static partial class Program
         Assert(a.StorageKind == 2 && b.StorageKind == 2 && ashore.Count == 4 &&
             ashore.All(i => i.Placement == ItemPlacementKind.WorldShore) && ashore.Select(i => i.LocalPos).Distinct().Count() == 4,
             "every crate has its own place on the pier");
+    }
+
+    // A crewmate may use up a plank whoever owns it, but not another crew's mission lumber.
+    private static void TestUsedUpMaterialOwnership(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "used-up-material", Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        var actor = new PlayerRecord { PlayerId = Guid.NewGuid(), CrewId = Guid.NewGuid() };
+        ItemRecord Item(int prefab, int mission, Guid crew) => new ItemRecord { ItemId = 5, PrefabIndex = prefab, MissionIndex = mission,
+            AccessMode = crew == Guid.Empty ? ItemAccessMode.Personal : ItemAccessMode.Crew, OwnerCrewId = crew,
+            OwnerPlayerId = crew == Guid.Empty ? Guid.NewGuid() : Guid.Empty };
+        var use = new ItemRequestMsg { Action = ItemAction.Consume, IsInteraction = true, RequestId = 1u };
+        var sale = new ItemRequestMsg { Action = ItemAction.Consume };
+        Assert(host.MayRemove(use, actor, Item(641, -1, Guid.Empty)) && host.MayRemove(use, actor, Item(645, -1, Guid.Empty)), "another player's plank and pallet");
+        Assert(!host.MayRemove(sale, actor, Item(641, -1, Guid.Empty)), "a sale still belongs to the owner");
+        Assert(!host.MayRemove(use, actor, Item(217, 2, Guid.NewGuid())), "another crew's mission lumber stays");
+        Assert(host.MayRemove(use, actor, Item(217, 2, actor.CrewId)), "the owner decides about its own cargo");
+        Assert(host.MayRemove(use, actor, Item(55, 2, Guid.NewGuid())), "food is eaten as before");
+        cfg.ItemOwnershipPolicy = ItemOwnershipPolicy.Open;
+        Assert(host.MayRemove(sale, actor, Item(641, -1, Guid.Empty)), "an open world checks nothing");
+    }
+
+    // A port with one berth has 40 places, so the second loaded ship does not fit. The preview must say so.
+    private static void TestVesselHideBatchPierRoom(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "hide-batch-room", Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        var db = host.Database;
+        var port = WorldPortCatalog.Ports.First(p => host.Ports.GetAllBerthsForPort(p.PortIndex).Count == 1);
+        VesselRecord Boat(float away, uint firstItem)
+        {
+            var v = db.AddStarterVessel(40, new Vector3(port.X + away, 0, port.Z));
+            for (uint id = firstItem; id < firstItem + 30; id++)
+                db.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 1, VesselId = v.VesselId, Placement = ItemPlacementKind.VesselDeck };
+            return v;
+        }
+        var a = Boat(20, 300);
+        var b = Boat(60, 400);
+        Assert((int)host.RunPanelRpc(HideRequest(a, "quarantine", "ashore"))["cargoPortId"] == port.PortIndex, "this port is the nearest");
+        foreach (var ship in new[] { a, b })
+            Assert(Blocks(host.RunPanelRpc(HideRequest(ship, "quarantine", "ashore"))).Length == 0, "either ship fits alone");
+        var preview = host.RunPanelRpc(new Row { ["entity"] = "batch", ["mode"] = "preview", ["action"] = "quarantine",
+            ["target"] = new Row { ["entity"] = "vessel", ["cargo"] = "ashore" },
+            ["ids"] = new List<object> { a.VesselId.ToString("N"), b.VesselId.ToString("N") } });
+        var rows = (List<Row>)preview["rows"];
+        Assert((int)preview["readyCount"] == 1 && rows.Count(r => ((string[])r["blocked"]).Contains("pier_full")) == 1, "one of the two has no room");
     }
 
     private static void TestVesselPurgeCargoChoice(string root)

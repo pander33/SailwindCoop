@@ -150,6 +150,10 @@ namespace SailwindCoop.Sync
             return entry.Message;
         }
 
+        // A hull put away within the debounce has no material left. The queued colour is still the last one chosen.
+        private static bool StillChosen(bool hullHere, Color? worn, BoatColorStateMsg msg) =>
+            !hullHere || worn.HasValue && Same(worn.Value, new Color(msg.R, msg.G, msg.B, msg.A));
+
         private static void SendDue(float now)
         {
             _flushScratch.Clear();
@@ -161,8 +165,9 @@ namespace SailwindCoop.Sync
                 if (msg == null) continue;
                 try
                 {
-                    var mat = MaterialOf(LocalKey(msg.Key));
-                    if (mat != null && Same(mat.color, new Color(msg.R, msg.G, msg.B, msg.A)) && CanSend)
+                    string local = LocalKey(msg.Key);
+                    var mat = MaterialOf(local);
+                    if (StillChosen(local != null, mat != null ? mat.color : (Color?)null, msg) && CanSend)
                         PaintDelivery.Send(msg, ModFeatures.BoatColors);
                 }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Send: " + e.Message); }

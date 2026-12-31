@@ -689,6 +689,8 @@ namespace SailwindCoop.WorldServer
                     }
                     Economy.ReplayedEntityPrunes.Clear();
                 }
+                ModCompat.ReleaseHooks(Economy.ReplayedItemMoves, null, null);
+                Economy.ReplayedItemMoves.Clear();
                 ModCompat.ReportStableScopeWarnings();
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))

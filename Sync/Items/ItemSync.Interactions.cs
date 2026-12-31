@@ -441,11 +441,10 @@ namespace SailwindCoop.Sync
             }
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
-            if (SessionGateway.IsDedicatedPlaying && !IsHandConsumable(item))
+            if (SessionGateway.IsDedicatedPlaying && !IsHandConsumable(item) && !TentandPlankCompat.UsesUp(e.PrefabIndex))
             {
-                // A plank nailed to the hull, an unpacked bundle or a cut pallet is not eaten from
-                // the hand, so the leader refuses the interaction form. Send the plain removal, which
-                // the server checks against the item's owner. A refused item comes back from the world.
+                // Not an item the leader accepts as used in place. The server checks the plain
+                // removal against the item's owner and does not answer a refusal.
                 if (SessionGateway.IsBubbleMember() && !_hostIds.Contains(e.InstanceId)) return;
                 SessionGateway.Send(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = e.InstanceId, PrefabIndex = e.PrefabIndex },
                     LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -453,11 +452,16 @@ namespace SailwindCoop.Sync
                 return;
             }
             SendRequest(e, ItemAction.Consume, reliable: true);
+            RememberUse(e);
             Remember("out consume #" + e.Index + " '" + item.name + "'");
         }
 
-        // The holder's own use of these items does not depend on who owns them.
         private static bool IsHandConsumable(ShipItem item) => item is ShipItemFood || item is ShipItemFishingHook;
+
+        // Physical use does not depend on who owns the item: food and hooks are used from the hand,
+        // Tent and Plank material where it lies. Another player's hand is refused before this check.
+        private static bool MayUseUp(ItemEntry entry, uint actor) =>
+            IsHandConsumable(entry.Item) ? entry.HolderNetId == actor : TentandPlankCompat.UsesUp(entry.PrefabIndex);
 
         /// <summary>
         /// A hammer (un)nailed a TARGET item locally (chosen by the local player's own pointer). The

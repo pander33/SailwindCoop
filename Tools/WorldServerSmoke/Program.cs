@@ -1046,6 +1046,8 @@ internal static partial class Program
             Test("Admin hide with cargo: stored together only on an explicit choice", () => TestVesselHideWithCargo(tempRoot));
             Test("Admin hide cargo ashore: pier unload, conflict, replay", () => TestVesselHideCargoAshore(tempRoot));
             Test("Admin hide batch cargo choice", () => TestVesselHideBatchCargo(tempRoot));
+            Test("Admin hide batch: ships share the places of one pier", () => TestVesselHideBatchPierRoom(tempRoot));
+            Test("Tent and Plank material is used up by anyone, mission lumber only by its crew", () => TestUsedUpMaterialOwnership(tempRoot));
             Test("Admin hide purge cargo choice", () => TestVesselPurgeCargoChoice(tempRoot));
             Test("Admin hide unload uses every berth of the port", () => TestVesselUnloadUsesAllBerths(tempRoot));
             Test("Admin workflow: ship table fields and sort", () => TestWorkflowShipTable(tempRoot));

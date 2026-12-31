@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
         {
             _ownShoreDrops.Assigned(bubble, epoch, leader);
             if (_deferredRejectedDrops.Count != 0) FlushDeferredRejectedDrops();
+            RetryRejectedUses();
         }
 
         public void NotifyPickup(GoPointer pointer, PickupableItem pickup)
@@ -504,7 +505,7 @@ namespace SailwindCoop.Sync
             // Access ownership and physical possession are independent. Never move or consume
             // another player's currently held copy (including the local leader's pointer).
             if (e.ParkedRemoteHand || (e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
-                (physicalConsume && (!IsHandConsumable(e.Item) || e.HolderNetId != actor)) ||
+                (physicalConsume && !MayUseUp(e, actor)) ||
                 (e.InventorySlot >= 0 && msg.Action != ItemAction.Inventory) ||
                 (msg.Action == ItemAction.Inventory && (msg.InventorySlot < -1 || msg.InventorySlot >= 5 ||
                     (msg.InventorySlot >= 0 && e.HolderNetId != actor))))

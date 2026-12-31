@@ -326,10 +326,7 @@ namespace SailwindCoop.WorldServer
                                 (action.Action == ItemAction.Consume || action.Action == ItemAction.Unseal)) return;
                             // A holder-generated use is distinct from the legacy one-way removal
                             // used by fallback sales and belt claims. The simulator checks its actual type.
-                            if (action.Action == ItemAction.Consume && !action.IsPhysicalConsumption &&
-                                Config.ItemOwnershipPolicy != ItemOwnershipPolicy.Open &&
-                                !Economy.CanUse(Database.Players[session.PlayerId], item))
-                                return;
+                            if (action.Action == ItemAction.Consume && !MayRemove(action, Database.Players[session.PlayerId], item)) return;
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);

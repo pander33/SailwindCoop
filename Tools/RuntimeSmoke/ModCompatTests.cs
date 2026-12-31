@@ -206,8 +206,21 @@ internal static class ModCompatTests
                 r.Name == "get_StagedPrefabIndices"), "the guard has no staged items to check");
         });
 
-        test("Planks, bundles and canvas packs used by a follower leave as an owner-checked removal", () =>
+        test("Planks, bundles and canvas packs are used up by any crewmate, whoever owns them", () => Program.WithRuntimeAssembly(dll =>
         {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var tent = dll.GetType("SailwindCoop.Sync.TentandPlankCompat", true);
+            var installed = tent.GetField("_syncEnabled", flags);
+            bool Used(int prefab) => (bool)tent.GetMethod("UsesUp", flags).Invoke(null, new object[] { prefab });
+            assert(!Used(641), "without the mod slot 641 may hold anything");
+            installed.SetValue(null, true);
+            try
+            {
+                assert(new[] { 217, 640, 641, 642, 644, 645 }.All(Used), "lumber, bundles, planks, canvas packs and pallets are used where they lie");
+                assert(!Used(643) && !Used(646) && !Used(216) && !Used(1), "poles and other items are not used up");
+            }
+            finally { installed.SetValue(null, false); }
+
             using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
             Mono.Cecil.MethodDefinition Method(string name) => items.Methods.Single(m => m.Name == name);
@@ -217,11 +230,57 @@ internal static class ModCompatTests
                 .OfType<Mono.Cecil.TypeReference>().Select(t => t.Name).ToList();
             assert(hand.Contains("ShipItemFood") && hand.Contains("ShipItemFishingHook"), "food and hooks are used from the hand");
             var notify = Calls(Method("NotifyConsume"));
-            int split = notify.IndexOf("IsHandConsumable"), plain = notify.IndexOf("Send"), interaction = notify.IndexOf("SendRequest");
-            assert(split >= 0 && plain > split && interaction > plain, "a nailed plank is still sent as a hand interaction the leader refuses");
-            assert(items.Methods.Any(m => m.HasBody && m.Name != "NotifyConsume" && Calls(m).Contains("IsHandConsumable")),
-                "sender and leader must share one rule");
+            int plain = notify.IndexOf("Send"), interaction = notify.IndexOf("SendRequest");
+            assert(notify.IndexOf("UsesUp") >= 0 && notify.IndexOf("UsesUp") < plain && interaction > plain &&
+                notify.IndexOf("RememberUse") > interaction, "a plank must go as a use, which the server does not check against its owner");
+            var leader = Calls(Method("MayUseUp"));
+            assert(leader.Contains("IsHandConsumable") && leader.Contains("UsesUp") &&
+                items.Methods.Any(m => m.HasBody && Calls(m).Contains("MayUseUp")), "the leader must accept what the sender sends");
+            assert(Method("OnServerItemRequestRejected").Body.Instructions.Any(i => i.Operand is Mono.Cecil.FieldReference f && f.Name == "_itemUses") &&
+                Calls(Method("RetryRejectedUses")).Contains("Send"), "a use refused during a handover is sent again");
+
+            var retry = Method("RetryRejectedUses").Body.Instructions;
+            assert(retry.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && ((Mono.Cecil.FieldReference)i.Operand).Name == "_consumingItem") &&
+                retry.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && ((Mono.Cecil.FieldReference)i.Operand).Name == "_consumeRefresh"),
+                "the new leader must mark the item as consumed, or no despawn is sent");
+
+            var next = dll.GetType("SailwindCoop.Sync.ItemSync", true).GetMethod("NextUseStep", flags);
+            string Step(bool settled, bool rejected, bool back, bool taken, bool leader, bool ready) =>
+                next.Invoke(null, new object[] { settled, rejected, back, taken, leader, ready }).ToString();
+            assert(Step(false, true, true, false, false, true) == "Resend", "a copy sent again by the new leader must not cancel the use");
+            assert(Step(false, true, true, false, false, false) == "Wait", "the use waits for its next try");
+            assert(Step(false, true, true, true, false, true) == "Done", "a copy somebody has taken is left alone");
+            assert(Step(false, false, true, false, false, true) == "Wait", "an unanswered use is not sent twice");
+            assert(Step(false, true, true, false, true, true) == "Destroy", "a player who became the leader finishes the use");
+            assert(Step(false, false, true, false, true, true) == "Destroy", "a use sent just before the promotion gets no answer and must not be lost");
+            assert(Step(false, false, true, true, true, true) == "Done", "the new leader also leaves a taken copy alone");
+            assert(Step(false, true, true, false, true, false) == "Wait", "the new leader waits for the end of the handover");
+            assert(Step(false, true, false, false, true, false) == "Wait", "the new leader waits for the item to come back");
+            assert(Step(true, true, true, false, true, true) == "Done", "a removed item or a passed deadline ends the use");
+        }));
+
+        test("Shipyard Expansion loads before the co-op plugin, which keeps its part template", () =>
+        {
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            assert(plugin.MainModule.GetType("SailwindCoop.Plugin").CustomAttributes.Any(a => a.AttributeType.Name == "BepInDependency" &&
+                System.Text.Encoding.ASCII.GetString(a.GetBlob()).Contains("com.nandbrew.shipyardexpansion")), "the order must not rest on the alphabet");
         });
+
+        test("Boat Colors sends the last colour of a hull put away before the delay ends", () => Program.WithRuntimeAssembly(dll =>
+        {
+            var type = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
+            var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
+            object msg = Activator.CreateInstance(packet);
+            packet.GetField("R").SetValue(msg, 1f);
+            packet.GetField("A").SetValue(msg, 1f);
+            var chosen = type.GetMethod("StillChosen", BindingFlags.Static | BindingFlags.NonPublic);
+            var color = Nullable.GetUnderlyingType(chosen.GetParameters()[1].ParameterType);
+            object Color(float r, float g) => Activator.CreateInstance(color, r, g, 0f, 1f);
+            bool Sent(bool hull, object worn) => (bool)chosen.Invoke(null, new[] { hull, worn, msg });
+            assert(Sent(false, null), "the colour stayed only with the player who chose it");
+            assert(Sent(true, Color(1f, 0f)), "a worn colour is sent");
+            assert(!Sent(true, Color(0f, 1f)) && !Sent(true, null), "a replaced colour is not sent");
+        }));
 
         test("The missing item message comes before the general scene start timeout", () => Program.WithRuntimeAssembly(dll =>
         {

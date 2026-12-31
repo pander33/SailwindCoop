@@ -13,7 +13,7 @@ All notable user-facing changes are documented in this file.
 - **Automatic sleep safety braking:** shared sea sleep immediately slows down near land or other vessels (`8×` / `4×` / `2×`), during heavy storms or flooding (`4×` with full Crest waves), in VR or open menus (`4×`), during vessel handovers (`1×`), or when a bubble leader's CPU cannot sustain `16×`. Storm and proximity exits use hysteresis and step back up smoothly.
 - **Server & client sleep tuning:** added optional `server.config.json` keys `MaxSeaSleepRate` (default `16`, up to `24`; set `4` for legacy pacing), `MinSeaSleepRate` (default `4`), and `EnableAdaptiveSleepPacing` (default `true`), plus client BepInEx setting `[Coop] SleepRenderShedding` (default `true`). Server logs now record `[SleepWarp]` transitions and `server.status.json` exposes `sleepWarpMode` and `sleepWarpRate`.
 - **Mod compatibility:** planks, bundles and canvas packs from Tent and Plank are now used up when a crewmate uses them, two ships of the same model keep separate Boat Colors paint, Hanging Hammocks keep their rope length after a server restart, and Towable Boats and Shipyard Expansion work after returning to the main menu. Joining waits for modded items such as the Viking Horn to load.
-- **Protocol 157:** update the Dedicated server, host, and all clients together.
+- **Protocol 158:** update the Dedicated server, host, and all clients together.
 
 ## [0.20.2] - 2026-12-29
 

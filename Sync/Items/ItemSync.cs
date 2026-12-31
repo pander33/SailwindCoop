@@ -1976,6 +1976,7 @@ namespace SailwindCoop.Sync
             }
             if (isMember) RetryPendingItemStates();
             if (_deferredRejectedDrops.Count != 0) FlushDeferredRejectedDrops();
+            RetryRejectedUses();
             if ((isMember || isLeader) && _pendingBootstrapMemberships.Count != 0) RetryPendingBootstrapMemberships();
             FlushBootstrapMembershipReconcile();
             if (isMember && _cargoAfterAuthor.Count != 0) SendCargoAfterAuthor();

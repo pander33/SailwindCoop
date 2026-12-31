@@ -435,6 +435,7 @@ namespace SailwindCoop.WorldServer
             var brokenOnlyById = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var blocked = new List<string>();
             int readyCount = 0, cargoItems = 0, cargoForeign = 0, cargoMissions = 0;
+            var pierPlaces = new List<Vector3>();
 
             void PreviewTarget(string tid)
             {
@@ -449,7 +450,8 @@ namespace SailwindCoop.WorldServer
                     ["note"] = note,
                     ["target"] = targetObj,
                 };
-                Row subPrev = DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline: true);
+                Row subPrev = DispatchBuiltInAdminRpc(db, host, cfg, subReq, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride,
+                    skipAdminBaseline: true, reservedPositions: pierPlaces);
                 if (subPrev.TryGetValue("error", out object errObj))
                 {
                     string errStr = Convert.ToString(errObj) ?? "invalid";
