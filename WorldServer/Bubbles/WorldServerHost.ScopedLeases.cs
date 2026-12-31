@@ -503,12 +503,14 @@ namespace SailwindCoop.WorldServer
                                 (fresh ? member.HasFailedScopedBoat(vessel) : member.IsScopedBoatBackedOff(vessel, nowMs)))
                                 yieldedLeaders.Add(netId);
                     }
-                    EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+                    NotePrepareTimeout(old.BoatIndex, candidate, yields: true);
+                    EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex + " on " + SanitizeForLog(candidate.PlayerName) +
                         "; closing that authority offer and choosing a ready leader.");
                     return;
                 }
             }
-            EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+            NotePrepareTimeout(old.BoatIndex, candidate, yields: false);
+            EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex + " on " + SanitizeForLog(candidate.PlayerName) +
                 "; pausing offers for that boat while its leader keeps the other vessels.");
         }
 

@@ -714,6 +714,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (RequiresScopedAuthorityV1) ForgetScopedLease(boatIndex);
                 Handovers.CancelBoat(boatIndex);
+                NoteBoatLeader(boatIndex, "", 0u, 0u, targetState.ToString());
                 if (!Database.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null) return;
                 if (vr.SimState == VesselSimState.Simulated && targetState == VesselSimState.Parked)
                     ObserveIncident(vr, parked: true);
@@ -906,6 +907,8 @@ namespace SailwindCoop.WorldServer
                     foreach (ushort skippedIdx in coldSkipped) sentSet.Remove(skippedIdx);
                 coldBoatIndicesByBubbleId[kv.Key] = sentSet;
             }
+
+            NoteLeaders(step.Transitions);
 
             // Pass 1: Emit BubbleAssign for every changed bubble before any compat/sidecar/baseline messages.
             var encounterProducerGained = new HashSet<uint>();

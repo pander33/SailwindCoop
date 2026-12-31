@@ -307,6 +307,7 @@ internal static partial class Program
         Test("Dedicated peer manifests cannot resurrect retired items; admin moves publish only after WAL", () => TestItemRetirementAndAdminMove(tempRoot));
         Test("Contents of a despawned crate stay reachable where the crate was", () => TestDespawnedCrateReleasesContents(tempRoot));
         Test("The item repair tool changes only what the deck cache bug damaged", TestWorldItemRepairPlan);
+        Test("Diagnostics name why an item disappeared and who simulates a ship", () => TestWorldDiagnostics(tempRoot));
         Test("Dedicated deck manifest relays retain hull pose without masquerading as server body restores", () => TestDedicatedDeckManifestRelay(tempRoot));
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));

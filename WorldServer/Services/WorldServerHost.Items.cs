@@ -961,7 +961,8 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso, bool durableFormerLeader = false)
+        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso, bool durableFormerLeader = false,
+            WorldClientSession remover = null, string cause = null)
         {
             if (dso == null)
                 return false;
@@ -987,6 +988,7 @@ namespace SailwindCoop.WorldServer
                     return false;
                 ForgetPublicHandSample(rec.HolderPlayerId, iid);
                 long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                NoteLeaderRemoval(stateBubble, rec, remover, cause);
                 if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, wallNowMs);
                 else
                 {

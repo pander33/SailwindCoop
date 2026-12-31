@@ -381,7 +381,7 @@ namespace SailwindCoop.WorldServer
                 // Ordinary removals need their own WAL entry. Sales are durable
                 // only together with the seller's matching wallet change.
                 var remove = late.Removal;
-                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: !remove.WalletTrade)) return true;
+                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: !remove.WalletTrade, remover: cut.Former)) return true;
                 MarkFormerLeaderItemChanged(late.Id);
                 foreach (uint netId in bubble.MemberNetIds)
                     if (_sessionsByNetId.TryGetValue(netId, out var peer)) SendItemMessageToPeer(peer, remove, null);

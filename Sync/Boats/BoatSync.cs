@@ -27,6 +27,7 @@ namespace SailwindCoop.Sync
             public bool HaveLast;
             public bool HaveSent;
             public BoatPauseSnapshot PauseSnapshot;
+            public FrozenBodyWatch Frozen;
         }
 
         // Engaged can also mean a local freeze awaiting the next leader. Only actual
@@ -358,10 +359,12 @@ namespace SailwindCoop.Sync
                 if (!CanSimulateBoat(hb.Index) || IsHandoverAwaitingSnapshot(hb.Index) || hb.Boat == null || ShipyardSync.Suspended(hb.Index))
                 {
                     hb.HaveLast = hb.HaveSent = false;
+                    hb.Frozen = default;
                     continue;
                 }
 
                 if (hb.Rb == null) hb.Rb = FindBody(hb.Boat);
+                if (!paused) ReportFrozenBody(hb, unscaledNow);
                 Vector3 real = LogicalRealPosition(hb.Boat, hb.Rb);
                 Quaternion rot = hb.Boat.rotation;
                 Vector3 diffVel = Vector3.zero;
@@ -424,6 +427,27 @@ namespace SailwindCoop.Sync
                 _outboundMsg.SimWaveYmm = BoatStateMsg.EncodeSimWaveY(OceanSurfaceEvaluator.GetLastSimWaveY(hb.Index));
                 EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.Unreliable);
             }
+        }
+
+        private static void ReportFrozenBody(HostBoat hb, float now)
+        {
+            if (hb.Rb == null) return;
+            bool dock = MooringSync.HoldsDockBody(hb.Rb), frozen = hb.Rb.isKinematic;
+            var horizon = frozen ? hb.Rb.GetComponentInChildren<BoatHorizon>(true) : null;
+            // The game itself stops every other ship while the player sleeps, and the player's own one in a shipyard.
+            // That time proves nothing: it neither starts a freeze nor ends one.
+            if (horizon != null && (GameState.currentBoat == horizon.transform ? (bool)GameState.currentShipyard : GameState.sleeping)) return;
+            if (!hb.Frozen.Observe(frozen, now, dock ? FrozenBodyWatch.DockLimit : FrozenBodyWatch.Limit, out bool ended, out float seconds)) return;
+            string boat = "[BoatSync] Boat #" + hb.Index;
+            if (ended)
+            {
+                Plugin.Logger.LogInfo(boat + " moves again after " + seconds.ToString("0.0") + " s without physics.");
+                return;
+            }
+            var items = hb.Rb.GetComponent<BoatLocalItems>();
+            Plugin.Logger.LogWarning(boat + " is simulated here, but its physics has been off for " + seconds.ToString("0.0") +
+                " s: hold=" + VesselBodyHoldTable.Instance.GetOwner(hb.Rb) + " dock=" + dock + " recovering=" + GameState.recovering +
+                " itemsReady=" + (items == null || items.SafeToEnableBoatPhysics()) + " close=" + (horizon != null ? horizon.closeToPlayer.ToString() : "?"));
         }
 
         // Client: receive/apply boat poses

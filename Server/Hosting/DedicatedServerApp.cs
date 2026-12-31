@@ -135,6 +135,8 @@ namespace SailwindCoop.Server
                             {
                                 host.History = new WorldEventHistory(Path.Combine(configDir, "logs", "world-history",
                                     WorldEventHistory.FileNameFor(host.Database.WorldId) + ".jsonl"), logger.Warn);
+                                host.Diagnostics = new WorldEventHistory(Path.Combine(configDir, "logs", "world-diagnostics",
+                                    WorldEventHistory.FileNameFor(host.Database.WorldId) + ".jsonl"), logger.Warn);
                                 host.SupportTickets = new SupportTicketStore(Path.Combine(configDir, "logs", "support-tickets"), logger.Warn);
                             }
                             if (host.Config.UnknownModPolicyProblem.Length > 0)

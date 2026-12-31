@@ -337,7 +337,7 @@ namespace SailwindCoop.WorldServer
                                     // The promoted holder destroyed its only copy before election.
                                     // Apply the usual leader despawn only while it still owns this hand.
                                     var removal = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = action.InstanceId };
-                                    if (HandleBubbleLeaderDespawnObject(dualBubble, removal))
+                                    if (HandleBubbleLeaderDespawnObject(dualBubble, removal, cause: "consumed"))
                                     {
                                         MarkFormerLeaderItemChanged(item.ItemId);
                                         PublishItemUpdate(removal);

@@ -52,12 +52,18 @@ namespace SailwindCoop.WorldServer
         internal void Append(string kind, Guid vessel, ushort boat, Guid player, string name, string text)
         {
             if (_suppressRecording) return;
-            var row = new Row { ["utcMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["kind"] = kind };
+            var row = new Row { ["kind"] = kind };
             if (vessel != Guid.Empty) row["vesselId"] = vessel.ToString("N");
             if (boat != 0) row["boat"] = (int)boat;
             if (player != Guid.Empty) row["playerId"] = player.ToString("N");
             if (!string.IsNullOrEmpty(name)) row["name"] = OneLine(name);
             if (!string.IsNullOrEmpty(text)) row["text"] = OneLine(text);
+            Append(row);
+        }
+
+        internal void Append(Row row)
+        {
+            row["utcMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             _waiting.Add(SimpleJson.SerializeObject(row, false));
             if (_waiting.Count > MaxWaiting) _waiting.RemoveRange(0, _waiting.Count - MaxWaiting);
         }

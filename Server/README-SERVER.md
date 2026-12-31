@@ -486,7 +486,7 @@ Signal Flares works through `RequiredModGuids` (and `ShareMods` when `AutoRequir
 
 The in-game **F8 -> Settings -> DIAGNOSTICS -> Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
 
-Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, `[SleepWarp]` speed transitions, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`), including `sleepWarpMode` and `sleepWarpRate`.
+Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, `[SleepWarp]` speed transitions, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`), including `sleepWarpMode` and `sleepWarpRate`. Why each item disappeared and which player simulated each ship is kept in `logs/world-diagnostics/<world id>.jsonl` (up to 4 MB plus one `.prev` copy).
 
 When running interactively in a terminal (`!Console.IsInputRedirected`), type any of the following commands at stdin:
 

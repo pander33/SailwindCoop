@@ -1198,6 +1198,7 @@ internal static partial class Program
             EmbeddedRelayLifetimeTests.Run(Test);
             EmbeddedRelayIntegrationTests.Run(Test, WithRuntimeAssembly);
             M9ClientTelemetryTests.Run(Test);
+            Test("a simulated ship without physics is reported once per freeze", TestFrozenBodyWatch);
             M4OwnerControlsTests.Run(Test);
             VirtualCrewProfileFileTests.Run(Test);
             TunnelTests.Run(Test);

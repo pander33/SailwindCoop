@@ -25,7 +25,8 @@ internal static partial class Program
         {
             Assert(wire.Start("127.0.0.1", 0, 16), "UDP bind");
             int port = wire.BoundPort;
-            using var host = new WorldServerHost(dir, wire, cfg);
+            string diagnostics = Path.Combine(root, "former-leader-log", "diagnostics.jsonl");
+            using var host = new WorldServerHost(dir, wire, cfg) { Diagnostics = new WorldEventHistory(diagnostics, null) };
             using var a = new TestUdpClient();
             using var b = new TestUdpClient();
             JoinInteractiveClient(host, port, cfg, a, "Alpha", Pick);
@@ -107,6 +108,9 @@ internal static partial class Program
             Assert(host.Database.Items[4200].LifecycleRevision == 2 &&
                 host.Database.Items[4201].LocalPos != host.Database.Items[4202].LocalPos,
                 "the late removal and first move commit once");
+            host.TickDiagnostics(host.ClockMs + WorldServerHost.RemovalVerdictMs + 6000L);
+            var removed = HistoryRows(diagnostics).Single(r => (string)r["kind"] == "item_removed" && Convert.ToInt64(r["itemId"]) == 4200);
+            Assert(SimpleJson.GetString(removed, "leader", "") == formerSession.PlayerName, "the log names the player who removed the item, not the new leader");
             PumpUntilAll(() => leader.ReceivedAll.OfType<DespawnObjectMsg>().Any(x => x.InstanceId == 4200) &&
                 former.ReceivedAll.OfType<DespawnObjectMsg>().Any(x => x.InstanceId == 4200) &&
                 former.ReceivedAll.OfType<ItemStateMsg>().Any(x => x.InstanceId == 4201 && x.Pos.x == 4), 5000, host, a, b);

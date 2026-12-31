@@ -290,8 +290,11 @@ namespace SailwindCoop.WorldServer
                 () => IsCurrentTradeSession(session)); }
             finally { foreach (var item in selected) item.Busy = false; }
             if (applied)
+            {
                 foreach (var row in rows)
                     _tradeItems.RemoveAll(t => t.Row == row && (payment.Sale || !t.Sale));
+                if (payment.Sale) NoteItemsSold(rows, session);
+            }
             else if (!payment.Sale)
                 retireUnpaid = true;
             return true;

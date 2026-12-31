@@ -19,6 +19,7 @@ All notable user-facing changes are documented in this file.
 - **Mod compatibility:** planks, bundles and canvas packs from Tent and Plank are now used up when a crewmate uses them, two ships of the same model keep separate Boat Colors paint, Hanging Hammocks keep their rope length after a server restart, and Towable Boats and Shipyard Expansion work after returning to the main menu. Joining waits for modded items such as the Viking Horn to load.
 - **Cargo and hung items stay where you left them:** crates left on a pier no longer jump away or sink when another player sails off, and items on a ship's deck and hooks keep their places after others sail out of range and come back. The same applies to hooks, lamps and other wall items ashore.
 - **Crate contents and shared drinks:** items stored in a crate no longer become unreachable when the crate itself is removed, and taking quick sips while sailing with others is no longer refused with "The item is not ready to use".
+- **Easier troubleshooting (server admins):** the Dedicated server now notes why an item disappeared and which player simulated each ship in `logs/world-diagnostics/`. The file is limited to 4 MB plus one older copy. A player's own log now says when a ship they simulate loses its physics.
 - **Protocol 158:** update the Dedicated server, host, and all clients together.
 
 ## [0.20.2] - 2026-12-29

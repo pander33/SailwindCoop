@@ -810,6 +810,7 @@ namespace SailwindCoop.WorldServer
             TickAdminObjectEditor(clockNow);
             TickCrewRoster();
             TickHistory(clockNow);
+            TickDiagnostics(clockNow);
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
             ExpireShelfHolds(logicNowMs);
@@ -1335,6 +1336,7 @@ namespace SailwindCoop.WorldServer
             if (ModApi != null) Release(() => ModApi.ServerPluginDeltaEmitted -= BroadcastServerPluginDelta);
             Release(DetachTransportEvents);
             if (!crash) Release(CloseHistory);
+            if (!crash) Release(CloseDiagnostics);
             Release(() => Storage?.Dispose());
             Release(() => (_transport as IDisposable)?.Dispose());
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
