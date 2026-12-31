@@ -552,18 +552,42 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] PostLegacyLampHookMove: " + e.Message); }
         }
 
-        private static bool PreDestroy(ShipItem __instance, out List<ShipItem> __state)
+        private struct DestroyBefore
         {
-            __state = null;
+            public List<ShipItem> StoveFuel;
+            public bool LocalCachePack;
+            public bool HasEvictionPosition;
+            public Vector3 EvictionRealPos;
+        }
+
+        private static bool PreDestroy(ShipItem __instance, out DestroyBefore __state)
+        {
+            __state = default(DestroyBefore);
             try
             {
                 var sync = ItemSync.Instance;
+                // ShipItem.DestroyItem() calls ExitBoat(), which overwrites parentObject == -2 with -1
+                // and reparents unparented WorldShore items to FloatingOriginManager.instance.transform.
+                // Capture both the BoatLocalItems cache-pack marker (-2 / -3 in blackout) and any
+                // pre-ExitBoat origin-shifted eviction pose before vanilla mutates them.
+                bool warehouseSale = _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item);
+                bool sinkingPackWindow = (GameState.recovering || Debugger.debugRecoveryFlag) && GameState.eyesFullyClosed;
+                bool localCachePack = !warehouseSale && ItemDisappearancePolicy.IsNativeCacheParent(
+                    PatchParentObject(__instance), sinkingPackWindow);
+                __state.LocalCachePack = localCachePack;
+                if (localCachePack) return true;
+                if (ReferenceEquals(__instance, _nativeRangeEvictionItem) && sync != null &&
+                    sync.TryCapturePreDestroyEvictionPos(__instance, out Vector3 evictionRealPos))
+                {
+                    __state.HasEvictionPosition = true;
+                    __state.EvictionRealPos = evictionRealPos;
+                }
                 if (!InteractionContext.Suppressed && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
                     GameState.playing && !GameState.currentlyLoading && SessionGateway.IsBubbleLeader())
                     sync?.WakeSupportedItems(__instance);
                 if (__instance is ShipItemStove stove && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
                     (_nativeItemRangeEvictionBound || InteractionContext.HasInput || _warehouseSale != null))
-                    __state = sync?.CaptureStoveFuelDestruction(stove);
+                    __state.StoveFuel = sync?.CaptureStoveFuelDestruction(stove);
                 if (__instance is ShipItemLampHook hook) sync?.ReleaseLegacyHookOccupant(hook);
                 return true;
             }
@@ -860,7 +884,7 @@ namespace SailwindCoop.Sync
             finally { _nativeRangeEvictionItem = previous; }
         }
 
-        private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal, List<ShipItem> __state)
+        private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal, DestroyBefore __state)
         {
             if (!__runOriginal) return;
             bool warehouseSale = _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item);
@@ -868,9 +892,10 @@ namespace SailwindCoop.Sync
             try
             {
                 ItemSync.Instance?.ObserveCompletedItemDestruction(__instance,
-                    ReferenceEquals(__instance, _nativeRangeEvictionItem), _nativeItemRangeEvictionBound,
-                    warehouseSale || InteractionContext.HasInput);
-                ItemSync.Instance?.ObserveDestroyedStoveFuel(__state);
+                    ReferenceEquals(__instance, _nativeRangeEvictionItem), __state.LocalCachePack && !warehouseSale,
+                    _nativeItemRangeEvictionBound, warehouseSale || InteractionContext.HasInput,
+                    __state.HasEvictionPosition, __state.EvictionRealPos);
+                ItemSync.Instance?.ObserveDestroyedStoveFuel(__state.StoveFuel);
             }
             catch (Exception ex) { WarnPatch("[ItemPatches] Record native item destruction: " + ex.Message); }
         }
@@ -997,6 +1022,12 @@ namespace SailwindCoop.Sync
         {
             var sv = item != null ? item.GetComponent<SaveablePrefab>() : null;
             return sv != null ? sv.instanceId : 0;
+        }
+
+        private static int PatchParentObject(ShipItem item)
+        {
+            var sv = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return sv != null ? sv.GetParentObject() : 0;
         }
 
         private static int PatchGoodIndex(Good good)

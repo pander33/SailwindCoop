@@ -6,16 +6,44 @@ namespace SailwindCoop.Sync
     internal enum ItemResultSection { Identity, CreatedState, Changed, Hull, Rainbow, Weather, Consumed, RejectedCreation }
     internal enum ItemApplyStatus { Applied, Pending, Fault }
 
-    internal enum ItemDisappearance { Unknown, RangeEviction, NativeDestruction, PrivateBelt }
+    internal enum ItemDisappearance { Unknown, RangeEviction, NativeDestruction, PrivateBelt, LocalCachePack }
 
     internal static class ItemDisappearancePolicy
     {
+        // BoatLocalItems sets SaveablePrefab.parentObject to -2 when packing a boat's deck items
+        // out of range (>1000 m) and -3 when caching items on sinking. ShipItem.ProcessSaveable
+        // destroys -2 unconditionally, but only destroys -3 during (recovering || debugRecoveryFlag)
+        // && eyesFullyClosed; surviving salvaged items in the water retain parentObject == -3 until
+        // re-embarking and must still retire normally when eaten, sold, or consumed.
+        internal static bool IsNativeCacheParent(int parentObject, bool sinkingPackWindow)
+            => parentObject == -2 || (parentObject == -3 && sinkingPackWindow);
+
         internal static ItemDisappearance FromNativeDestroy(bool rangeEviction, bool rangeHookBound, bool gameplayRemoval)
-            => rangeEviction ? ItemDisappearance.RangeEviction :
+            => FromNativeDestroy(rangeEviction, localCachePack: false, rangeHookBound, gameplayRemoval);
+
+        internal static ItemDisappearance FromNativeDestroy(bool rangeEviction, bool localCachePack, bool rangeHookBound, bool gameplayRemoval)
+            => localCachePack ? ItemDisappearance.LocalCachePack :
+                rangeEviction ? ItemDisappearance.RangeEviction :
                 rangeHookBound || gameplayRemoval ? ItemDisappearance.NativeDestruction : ItemDisappearance.Unknown;
 
         internal static bool RetiresSharedIdentity(bool leader, ItemDisappearance cause)
             => leader && (cause == ItemDisappearance.NativeDestruction || cause == ItemDisappearance.PrivateBelt);
+
+        // A bubble leader must never publish a passive spawn or downgrade a boat-supported item
+        // to CoordFrame.World for a vessel outside its simulated bubble (e.g. a Prewarming hull
+        // whose BoatLocalItems unpacked at <=1000 m).
+        internal static bool CanAuthorPassiveBoatSpawn(bool dedicatedActive, ushort supportBoat, ushort noBoat, bool simulatedBoat)
+            => !dedicatedActive || supportBoat == noBoat || simulatedBoat;
+
+        // Unparented WorldShore items (item.transform.parent == null) do not translate during
+        // FloatingOriginManager.NewShift, while their itemRigidbody (child of _shifting world)
+        // does. Once outOfRange suppresses ItemRigidbody.FixedUpdate's copy back to item.transform,
+        // itemRigidbody remains the only origin-shifted world pose.
+        internal static bool ShouldUseShiftedWorldProxy(bool usePlayerFrame, bool held, bool sold,
+            bool onBoat, bool hasVisualParent, bool proxyEnabled, bool proxyShiftedByOrigin, bool outOfRange,
+            bool inBox, bool inSlot, bool inStove, bool attached)
+            => !usePlayerFrame && !held && sold && !onBoat && !hasVisualParent &&
+               proxyEnabled && proxyShiftedByOrigin && outOfRange && !inBox && !inSlot && !inStove && !attached;
 
         internal static bool SpawnNotOlder(uint revision, long tick, uint minimumRevision, long minimumTick)
             => revision > minimumRevision || (revision == minimumRevision && tick >= minimumTick);

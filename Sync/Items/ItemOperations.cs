@@ -857,8 +857,11 @@ namespace SailwindCoop.Sync
             // Use the game's unseal staging offset so the proxy can initialize away from the deck.
             if (stageCrateItem) pos += UnityEngine.Vector3.up * 100.5f;
             UnityEngine.Transform boat = !stageCrateItem && state.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(state.BoatIndex) : null;
-            var go = boat != null
-                ? UnityEngine.Object.Instantiate(directory[state.PrefabIndex], pos, rot, boat)
+            UnityEngine.Transform spawnParent = boat != null
+                ? boat
+                : (!stageCrateItem && FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+            var go = spawnParent != null
+                ? UnityEngine.Object.Instantiate(directory[state.PrefabIndex], pos, rot, spawnParent)
                 : UnityEngine.Object.Instantiate(directory[state.PrefabIndex], pos, rot);
             ShipItem item;
             try

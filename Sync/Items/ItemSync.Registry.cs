@@ -93,8 +93,24 @@ namespace SailwindCoop.Sync
             }
             var effective = DedicatedItemPolicy.ResolveCrateRoot(item, CrateIdOf,
                 id => _byInstanceId.TryGetValue(id, out var parent) ? parent.Item : null);
-            var boat = LocalHand(effective) ? LocalPlayerBoat() : ItemSupportBoat(effective);
-            return boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (LocalHand(effective))
+            {
+                var handBoat = LocalPlayerBoat();
+                return handBoat != null ? BoatLocator.IndexOf(handBoat) : BoatLocator.NoBoat;
+            }
+            var boat = ItemSupportBoat(effective);
+            ushort index = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (index == BoatLocator.NoBoat)
+            {
+                // On the frame BoatLocalItems.SpawnCachedItems() runs SaveablePrefab.Load,
+                // currentActualBoat and transform.parent are still null until EnterBoat runs
+                // two FixedUpdates later, while SaveablePrefab.parentObject already names the boat.
+                var sv = effective.GetComponent<SaveablePrefab>();
+                int parentObj = sv != null ? sv.GetParentObject() : 0;
+                if (parentObj > 0 && parentObj < BoatLocator.NoBoat && BoatLocator.FindByIndex((ushort)parentObj) != null)
+                    index = (ushort)parentObj;
+            }
+            return index;
         }
 
         private int _crateSpawnDepth;
@@ -133,6 +149,14 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private bool IsOnForeignDedicatedBoat(ShipItem item)
+        {
+            if (item == null || !SessionGateway.IsDedicatedActive || LocalHand(item)) return false;
+            ushort boat = SpawnSupportIndex(item);
+            return !ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, boat, BoatLocator.NoBoat,
+                SessionGateway.IsDedicatedBubbleBoat(boat));
+        }
+
         private bool BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
@@ -141,10 +165,10 @@ namespace SailwindCoop.Sync
             // An unloaded island can remain absent for hours. Don't requeue the
             // entire manifest every frame because one placement is unresolved.
             if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return false;
-            if (!snapshot && peer == null && SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader())
+            if (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader())
             {
                 ushort boat = SpawnSupportIndex(e.Item);
-                if (DeckSpawnPending(boat))
+                if (peer == null && !snapshot && DeckSpawnPending(boat))
                 {
                     if (!KnownServerItem(e.InstanceId))
                         _blockedDeckSpawns[e.InstanceId] = new BlockedDeckSpawn
@@ -152,6 +176,9 @@ namespace SailwindCoop.Sync
                     QueueDeferredManifest();
                     return false;
                 }
+                if (!LocalHand(e.Item) && !ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, boat, BoatLocator.NoBoat,
+                    SessionGateway.IsDedicatedBubbleBoat(boat)))
+                    return false;
             }
             if (DeckAuthorityHeld(e))
             {
@@ -1113,9 +1140,23 @@ namespace SailwindCoop.Sync
                     saveable.RegisterToSave();
                 if (!HasStableIdentity(item, saveable)) continue;
                 int id = saveable.instanceId;
-                if (isLeader && (_tombstones.Contains(id) ||
-                    (alive.TryGetValue(id, out var other) && other != item)))
+                bool foreignBoat = isLeader && IsOnForeignDedicatedBoat(item);
+                bool tombstoned = isLeader && _tombstones.Contains(id);
+                ShipItem other = null;
+                bool hasOther = isLeader && alive.TryGetValue(id, out other) && other != item;
+                if (tombstoned || hasOther)
                 {
+                    if (foreignBoat)
+                    {
+                        // Never mint a fresh shared ID for a stale or colliding replica cached on a foreign boat.
+                        continue;
+                    }
+                    if (!tombstoned && hasOther && IsOnForeignDedicatedBoat(other))
+                    {
+                        // A simulated-bubble item keeps the real shared ID over a stale foreign-boat cache copy.
+                        alive[id] = item;
+                        continue;
+                    }
                     do { id = UnityEngine.Random.Range(1, int.MaxValue); }
                     while (_tombstones.Contains(id) || alive.ContainsKey(id) || prev.ContainsKey(id));
                     saveable.instanceId = id;
@@ -1289,7 +1330,8 @@ namespace SailwindCoop.Sync
                     {
                         if (!BroadcastSpawn(e, snapshot: known) && !known && !e.HasHostSentSpawn &&
                             !_blockedDeckSpawns.ContainsKey(e.InstanceId) &&
-                            !PlacementPending(e) && !IsBeltProjectionPending(e.InstanceId))
+                            !PlacementPending(e) && !IsBeltProjectionPending(e.InstanceId) &&
+                            !IsOnForeignDedicatedBoat(e.Item))
                             QueueAuthorSpawnRetry(e);
                     }
                 }
@@ -1723,9 +1765,8 @@ namespace SailwindCoop.Sync
                     if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
                     bool inCrate = CrateIdOf(e.Item) > 0;
                     if ((pass == 0) == inCrate) continue;
-                    if (!CanPublishPassiveSpawn(e)) continue;
-                    BroadcastSpawn(e, peer, snapshot: true);
-                    n++;
+                    if (!CanPublishPassiveSpawn(e) || IsOnForeignDedicatedBoat(e.Item)) continue;
+                    if (BroadcastSpawn(e, peer, snapshot: true)) n++;
                 }
             }
             int tombstonesSent = 0;
@@ -1990,8 +2031,11 @@ namespace SailwindCoop.Sync
                     rot = wireRot;
                 }
 
-                var go = boatParent != null
-                    ? UnityEngine.Object.Instantiate(prefab, pos, rot, boatParent)
+                Transform spawnParent = boatParent != null
+                    ? boatParent
+                    : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+                var go = spawnParent != null
+                    ? UnityEngine.Object.Instantiate(prefab, pos, rot, spawnParent)
                     : UnityEngine.Object.Instantiate(prefab, pos, rot);
                 var saveable = go.GetComponent<SaveablePrefab>();
                 var item = go.GetComponent<ShipItem>();

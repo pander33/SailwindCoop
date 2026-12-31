@@ -45,25 +45,84 @@ namespace SailwindCoop.Sync
             return ItemDedicatedBridge.IsAuthoritativeLiveItem(id);
         }
 
+        internal static Transform ResolveWorldPoseTransform(ShipItem item, bool usePlayerFrame, bool held, bool syncVisualToProxy)
+        {
+            if (item == null) return null;
+            var proxy = item.itemRigidbodyC;
+            var proxyTransform = proxy != null ? proxy.transform : null;
+            var origin = FloatingOriginManager.instance;
+            bool proxyShiftedByOrigin = proxyTransform != null && origin != null && proxyTransform.parent == origin.transform;
+            bool outOfRange = false;
+            if (proxy != null) ReadItemRigidbodyKinematicGuards(proxy, out outOfRange, out _);
+            if (proxy != null && ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(
+                    usePlayerFrame: usePlayerFrame,
+                    held: held,
+                    sold: item.sold,
+                    onBoat: item.currentActualBoat != null || item.currentWalkCol != null,
+                    hasVisualParent: item.transform.parent != null,
+                    proxyEnabled: proxy.enabled && proxy.gameObject.activeInHierarchy,
+                    proxyShiftedByOrigin: proxyShiftedByOrigin,
+                    outOfRange: outOfRange,
+                    inBox: proxy.GetCurrentBox() != null,
+                    inSlot: proxy.GetCurrentInventorySlot() != null,
+                    inStove: proxy.inStove,
+                    attached: proxy.attached))
+            {
+                if (syncVisualToProxy)
+                    item.transform.SetPositionAndRotation(proxyTransform.position, proxyTransform.rotation);
+                return proxyTransform;
+            }
+            return item.transform;
+        }
+
+        internal bool TryCapturePreDestroyEvictionPos(ShipItem item, out Vector3 realPos)
+        {
+            realPos = Vector3.zero;
+            if (item == null || !CoordSpace.Ready) return false;
+            bool remoteHeld = _byItem.TryGetValue(item, out var entry) && entry.HolderNetId != 0;
+            Transform poseT = ResolveWorldPoseTransform(item, usePlayerFrame: false,
+                held: item.held != null || remoteHeld, syncVisualToProxy: false);
+            if (poseT == null) return false;
+            realPos = CoordSpace.LocalToReal(poseT.position);
+            return true;
+        }
+
         internal bool RetainAuthoritativeProjection(ShipItem item, bool economyCleanup)
         {
             if (!SessionGateway.IsGameplayConnected() || item == null || !_byItem.TryGetValue(item, out var entry) ||
                 _tombstones.Contains(entry.InstanceId) || !IsCurrentItemEntry(entry)) return false;
             // The economy simulator can be a bubble follower. Its local range cleanup
             // must not settle an outstanding loan on a still-live world item.
-            return SessionGateway.IsBubbleLeader() || (economyCleanup && EconomyOverhaulCompat.LocalFinanced(item));
+            bool isLeader = SessionGateway.IsBubbleLeader();
+            bool retain = isLeader || (economyCleanup && EconomyOverhaulCompat.LocalFinanced(item));
+            if (retain)
+                ResolveWorldPoseTransform(item, usePlayerFrame: false,
+                    held: item.held != null || entry.HolderNetId != 0, syncVisualToProxy: isLeader);
+            return retain;
         }
 
-        internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool rangeHookBound, bool gameplayRemoval)
+        internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool localCachePack,
+            bool rangeHookBound, bool gameplayRemoval, bool hasPreDestroyEvictionPos = false,
+            Vector3 preDestroyEvictionRealPos = default(Vector3))
         {
             if (item == null || !_byItem.TryGetValue(item, out var entry) ||
                 InteractionContext.Source == InteractionSource.Baseline) return;
-            entry.Disappearance = ItemDisappearancePolicy.FromNativeDestroy(rangeEviction, rangeHookBound,
+            entry.Disappearance = ItemDisappearancePolicy.FromNativeDestroy(rangeEviction, localCachePack, rangeHookBound,
                 gameplayRemoval || ReferenceEquals(item, _consumingItem) || _operationApplying);
-            if (rangeEviction && CoordSpace.Ready)
+            if (rangeEviction && !localCachePack)
             {
-                entry.HasEvictionPosition = true;
-                entry.EvictionRealPos = CoordSpace.LocalToReal(item.transform.position);
+                if (hasPreDestroyEvictionPos)
+                {
+                    entry.HasEvictionPosition = true;
+                    entry.EvictionRealPos = preDestroyEvictionRealPos;
+                }
+                else if (CoordSpace.Ready)
+                {
+                    Transform poseT = ResolveWorldPoseTransform(item, usePlayerFrame: false,
+                        held: item.held != null || entry.HolderNetId != 0, syncVisualToProxy: false);
+                    entry.HasEvictionPosition = true;
+                    entry.EvictionRealPos = CoordSpace.LocalToReal(poseT.position);
+                }
             }
         }
 

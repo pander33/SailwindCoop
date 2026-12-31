@@ -170,6 +170,97 @@ internal static class DedicatedItemTests
                 "explicit retirement/private belt was lost or leaked through a guest");
             VerifyNativeRangeEvictionWiring();
         });
+        test("BoatLocalItems cache-pack is never retirement and foreign-bubble boat items never publish world spawns", () =>
+        {
+            Check(ItemDisappearancePolicy.IsNativeCacheParent(-2, sinkingPackWindow: false) &&
+                  ItemDisappearancePolicy.IsNativeCacheParent(-2, sinkingPackWindow: true),
+                "BoatLocalItems out-of-range (-2) cache marker must always be recognized");
+            Check(ItemDisappearancePolicy.IsNativeCacheParent(-3, sinkingPackWindow: true) &&
+                  !ItemDisappearancePolicy.IsNativeCacheParent(-3, sinkingPackWindow: false),
+                "sinking marker (-3) must only count as cache pack during recovery blackout, never for salvaged live items");
+            Check(!ItemDisappearancePolicy.IsNativeCacheParent(-1, true) &&
+                  !ItemDisappearancePolicy.IsNativeCacheParent(0, true) &&
+                  !ItemDisappearancePolicy.IsNativeCacheParent(10080, true),
+                "ordinary world/boat parentObject values must not be treated as cache packs");
+            Check(ItemDisappearancePolicy.FromNativeDestroy(false, true, true, true) == ItemDisappearance.LocalCachePack &&
+                  ItemDisappearancePolicy.FromNativeDestroy(true, true, true, true) == ItemDisappearance.LocalCachePack,
+                "native cache pack must classify as LocalCachePack even with range hook bound or input active");
+            Check(!ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.LocalCachePack) &&
+                  !ItemDisappearancePolicy.RetiresSharedIdentity(false, ItemDisappearance.LocalCachePack),
+                "BoatLocalItems cache pack must never retire or tombstone shared item identity");
+            const ushort noBoat = ushort.MaxValue;
+            Check(!ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, false),
+                "unsimulated foreign/prewarming boat must not publish passive spawns or world-frame poses");
+            Check(ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, 10080, noBoat, true) &&
+                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(true, noBoat, noBoat, false) &&
+                  ItemDisappearancePolicy.CanAuthorPassiveBoatSpawn(false, 10080, noBoat, false),
+                "simulated boats, loose shore items and non-dedicated sessions must remain publishable");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var patches = plugin.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(TypeDefinition type, string method, string target) => type.Methods.Any(m => m.Name == method &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target));
+            Check(Calls(patches, "PreDestroy", "IsNativeCacheParent") &&
+                  Calls(patches, "PreDestroy", "PatchParentObject") &&
+                  Calls(patches, "PreDestroy", "TryCapturePreDestroyEvictionPos") &&
+                  Calls(patches, "PostWarehouseDestroy", "ObserveCompletedItemDestruction"),
+                "PreDestroy must capture parentObject and pre-ExitBoat eviction pose before ExitBoat mutates them");
+            Check(Calls(items, "SpawnSupportIndex", "GetParentObject") &&
+                  Calls(items, "SpawnSupportIndex", "FindByIndex"),
+                "SpawnSupportIndex must read SaveablePrefab.GetParentObject() on frame-0 BoatLocalItems unpack");
+            Check(Calls(items, "BroadcastSpawn", "CanAuthorPassiveBoatSpawn") &&
+                  Calls(items, "SendManifest", "IsOnForeignDedicatedBoat") &&
+                  Calls(items, "Tick", "IsOnForeignDedicatedBoat") &&
+                  Calls(items, "SendExtraState", "IsOnForeignDedicatedBoat") &&
+                  Calls(items, "RefreshItems", "IsOnForeignDedicatedBoat") &&
+                  Calls(items, "TryPublishAuthor", "IsOnForeignDedicatedBoat"),
+                "foreign-bubble boat guard must cover BroadcastSpawn, SendManifest, Tick, SendExtraState, RefreshItems and TryPublishAuthor");
+        });
+        test("Out-of-range unparented WorldShore items read and sync origin-shifted itemRigidbody pose", () =>
+        {
+            Check(ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(
+                    usePlayerFrame: false, held: false, sold: true, onBoat: false, hasVisualParent: false,
+                    proxyEnabled: true, proxyShiftedByOrigin: true, outOfRange: true,
+                    inBox: false, inSlot: false, inStove: false, attached: false),
+                "unparented out-of-range loose shore item must use its origin-shifted itemRigidbody");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, false, false, false, false, false),
+                "in-range item must stay on item.transform");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, false, true, true, false, false, false, false),
+                "disabled puppet proxy must never override item.transform");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, true, true, true, true, false, false, false, false),
+                "already-parented item shifts with its parent and must not override item.transform");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, false, true, false, false, false, false),
+                "proxy outside FloatingOriginManager must not be treated as shifted");
+            Check(!ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(true, false, true, false, false, true, true, true, false, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, true, true, false, false, true, true, true, false, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, false, false, false, true, true, true, false, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, true, false, true, true, true, false, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, true, false, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, true, false, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, false, true, false) &&
+                  !ItemDisappearancePolicy.ShouldUseShiftedWorldProxy(false, false, true, false, false, true, true, true, false, false, false, true),
+                "held, unsold, boat, container, slot, stove or attached items must not use shifted world proxy");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(string method, string target) => items.Methods.Any(m => m.Name == method &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target));
+            Check(Calls("RetainAuthoritativeProjection", "ResolveWorldPoseTransform") &&
+                  Calls("TryCapturePreDestroyEvictionPos", "ResolveWorldPoseTransform") &&
+                  Calls("ObserveCompletedItemDestruction", "ResolveWorldPoseTransform") &&
+                  Calls("PeekWirePose", "ResolveWorldPoseTransform") &&
+                  Calls("BuildPose", "ResolveWorldPoseTransform") &&
+                  Calls("ResolveWorldPoseTransform", "ShouldUseShiftedWorldProxy") &&
+                  Calls("ResolveWorldPoseTransform", "ReadItemRigidbodyKinematicGuards") &&
+                  Calls("ResolveWorldPoseTransform", "SetPositionAndRotation"),
+                "origin-shifted proxy resolution must reuse ReadItemRigidbodyKinematicGuards and cover retain, pre-destroy eviction and wire pose builders");
+            Check(items.Fields.All(f => f.Name != "ProxyOutOfRangeRef"),
+                "duplicate ProxyOutOfRangeRef reflection cache must not exist");
+            Check(items.Methods.Any(m => m.Name == "SpawnClientItem" &&
+                m.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.DeclaringType.Name == "FloatingOriginManager" && fr.Name == "instance")),
+                "SpawnClientItem must parent world-frame spawns to FloatingOriginManager.instance.transform");
+        });
         test("Faulted stored replica baseline requests coalesce and survive cooldown or loading", () =>
         {
             var request = new ItemMembershipReconcileRequest();

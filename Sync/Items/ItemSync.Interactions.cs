@@ -1523,7 +1523,7 @@ namespace SailwindCoop.Sync
                 if (BroadcastSpawn(entry)) return true;
                 if (entry == null || entry.Item == null || _blockedDeckSpawns.ContainsKey(entry.InstanceId) ||
                     KnownServerItem(entry.InstanceId) || entry.HasHostSentSpawn ||
-                    _destroyingItems.Contains(entry.Item))
+                    _destroyingItems.Contains(entry.Item) || IsOnForeignDedicatedBoat(entry.Item))
                     return true;
                 return false;
             }
@@ -1605,8 +1605,11 @@ namespace SailwindCoop.Sync
                             BroadcastSpawn(entry, fromPeer, snapshot: true);
                     return;
                 }
-                var go = boat != null
-                    ? UnityEngine.Object.Instantiate(prefab, pos, rot, boat)
+                Transform spawnParent = boat != null
+                    ? boat
+                    : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+                var go = spawnParent != null
+                    ? UnityEngine.Object.Instantiate(prefab, pos, rot, spawnParent)
                     : UnityEngine.Object.Instantiate(prefab, pos, rot);
                 var item = go.GetComponent<ShipItem>();
                 var saveable = go.GetComponent<SaveablePrefab>();

@@ -2018,9 +2018,12 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                Transform poseT = ResolveWorldPoseTransform(item, usePlayerFrame: false,
+                    held: localHeld || item.held != null || (e != null && e.HolderNetId != 0),
+                    syncVisualToProxy: SessionGateway.IsBubbleLeader());
                 frame = CoordFrame.World;
-                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(item.transform.position) : item.transform.position;
-                rot = item.transform.rotation;
+                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(poseT.position) : poseT.position;
+                rot = poseT.rotation;
             }
         }
 
@@ -2054,9 +2057,12 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                Transform poseT = ResolveWorldPoseTransform(item, usePlayerFrame: usePlayerFrame,
+                    held: LocalHand(item) || item.held != null || (e != null && e.HolderNetId != 0),
+                    syncVisualToProxy: SessionGateway.IsBubbleLeader());
                 frame = CoordFrame.World;
-                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(item.transform.position) : item.transform.position;
-                rot = item.transform.rotation;
+                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(poseT.position) : poseT.position;
+                rot = poseT.rotation;
             }
 
             // Velocity must be in the SAME frame as the wire pos (boat-local axes for Boat frame, real
