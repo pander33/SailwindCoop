@@ -256,6 +256,7 @@ namespace SailwindCoop.Sync
 
         internal void MarkColdWakeupMooringHandled(ushort boatIndex)
         {
+            _pendingRelocatedPierMoorings.Remove(boatIndex);
             if (_pendingColdWakeupDeadlines.ContainsKey(boatIndex))
                 _coldWakeupMooringsHandled.Add(boatIndex);
         }
@@ -445,15 +446,6 @@ namespace SailwindCoop.Sync
                             (!wasPreviouslySimulated || !wasLeader))
                         {
                             _pendingColdWakeupDeadlines[boatIdx] = SafeUnscaledTime() + 12f;
-                        }
-                        else if (_authority.IsBubbleLeader &&
-                            _pendingRelocatedPierMoorings.Remove(boatIdx) &&
-                            _knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto relocatedManifest) &&
-                            relocatedManifest != null && relocatedManifest.NeedsInitialDockMooring)
-                        {
-                            Transform relocatedHull = _boats != null ? _boats.GetBoatByIndex(boatIdx) : BoatLocator.FindByIndex(boatIdx);
-                            if (relocatedHull != null)
-                                MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, relocatedHull, relocatedManifest.RealPos);
                         }
                     }
                 }
@@ -666,6 +658,7 @@ namespace SailwindCoop.Sync
                 return;
 
             ProcessPendingColdWakeups();
+            ProcessRelocatedPierMoorings();
             ProcessPendingStarterSets(sendReliable);
 
             _farBoatTimer += dt;
@@ -768,6 +761,34 @@ namespace SailwindCoop.Sync
             _freshColdWakeupBoats.Remove(boatIndex);
         }
 
+        // Assignment can precede clone creation, the gameplay gate or a lease.
+        // Do not consume a relocated berth until its mooring context takes over.
+        private void ProcessRelocatedPierMoorings()
+        {
+            if (_pendingRelocatedPierMoorings.Count == 0 || !SessionGateway.IsGameplayConnected() ||
+                !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready) return;
+            foreach (ushort id in _simulatedBoats)
+            {
+                if (!_pendingRelocatedPierMoorings.Contains(id) || _pendingHandoverReleaseAt.ContainsKey(id) ||
+                    _pendingColdWakeupDeadlines.ContainsKey(id) || ShipyardSync.Suspended(id) ||
+                    VesselRelocationRunner.IsRelocatingBoat(id) ||
+                    !_knownVesselStates.TryGetValue(id, out var state) || state == null ||
+                    !VesselRelocationRunner.CanSimulateBoatForRelocation(CoopBehaviour.Instance, id, state.Generation))
+                    continue;
+                if (!state.NeedsInitialDockMooring)
+                {
+                    _pendingRelocatedPierMoorings.Remove(id);
+                    continue;
+                }
+                Transform boat = _boats != null ? _boats.GetBoatByIndex(id) : BoatLocator.FindByIndex(id);
+                // Mooring contexts exist only for owned hulls. Avoid forcing a
+                // complete fleet rescan each frame while registration catches up.
+                if (boat != null && BoatLocator.FindBoats().Contains(boat) &&
+                    MooringSync.Instance?.ApplyInitialStarterDockMooring(id, boat, state.RealPos) == true)
+                    _pendingRelocatedPierMoorings.Remove(id);
+            }
+        }
+
         internal void ProcessPendingColdWakeups()
         {
             if (_pendingColdWakeupDeadlines.Count == 0 || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
@@ -820,23 +841,28 @@ namespace SailwindCoop.Sync
                      state.DeckItems.Length > 0 && coopWakeup?.Items?.BaselineReady != true)) continue;
 
                 bool mooringAlreadyPending = MooringSync.Instance?.HasPendingInitialOrHandoverMooring(boatIdx) == true;
-                bool mooringHandledByRelocation = _coldWakeupMooringsHandled.Remove(boatIdx) || mooringAlreadyPending;
+                bool mooringHandledByRelocation = _coldWakeupMooringsHandled.Remove(boatIdx);
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero,
                         holdKinematic: mooringAlreadyPending);
-                ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
+                // Cargo indexing may outlast the dock retry. The original manifest's
+                // stowed anchor must not lift a fallback anchor that has since dropped.
+                ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage,
+                    preserveAnchor: mooringHandledByRelocation);
                 if (state.DeckItems != null)
                     coopWakeup?.Items?.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
 
                 if (state.Moorings != null && state.Moorings.Length > 0)
                 {
+                    _pendingRelocatedPierMoorings.Remove(boatIdx);
                     MooringSync.Instance?.ApplyHandoverMoorings(boatIdx, state.Moorings);
                 }
-                else if (!mooringHandledByRelocation)
+                else if (!mooringHandledByRelocation && !mooringAlreadyPending)
                 {
                     MooringSync.Instance?.UnmoorAll(boatIdx, boat);
-                    if (state.NeedsInitialDockMooring)
-                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat, state.RealPos);
+                    if (state.NeedsInitialDockMooring &&
+                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat, state.RealPos) == true)
+                        _pendingRelocatedPierMoorings.Remove(boatIdx);
                 }
 
                 Plugin.Logger?.LogInfo("[Bubble] Cold wake-up applied boat=" + boatIdx +
@@ -946,7 +972,7 @@ namespace SailwindCoop.Sync
                 ushort idx = _simulatedBoats[i];
                 if (Runtime.CoopBehaviour.Instance?.Dedicated?.PlayerMoveHoldsBoat(idx)==true || _pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
                     _authority.IsScopedLeasePending(idx) || VesselRelocationRunner.IsRelocatingBoat(idx) ||
-                    MooringSync.Instance?.HasPendingInitialOrHandoverMooring(idx) == true) continue;
+                    _pendingRelocatedPierMoorings.Contains(idx) || MooringSync.Instance?.BlocksVesselPublication(idx) == true) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 
@@ -1039,7 +1065,7 @@ namespace SailwindCoop.Sync
                 ushort idx = _simulatedBoats[i];
                 if (Runtime.CoopBehaviour.Instance?.Dedicated?.PlayerMoveHoldsBoat(idx)==true || _pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
                     _authority.IsScopedLeasePending(idx) || VesselRelocationRunner.IsRelocatingBoat(idx) ||
-                    MooringSync.Instance?.HasPendingInitialOrHandoverMooring(idx) == true) continue;
+                    _pendingRelocatedPierMoorings.Contains(idx) || MooringSync.Instance?.BlocksVesselPublication(idx) == true) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 
@@ -1360,7 +1386,7 @@ namespace SailwindCoop.Sync
             bool wheelLocked,
             AnchorSnapshotDto anchor,
             BoatDamageDto damage,
-            bool staged = false, VesselHandoverSnapshotMsg live = null)
+            bool staged = false, VesselHandoverSnapshotMsg live = null, bool preserveAnchor = false)
         {
             if (boat == null) return;
             if (ropeLengths != null && ropeLengths.Length > 0)
@@ -1369,7 +1395,7 @@ namespace SailwindCoop.Sync
                 int count = ropes != null && ropes.Length == ropeLengths.Length ? ropes.Length : 0;
                 for (int i = 0; i < count; i++)
                 {
-                    if (ropes[i] != null)
+                    if (ropes[i] != null && !(preserveAnchor && ropes[i] is RopeControllerAnchor))
                     {
                         ControlsSync.ApplyReplicatedRopeLength(ropes[i], ropeLengths[i]);
                     }
@@ -1386,7 +1412,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (anchor != null)
+            if (anchor != null && !preserveAnchor)
             {
                 RopeControllerAnchor anchorRope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
                 Anchor anc = anchorRope != null && anchorRope.joint != null

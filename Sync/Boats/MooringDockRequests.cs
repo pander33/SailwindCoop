@@ -67,13 +67,12 @@ namespace SailwindCoop.Sync
         {
             var contexts = Instance?._fleet?.Existing;
             if (contexts == null || body == null) return false;
-            float now = Time.unscaledTime;
             foreach (var context in contexts)
             {
                 if (context._heldKinematicForMooring == body) return true;
                 if (body.isKinematic && context._heldKinematicForMooring == null &&
                     context._kinematicHoldDeadline >= 0f &&
-                    context.IsWaitingForDockMooring(now) && context._boundBoat != null &&
+                    context.IsWaitingForDockMooring && context._boundBoat != null &&
                     SessionGateway.SimulatesBoat(context._boatId) &&
                     BoatSync.FindBody(context._boundBoat) == body)
                     return true;
@@ -81,9 +80,10 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private bool IsWaitingForDockMooring(float now) =>
-            _pendingHandoverMoorings.Count > 0 ||
-            (_pendingInitialMooringDeadline > 0f && now < _pendingInitialMooringDeadline);
+        // Only TickInitialStarterMooring can expire the retry. A slow frame can
+        // cross the deadline before that tick extends it for scene streaming.
+        private bool IsWaitingForDockMooring =>
+            _pendingHandoverMoorings.Count > 0 || _pendingInitialMooringDeadline > 0f;
         private static string DockIdentity(GPButtonDockMooring dock)
         {
             if (dock == null) return "";
@@ -442,12 +442,27 @@ namespace SailwindCoop.Sync
                 var c = _fleet.Get(boatIndex);
                 return c != null && c.HasPendingInitialOrHandoverMooring(boatIndex);
             }
-            return boatIndex == _boatId &&
-                   (_pendingHandoverMoorings.Count > 0 ||
-                    (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline));
+            return boatIndex == _boatId && IsWaitingForDockMooring;
         }
 
-        internal void ApplyInitialStarterDockMooring(ushort boatIndex, Transform boat, Vector3 berthPose)
+        internal bool BlocksVesselPublication(ushort boatIndex)
+        {
+            if (_fleet != null)
+                return _fleet.Get(boatIndex)?.BlocksVesselPublication(boatIndex) == true;
+            // Handover links can retry indefinitely. Once the short physics hold
+            // ends, CaptureBoatMoorings merges them into every checkpoint.
+            return boatIndex == _boatId &&
+                (_pendingInitialMooringDeadline > 0f || _kinematicHoldDeadline > 0f);
+        }
+
+        // Restart an expired hold for a new snapshot, but never erase a live
+        // deadline. Zero disables the timeout while a body is already held.
+        private void BeginDockWait()
+        {
+            if (_kinematicHoldDeadline < 0f) _kinematicHoldDeadline = 0f;
+        }
+
+        internal bool ApplyInitialStarterDockMooring(ushort boatIndex, Transform boat, Vector3 berthPose)
         {
             if (_fleet != null)
             {
@@ -458,12 +473,12 @@ namespace SailwindCoop.Sync
                     _fleet.Refresh(force: true);
                     c = _fleet.Get(boatIndex);
                 }
-                if (c != null) c.ApplyInitialStarterDockMooring(boatIndex, boat, berthPose);
-                else Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
-                return;
+                if (c != null) return c.ApplyInitialStarterDockMooring(boatIndex, boat, berthPose);
+                Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
+                return false;
             }
-            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(boatIndex)) return;
-            _kinematicHoldDeadline = 0f;
+            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(boatIndex)) return false;
+            BeginDockWait();
             _pendingBerthPose = berthPose;
             Transform targetBoat = boat != null ? boat : _boundBoat;
             if (TryAttachStarterDockMoorings(targetBoat))
@@ -473,11 +488,12 @@ namespace SailwindCoop.Sync
                 ReleaseMooringKinematicHold();
                 Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
                 FinishPostAttachPhysics(targetBoat, hadHold);
-                return;
+                return true;
             }
             _pendingInitialMooringDeadline = Time.unscaledTime + 6f;
             _nextInitialMooringRetry = Time.unscaledTime + 0.25f;
             HoldKinematicWhileWaitingDock();
+            return true;
         }
 
         private void CancelInitialMooring()
@@ -708,8 +724,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             float now = Time.unscaledTime;
-            bool waiting = IsWaitingForDockMooring(now);
-            if (!waiting)
+            if (!IsWaitingForDockMooring)
             {
                 if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
                 return;
@@ -737,7 +752,12 @@ namespace SailwindCoop.Sync
                 return;
             BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
             if (!loadingOrRelocating && localItems != null && !localItems.SafeToEnableBoatPhysics())
+            {
+                // A cleared cache can leave itemsLoaded false. Resume the native
+                // settling counter even when this hold has not acquired the body.
+                if (rb.isKinematic) BoatSync.WaitingForCargo(rb.transform);
                 return;
+            }
             if (rb.isKinematic || rb.velocity.sqrMagnitude < 0.25f)
             {
                 _heldKinematicForMooring = rb;
@@ -760,11 +780,12 @@ namespace SailwindCoop.Sync
                 return;
             // The context can be invalidated during relocation, a sale or a
             // rebuild. Never unfreeze a replacement body or bypass native gates.
-            NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+            var horizon = rb.GetComponentInChildren<BoatHorizon>(true);
+            NpcBoatPatches.ClearCooldown(horizon);
             if (_boundBoat == null || BoatSync.FindBody(_boundBoat) != rb || !SessionGateway.SimulatesBoat(_boatId) ||
-                GameState.recovering || GameState.currentlyLoading || GameState.currentShipyard != null) return;
-            BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
-            if (localItems != null && !localItems.SafeToEnableBoatPhysics()) return;
+                !GameState.playing || GameState.recovering || GameState.currentlyLoading || GameState.justStarted ||
+                GameState.changingStartRegion || GameState.currentShipyard != null || GameState.sleeping ||
+                (horizon != null && !horizon.closeToPlayer) || BoatSync.WaitingForCargo(rb.transform)) return;
             rb.isKinematic = false;
             BoatSync.ResetSafetyMonitor(rb.transform);
             MooringSpringRebinder.RebindForBody(rb);
@@ -806,7 +827,7 @@ namespace SailwindCoop.Sync
             bool deferred = _pendingHandoverMoorings.NeedsProjection;
             var changedSinceSnapshot = _pendingHandoverMoorings.ChangedSinceSnapshot;
             _pendingHandoverMoorings.Replace(moorings);
-            _kinematicHoldDeadline = 0f;
+            BeginDockWait();
             _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
             _dockRequests.Clear();
             _missingApplyDock.Clear();

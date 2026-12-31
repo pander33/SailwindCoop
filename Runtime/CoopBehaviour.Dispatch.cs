@@ -650,6 +650,9 @@ namespace SailwindCoop.Runtime
 
                     Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
                     bool alreadyLoaded = hull != null;
+                    // The server removed links from other vessels to this hull. Retire
+                    // those springs and deferred links before even a remote rider snap.
+                    MooringSync.ReleaseIncomingMoorings(msg.BoatIndex, BoatSync.ResolveSaveableBody(hull));
                     bool instantiateNow = Refs.ovrController != null &&
                         (msg.RealPos - CoordSpace.LocalToReal(Refs.ovrController.transform.position)).sqrMagnitude <= 2500f * 2500f;
                     if (msg.Manifest != null)

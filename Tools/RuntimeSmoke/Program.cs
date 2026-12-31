@@ -2178,8 +2178,27 @@ internal static partial class Program
                         "VesselHandoverClient.TickInWorld must defer promotion while a vessel relocation is active");
                     Assert(Calls(takeoverMoorings, "ClearNeedsInitialDockMooring"),
                         "VesselHandoverClient.ApplyTakeoverMoorings must clear stale NeedsInitialDockMooring once sailed away");
-                    Assert(Calls(captureCheckpoint, "IsRelocatingBoat") && Calls(captureCheckpoint, "HasPendingInitialOrHandoverMooring"),
-                        "BubbleClientController.CaptureCheckpoint must skip vessels with active relocation or pending dock mooring");
+                    var farStates = Find("BubbleClientController", "SendFarBoatStatesNow");
+                    foreach (var publisher in new[] { captureCheckpoint, farStates })
+                        Assert(Calls(publisher, "IsRelocatingBoat") && Calls(publisher, "BlocksVesselPublication") &&
+                            !Calls(publisher, "HasPendingInitialOrHandoverMooring"),
+                            publisher.Name + " must wait for settling but allow indefinite handover retries");
+                    var dockRetry = Find("BubbleClientController", "ProcessRelocatedPierMoorings");
+                    Assert(Calls(Find("BubbleClientController", "Tick"), "ProcessRelocatedPierMoorings") &&
+                        Calls(dockRetry, "CanSimulateBoatForRelocation") && Calls(dockRetry, "ApplyInitialStarterDockMooring"),
+                        "A berth assigned before clone creation must retry once the matching lease and hull are ready");
+                    var subsystems = Find("BubbleClientController", "ApplyBoatSubsystems");
+                    Assert(subsystems.Body.Instructions.Count(i => i.Operand is ParameterDefinition p &&
+                        p.Name == "preserveAnchor") >= 2 &&
+                        subsystems.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Isinst &&
+                        i.Operand is TypeReference type && type.Name == "RopeControllerAnchor"),
+                        "A delayed cold wake must preserve both the fallback anchor and its paid-out rope");
+                    var dispatch = Find("CoopBehaviour", "HandleVesselLifecycleState");
+                    int FirstCall(string name) => dispatch.Body.Instructions.First(i =>
+                        i.Operand is MethodReference r && r.Name == name).Offset;
+                    Assert(FirstCall("ReleaseIncomingMoorings") < FirstCall("SnapSlavedVesselImmediate") &&
+                        FirstCall("ReleaseIncomingMoorings") < FirstCall("StartVesselRelocation"),
+                        "Incoming tow lines must be released before both observer and rider relocation");
                     Assert(Calls(finishMooring, "Resolve") && Calls(finishMooring, "IsRecoveryPortBollardInRange"),
                         "VesselRelocationRunner.FinishMooring must route through VesselRelocationMooringPolicy");
 
@@ -2197,6 +2216,9 @@ internal static partial class Program
                         "NpcBoatPatches UpdateKinematic hooks must pass per-call __state and rebind mooring springs on unfreeze");
 
                     var applyInitialDock = Find("MooringSync", "ApplyInitialStarterDockMooring");
+                    Assert(Calls(applyInitialDock, "BeginDockWait") &&
+                        Calls(Find("MooringSync", "ApplyHandoverMoorings"), "BeginDockWait"),
+                        "New dock attempts must preserve a running kinematic timeout");
                     Assert(Calls(applyInitialDock, "FinishPostAttachPhysics"),
                         "MooringSync.ApplyInitialStarterDockMooring immediate-attach path must clear BoatHorizon cooldown or rebind springs");
                 }

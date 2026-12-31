@@ -15,6 +15,8 @@ internal static class VanillaBerthResetTests
         test("mooring wake: SetHidden installs stateful prefix and postfix, same-dock leader apply rebinds in place", TestWakeHooks);
         test("mooring handover: deferred snapshots replace stale dock and ship links even when empty",
             () => Program.WithRuntimeAssembly(TestDeferredLinks));
+        test("mooring handover: a second snapshot preserves the timeout and unresolved links allow settled checkpoints",
+            () => Program.WithRuntimeAssembly(TestDockPublication));
         test("mooring sale: a reused slot cannot retry the previous vessel's deferred snapshot",
             () => Program.WithRuntimeAssembly(TestRetiredMoorings));
         test("NPC handover: a paused join baseline preserves physical velocity",
@@ -448,6 +450,8 @@ internal static class VanillaBerthResetTests
                 CalledBefore(promotion, "ReleaseForPromotion", "ResetSafetyMonitor") &&
                 CalledBefore(releaseDock, "IsHeld", "set_isKinematic") &&
                 CalledBefore(releaseDock, "HoldsPierBody", "set_isKinematic") &&
+                CalledBefore(releaseDock, "WaitingForCargo", "set_isKinematic") &&
+                Calls(Method(Sync("MooringSync"), "HoldKinematicWhileWaitingDock"), "WaitingForCargo") &&
                 CalledBefore(releaseDock, "set_isKinematic", "RebindForBody"),
             "Handover must reconnect retained links and rebind after the promotion physics transition");
         var npc = Method(Sync("NpcBoatSync"), "ApplyRemote");
@@ -1021,6 +1025,44 @@ internal static class VanillaBerthResetTests
                 "An unloaded sale must retire only the removed vessel's recovery");
         }
         finally { singleton.SetValue(null, previous); }
+    }
+
+    private static void TestDockPublication(Assembly asm)
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        const ushort boat = 40;
+        var sync = asm.GetType("SailwindCoop.Sync.MooringSync", true);
+        var context = FormatterServices.GetUninitializedObject(sync);
+        var recovery = asm.GetType("SailwindCoop.Sync.MooringRecovery", true);
+        var ledger = Activator.CreateInstance(recovery);
+        var link = asm.GetType("SailwindCoop.Net.MooringLinkDto", true);
+        var missing = Activator.CreateInstance(link);
+        link.GetField("IsActive").SetValue(missing, true);
+        var links = Array.CreateInstance(link, 1);
+        links.SetValue(missing, 0);
+        recovery.GetMethod("Replace", instance).Invoke(ledger, new object[] { links });
+        sync.GetField("_boatId", instance).SetValue(context, boat);
+        sync.GetField("_pendingHandoverMoorings", instance).SetValue(context, ledger);
+        var hold = sync.GetField("_kinematicHoldDeadline", instance);
+        var initial = sync.GetField("_pendingInitialMooringDeadline", instance);
+        bool Check(string method) => (bool)sync.GetMethod(method, instance).Invoke(context, new object[] { boat });
+        void Begin() => sync.GetMethod("BeginDockWait", instance).Invoke(context, null);
+        hold.SetValue(context, 14.5f);
+        Begin();
+        Require((float)hold.GetValue(context) == 14.5f && Check("BlocksVesselPublication"),
+            "A replacement snapshot disabled the running timeout or published a frozen body");
+        hold.SetValue(context, -1f);
+        Require(!Check("BlocksVesselPublication") && Check("HasPendingInitialOrHandoverMooring"),
+            "Retrying a missing dock must preserve the link without blocking an owner save");
+        Begin();
+        Require((float)hold.GetValue(context) == 0f, "An expired wait blocked the next hold");
+        recovery.GetMethod("Replace", instance).Invoke(ledger, new object[] { null });
+        initial.SetValue(context, 0.1f);
+        Require(Check("BlocksVesselPublication") && Check("HasPendingInitialOrHandoverMooring"),
+            "An initial retry must remain pending until the dock tick resolves it");
+        initial.SetValue(context, 0f);
+        Require(!Check("BlocksVesselPublication") && !Check("HasPendingInitialOrHandoverMooring"),
+            "Finished dock wait leaked into the next checkpoint");
     }
 
     private static void TestDeferredLinks(Assembly asm)

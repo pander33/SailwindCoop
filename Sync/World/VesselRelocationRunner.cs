@@ -241,6 +241,9 @@ namespace SailwindCoop.Sync
                 ReleasePointerControls();
                 DynamicBoatCloneManager.DropHeldItemsForVessel(body, null, forceAll: false, notifyNetwork: true);
 
+                // Offline F8 moves have no lifecycle dispatch to release incoming tow lines.
+                if (!SessionGateway.IsConnected())
+                    MooringSync.ReleaseIncomingMoorings(boatIndex, body);
                 coop.Mooring?.UnmoorAll(boatIndex, hull);
                 BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);
                 RopeControllerAnchor anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;

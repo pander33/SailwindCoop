@@ -517,7 +517,7 @@ namespace SailwindCoop.Sync
             bool moored = rope.IsMoored();
             if ((_pendingHandoverMoorings.NeedsProjection && _pendingHandoverMoorings.ChangedSinceSnapshot?.Contains(index) != true) ||
                 _pendingHandoverMoorings.ContainsKey(index) ||
-                (!moored && _pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline))
+                (!moored && _pendingInitialMooringDeadline > 0f))
                 return;
             if (moored && dock == null && CoordSpace.Ready) dock = FindDockNear(CoordSpace.LocalToReal(rope.transform.position));
             bool available = !moored || (dock != null && CoordSpace.Ready);
