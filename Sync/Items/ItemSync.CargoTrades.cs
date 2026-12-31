@@ -132,7 +132,11 @@ namespace SailwindCoop.Sync
                 // simulator until its credit is dispatched. Its grant/payment window
                 // starts at actual publication, not while waiting for the earlier sale.
                 if (trade.Purchases.Length != 0 && WalletSync.Instance?.NativePurchaseWaitsForFunds(trade.Trade) == true &&
-                    SailwindCoop.ModApi.ModApiRuntime.IsVirtualCrewGuestSaleNegotiated()) break;
+                    SailwindCoop.ModApi.ModApiRuntime.IsVirtualCrewGuestSaleNegotiated())
+                {
+                    if (WalletSync.Instance.NativePurchaseFundsExpired(trade.Trade)) CancelUnfundedCargoPurchase(trade);
+                    break;
+                }
                 var wire = trade;
                 if (trade.Sales.Length != 0 && WalletSync.Instance?.HasNativeCargoBatch(trade.Trade) == true &&
                     SailwindCoop.ModApi.ModApiRuntime.IsVirtualCrewGuestSaleNegotiated())
@@ -161,6 +165,24 @@ namespace SailwindCoop.Sync
                 SessionGateway.Send(wire, DeliveryMethod.ReliableOrdered);
                 break; // Preserve purchase/sale order across reconnects and technical waits.
             }
+        }
+
+        // The sale that pays for this purchase has no result, for example because its leader left.
+        // Nothing was sent, so undo the purchase here instead of holding every later order behind it.
+        private void CancelUnfundedCargoPurchase(TradePurchaseMsg trade)
+        {
+            WalletSync.Instance.ResolveNativeCargoBatch(trade.Trade, false);
+            foreach (var line in trade.Purchases)
+            {
+                var item = _pendingClientItems.Reject(line.Item.RequestId);
+                if (item == null) continue;
+                using (InteractionContext.Begin(InteractionSource.RemoteApply)) DestroySealingInput(item);
+            }
+            var journal = ActiveCargoTrades;
+            DedicatedItemPolicy.StageForReconciliation(true, journal.Pending, journal.NeedsReconciliation, trade);
+            _cargoTradeDirty = !PersistTradeProfile();
+            _nextCargoTradeRetry = 0f;
+            Runtime.CoopBehaviour.Notice("The purchase was cancelled: the sale that pays for it was not confirmed.");
         }
 
         private void TickCargoTrades()

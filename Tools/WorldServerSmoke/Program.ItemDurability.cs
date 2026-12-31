@@ -561,7 +561,9 @@ internal static partial class Program
                 });
                 w.Wait(() => w.Host.Database.Items[4301].Placement == placement);
             }
+            w.Host.Database.Items[4301].IsSold = false; // imported unsold, then bought in the session
             Move(2, w.Follower.AssignedNetId, ItemPlacementKind.PlayerHand);
+            Assert(w.Host.Database.Items[4301].IsSold, "a bought item is unsold again after a rejoin");
             Move(3, 0, ItemPlacementKind.VesselDeck);
             w.Spawn(4302, w.Follower, beltSlot: 2);
             w.Pay(w.Follower, 2, -1, 4302);

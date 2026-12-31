@@ -303,7 +303,14 @@ namespace SailwindCoop.Runtime
             var decision = _link.WorldId == world ? _link.Decide(digest) : HostedSlotDecision.None;
             if (decision == HostedSlotDecision.None)
                 throw new InvalidOperationException("The last hosted game of this save changed. Open Continue again.");
-            Home = PlayerHomeSoloPin.ReadHostedPin(_config, _slot, _profile, world, _path);
+            // Only the write-back to the solo slot needs this proof. The world itself is intact, so an
+            // unreadable proof counts as a missing one: Continue works, and Save and stop refuses the slot.
+            try { Home = PlayerHomeSoloPin.ReadHostedPin(_config, _slot, _profile, world, _path); }
+            catch (Exception e)
+            {
+                Home = null;
+                Plugin.Logger?.LogWarning("[Hosted slot] The saved house proof cannot be used: " + e.Message);
+            }
             HostedSlotLink.Unpublished prior = null;
             if (decision == HostedSlotDecision.OfferRestoreDiverged)
             {

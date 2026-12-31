@@ -842,6 +842,7 @@ namespace SailwindCoop.WorldServer
             rec.LocalPos = storedPos;
             rec.LocalRot = storedRot;
             rec.Nailed = sp.Nailed;
+            if (sp.Sold) rec.IsSold = true; // an imported unsold item was bought; nothing makes it unsold again
             rec.Health = !IsFinite(sp.Health) ? 100f : sp.Health;
             rec.Amount = !IsFinite(sp.Amount) ? 1f : sp.Amount;
             rec.ItemRevision = Math.Max(1u, sp.Revision);
@@ -1157,6 +1158,7 @@ namespace SailwindCoop.WorldServer
 
             rec.PrefabIndex = st.PrefabIndex;
             rec.Nailed = st.Nailed;
+            rec.IsSold = true; // unsold states returned above; snapshots now carry this flag to joining clients
             rec.ItemRevision = Math.Max(rec.ItemRevision, Math.Max(1u, st.Revision));
             rec.LastTickUtcMs = wallNowMs;
             if (preserveWater)

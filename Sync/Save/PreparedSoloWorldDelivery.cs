@@ -298,6 +298,7 @@ namespace SailwindCoop.Sync
         // Only a completed fresh Host-this-game attempt is disposable. The full destination
         // was already verified by Activate; recheck it and the exact stage while stopped.
         // The original native slot, active destination and old recovery stages are not removed.
+        private const string RetiredStagePrefix = ".solo-completed-";
         internal bool TryRetireCompletedHostStage()
         {
             lock (_gate)
@@ -305,11 +306,12 @@ namespace SailwindCoop.Sync
                 if (!_activationVerified || _stage != null || _delivering || !_ownerStillSelected() ||
                     !Encoding.ASCII.GetString(_receipt.Bytes).StartsWith("SWSO4\n", StringComparison.Ordinal)) return false;
                 string stage = Preview.StageDirectory, parent = Path.GetDirectoryName(stage);
-                string retired = Path.Combine(parent, ".solo-completed-" + Preview.WorldId.ToString("N"));
+                string retired = Path.Combine(parent, RetiredStagePrefix + Preview.WorldId.ToString("N"));
                 try
                 {
                     if (stage != PreparedSoloWorldImport.ReservedStagePath(parent, Preview.WorldId) ||
                         !string.Equals(Path.GetDirectoryName(Path.GetFullPath(retired)), Path.GetFullPath(parent), EmbeddedLocalOwnerPin.PathComparison)) return false;
+                    FinishInterruptedRetirements(parent);
                     EmbeddedOwnedWorld.RequireUnlinkedDirectory(stage, allowMissing: false);
                     using var target = CheckpointWriter.OpenExistingStoppedWorld(Preview.Destination);
                     var proof = SoloActiveProof.ReadIfCompleted(Preview.Destination);
@@ -332,6 +334,22 @@ namespace SailwindCoop.Sync
                 }
             }
         }
+
+        // Only a verified copy ever gets this name, so what is left under it is an unfinished deletion.
+        private static void FinishInterruptedRetirements(string parent)
+        {
+            foreach (string left in Directory.GetDirectories(parent, RetiredStagePrefix + "*"))
+                try
+                {
+                    string id = Path.GetFileName(left).Substring(RetiredStagePrefix.Length);
+                    if (Guid.TryParseExact(id, "N", out _)) HostedWorldRetention.DeleteTree(left);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger?.LogWarning("[Hosted slot] An old Solo staging copy was not removed: " + e.Message);
+                }
+        }
+
         private bool IsAlreadyActive(CheckpointWriter target)
         {
             var completed = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());

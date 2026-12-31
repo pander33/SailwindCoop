@@ -116,8 +116,20 @@ internal static partial class Program
                     using (var activation = M5SoloPrepareActivation(f, cut))
                     {
                         Assert(M5SoloActivate(f, activation) == "Activated", "fresh attempt activation");
+                        string parent = Path.GetDirectoryName(cut.Stage), left = Path.Combine(parent, ".solo-completed-" + Guid.NewGuid().ToString("N")),
+                            foreign = Path.Combine(parent, ".solo-completed-notes");
+                        if (retire)
+                        {
+                            Directory.CreateDirectory(Path.Combine(left, "part")); File.WriteAllText(Path.Combine(left, "part", "rest"), "x");
+                            Directory.CreateDirectory(foreign);
+                        }
                         if(retire) Assert((bool)activation.GetType().GetMethod("TryRetireCompletedHostStage",AnyMember).Invoke(activation,null) &&
                             !Directory.Exists(cut.Stage) && Directory.Exists(cut.Destination), "verified fresh stage alone is retired");
+                        if (retire)
+                        {
+                            Assert(!Directory.Exists(left) && Directory.Exists(foreign), "an interrupted cleanup is finished, other names stay");
+                            Directory.Delete(foreign);
+                        }
                     }
                 }
                 var first = Stage(attempt, T08CatalogStorageJson); Activate(first, retire:true);

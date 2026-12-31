@@ -139,6 +139,18 @@ internal static class VirtualCrew043NativeTests
             if(!holds.Take(41,out debit,out expired,new[]{10,12})||expired||debit.Ids[0]!=51)
                 throw new Exception("purchase using existing same-currency money was delayed");
         });
+        test("Virtual Crew 0.4.3: an unsent purchase is undone when the sale that funds it gets no result", () =>
+        {
+            var holds=new SailwindCoop.Sync.HeldTrades<object>();var sale=Guid.NewGuid();var buy=Guid.NewGuid();
+            holds.Add(new[]{100},true,false,15d,new[]{new object()},new uint[]{40},sale);
+            holds.Add(new[]{-60},false,false,15d,new[]{new object()},new uint[]{0},buy);
+            if(holds.PurchaseFundsExpired(sale,900)||holds.PurchaseFundsExpired(Guid.Empty,900))throw new Exception("a dispatched sale or an ordinary trade must not expire here");
+            if(holds.PurchaseFundsExpired(buy,900)||holds.PurchaseFundsExpired(buy,929))throw new Exception("purchase clock did not start at the outbox front");
+            if(!holds.PurchaseFundsExpired(buy,930))throw new Exception("an unfunded purchase blocks every later order");
+            holds.ResolveBatch(buy,false);
+            if(!holds.Take(931,out var undone,out bool expired,new[]{0})||!expired||undone.Delta[0]!=-60||holds.HasBatch(buy))throw new Exception("purchase was not undone");
+            if(!holds.HasBatch(sale)||holds.WithoutPending(new[]{100})[0]!=0)throw new Exception("the unconfirmed sale must stay held for its late result");
+        });
         test("Virtual Crew 0.4.3: unsent sale waits for its own canonical grants from first dispatch eligibility", () =>
         {
             var holds=new SailwindCoop.Sync.HeldTrades<object>();var batch=Guid.NewGuid();

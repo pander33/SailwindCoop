@@ -379,6 +379,7 @@ namespace SailwindCoop.Sync
         internal bool HasNativeCargoBatch(Guid batch) => _held.HasBatch(batch);
         internal bool NativePurchaseWaitsForFunds(Guid batch) =>
             _held.WaitsForPurchaseFunds(batch, _dedicatedBaseline, _dedicatedShared);
+        internal bool NativePurchaseFundsExpired(Guid batch) => _held.PurchaseFundsExpired(batch, Now);
         internal uint[] BoundNativeCargoSaleIds(Guid batch, out bool expired) => _held.BoundSaleIds(batch, Now, out expired);
         internal void ResolveNativeCargoBatch(Guid batch,bool accepted)=>_held.ResolveBatch(batch,accepted);
 

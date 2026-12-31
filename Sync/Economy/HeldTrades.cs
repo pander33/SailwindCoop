@@ -152,6 +152,20 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        // This purchase never left the client, so it can still be undone when the sale that pays
+        // for it stays unconfirmed. The clock starts at the front of the outbox, not at the click.
+        internal bool PurchaseFundsExpired(Guid batch, double now)
+        {
+            if (batch == Guid.Empty) return false;
+            foreach (var t in _queue)
+            {
+                if (t.CargoBatch != batch || t.Sale) continue;
+                if (t.UnsentGrantDeadline == 0) t.UnsentGrantDeadline = now + 30;
+                return now >= t.UnsentGrantDeadline;
+            }
+            return false;
+        }
+
         internal bool Take(double now, out Trade trade, out bool expired, int[] spendable = null, bool shared = false)
         {
             trade = null;

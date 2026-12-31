@@ -114,6 +114,22 @@ internal static partial class Program
                 File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(changed) && f.Backups().Length==0,
                 "the original pin, rather than the replacement house file, governs cold stop: "+reason);
         }, durable:true);
+        foreach (string damage in new[] { "truncated", "changed" })
+            Case("Player Home cold Continue works with a " + damage + " house proof and refuses only the write-back", f =>
+            {
+                string file = f.AttachUnchangedHome("original house");
+                byte[] house = File.ReadAllBytes(file);
+                f.BindActualTarget(cold: true, beforeCold: () =>
+                {
+                    string pin = Directory.GetFiles(f.Config, "*.home-pin", SearchOption.AllDirectories).Single();
+                    byte[] bytes = File.ReadAllBytes(pin);
+                    if (damage == "truncated") bytes = bytes.Take(10).ToArray(); else bytes[20] ^= 1;
+                    File.WriteAllBytes(pin, bytes);
+                });
+                Assert(!f.Stop(out var reason) && reason.Contains("separate house file") && f.Running && !f.Recovery &&
+                    File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && File.ReadAllBytes(file).SequenceEqual(house) &&
+                    f.Backups().Length == 0, "a damaged proof must not qualify the slot: " + reason);
+            }, durable: true);
         Case("Player Home cold Continue preserves the original archived item proof", f =>
         {
             f.AttachUnchangedHome("original house");
