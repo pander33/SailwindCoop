@@ -835,7 +835,8 @@ namespace SailwindCoop.WorldServer
             WaveCycleDto firstChunkCycle,
             float[] firstChunkPhases,
             long logicNowMs,
-            bool includeMissionOwnership = true)
+            bool includeMissionOwnership = true,
+            HashSet<ushort> skippedBoats = null)
         {
             if (sess == null || manifests == null || manifests.Count == 0) return;
             int offset = 0;
@@ -872,6 +873,7 @@ namespace SailwindCoop.WorldServer
                         chunk.RemoveAt(chunk.Count - 1);
                         if (chunk.Count == 0)
                         {
+                            if (next != null) skippedBoats?.Add(next.BoatIndex);
                             EmitLog("[Prewarm] Skipped oversized vessel manifest #" + (next?.BoatIndex ?? 0) +
                                 " exceeding " + maxBytes + " bytes.");
                             offset++;

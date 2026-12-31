@@ -102,7 +102,7 @@ namespace SailwindCoop.WorldServer
             item.NativeSocket == NativeSocketKind.None && item.VesselId == sample.VesselId;
 
         private bool TryBuildPublicHandSnapshot(ActiveBubble bubble, WorldClientSession holder, PublicHandSample sample,
-            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership)
+            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership, bool allowStaleShorePos = false)
         {
             snapshot = null;
             ownership = null;
@@ -111,6 +111,7 @@ namespace SailwindCoop.WorldServer
                 !TryResolvePublicHandCustody(holder, sample, out var item) ||
                 BlocksNativeLampPlacement(item.ItemId) || IsManagedCarrierItem(state.InstanceId))
                 return false;
+            Vector3 handPos = state.Pos;
             if (sample.VesselId != Guid.Empty)
             {
                 if (!Database.TryGetVesselByBoatIndex(state.BoatIndex, out var vessel) ||
@@ -120,14 +121,18 @@ namespace SailwindCoop.WorldServer
                     return false;
             }
             else if ((holder.Routing.RealPos - state.Pos).sqrMagnitude > PublicHandShoreRadius * PublicHandShoreRadius)
-                return false; // holder moved away from a cached world-frame hand (e.g. recovery/teleport)
+            {
+                if (!allowStaleShorePos || !IsReasonablePos(holder.Routing.RealPos))
+                    return false; // holder moved away from a cached world-frame hand (e.g. recovery/teleport)
+                handPos = holder.Routing.RealPos;
+            }
 
             snapshot = new SpawnObjectMsg
             {
                 Kind = (byte)NetObjKind.Item, IsSnapshot = true,
                 InstanceId = state.InstanceId, PrefabIndex = item.PrefabIndex,
                 HolderNetId = holder.NetId, Tick = state.SampleTick, Revision = item.ItemRevision,
-                Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = state.Pos, Rot = state.Rot, Vel = state.Vel,
+                Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = handPos, Rot = state.Rot, Vel = state.Vel,
                 Sold = true, Amount = item.Amount, Health = item.Health, Nailed = item.Nailed,
                 MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item), LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
             };

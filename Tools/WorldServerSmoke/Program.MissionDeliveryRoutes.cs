@@ -683,17 +683,17 @@ internal static partial class Program
             held.HolderPlayerId = carrier.PlayerId;
             held.MissionIndex = journal.MissionIndex;
         }
-        void Hold(uint id) => carrierSession.PublicHands = new System.Collections.Generic.List<PublicHandSample>
+        void Hold(uint id, Vector3? samplePos = null) => carrierSession.PublicHands = new System.Collections.Generic.List<PublicHandSample>
         {
             new PublicHandSample { Producer = carrierSession.NetId, State = new ItemStateMsg { InstanceId = (int)id,
                 PrefabIndex = prefab, HolderNetId = carrierSession.NetId, Revision = 2, Frame = CoordFrame.World,
-                Pos = destPos, Rot = Quaternion.identity, Sold = true, InventorySlot = -1, CargoPort = -1 } },
+                Pos = samplePos ?? destPos, Rot = Quaternion.identity, Sold = true, InventorySlot = -1, CargoPort = -1 } },
         };
         void CheckHeldFirst(uint id, MsgType relayed, string label)
         {
             var sent = tx.Sent.Where(p => p.SessionId == leaderSid && p.Channel == PeerExt.InteractiveChannel).ToList();
             int hand = sent.FindIndex(p => p.Msg is SpawnObjectMsg s && s.InstanceId == (int)id && !s.IsBaselineItem &&
-                s.HolderNetId == carrierSession.NetId);
+                s.HolderNetId == carrierSession.NetId && (s.Pos - destPos).sqrMagnitude < 1f);
             int ownership = sent.FindIndex(p => p.Msg is ItemOwnershipMsg o && o.ItemId == id && o.MissionIndex == journal.MissionIndex);
             int relay = sent.FindIndex(p => p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == relayed);
             Assert(hand >= 0 && ownership > hand && relay > ownership && !Evicted(id) && Restored(id) < 0, label);
@@ -707,10 +707,12 @@ internal static partial class Program
         SendModWireMsg(host, carrierSid, new MissionDeliverMsg { InstanceId = (int)handIn, PrefabIndex = prefab,
             PortIndex = 0, RequestId = 0x800000A1u, PrepareOnly = true });
         CheckHeldFirst(handIn, MsgType.MissionDeliver, "the leader gets the evicted held crate before its hand-in");
-        Hold(dropped);
+        // Even if the holder walked >32 m along the pier without fresh leader ItemState updates,
+        // SendMissionCargoIdentity still revives the held crate at the holder's current position.
+        Hold(dropped, destPos + new Vector3(50f, 0f, 0f));
         tx.Sent.Clear();
         SendModWireMsg(host, carrierSid, new ItemRequestMsg { Action = ItemAction.Drop, InstanceId = (int)dropped,
             PrefabIndex = prefab, RequestId = 43u, Pos = destPos, Rot = Quaternion.identity });
-        CheckHeldFirst(dropped, MsgType.ItemRequest, "the leader gets the evicted held crate before its drop");
+        CheckHeldFirst(dropped, MsgType.ItemRequest, "the leader gets the evicted held crate before its drop after walking >32m");
     }
 }

@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
             try
             {
                 body.sceneIndex = prefab;
+                ForgetMaterials(body.name);
                 _cache.Invoke(null, new object[] { body.transform });
                 UseTemplateDefaults(body.name);
                 CloneBodies[(ushort)slot] = body.gameObject;
@@ -136,6 +137,18 @@ namespace SailwindCoop.Sync
                 mats?.Remove(name + part);
                 defaults?.Remove(name + part);
             }
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void ResetClones()
+        {
+            try
+            {
+                foreach (var body in CloneBodies.Values)
+                    if (body != null) ForgetMaterials(body.name);
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[BoatColorsCompat] Reset clones: " + e.Message); }
+            finally { CloneBodies.Clear(); }
         }
 
         internal static void ReleaseClone(GameObject body)

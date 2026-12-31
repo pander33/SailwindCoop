@@ -1321,6 +1321,7 @@ namespace SailwindCoop.WorldServer
                          currentWavePhaseCount != state.WavePhaseCount ||
                          (isLeader && (becameLeader || bubbleHadTransition)));
 
+                    HashSet<ushort> skippedPrewarmBoats = null;
                     for (int g = 0; g < groupOrder.Count; g++)
                     {
                         uint srcBubbleId = groupOrder[g];
@@ -1417,6 +1418,7 @@ namespace SailwindCoop.WorldServer
                                 CurrentTime = -1f,
                             };
 
+                        skippedPrewarmBoats ??= new HashSet<ushort>();
                         SendPrewarmManifestChunks(
                             sess,
                             enqueueIfLoading: false,
@@ -1427,7 +1429,8 @@ namespace SailwindCoop.WorldServer
                             cycleDto,
                             phasesDto,
                             logicNowMs,
-                            includeMissionOwnership: !waveOnlyReemit);
+                            includeMissionOwnership: !waveOnlyReemit,
+                            skippedBoats: skippedPrewarmBoats);
 
                         if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
                         {
@@ -1448,7 +1451,8 @@ namespace SailwindCoop.WorldServer
 
                     state.SentBoats.Clear();
                     foreach (ushort boatIdx in activePrewarmSet)
-                        state.SentBoats.Add(boatIdx);
+                        if (skippedPrewarmBoats == null || !skippedPrewarmBoats.Contains(boatIdx))
+                            state.SentBoats.Add(boatIdx);
                     state.WasLeader = isLeader;
                 }
             }

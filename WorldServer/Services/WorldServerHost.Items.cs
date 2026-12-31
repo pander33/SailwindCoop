@@ -342,7 +342,9 @@ namespace SailwindCoop.WorldServer
             if (!IsRevivableNonCustodyPlacement(root)) return false;
             if (root.Placement != ItemPlacementKind.WorldShore)
                 return Database.Vessels.TryGetValue(root.VesselId, out revival.Vessel) && revival.Vessel != null && !revival.Vessel.IsStored &&
-                    (bubble.SimulatedBoatIndices.Contains(revival.Vessel.BoatIndex) || bubble.PrewarmBoatIndices.Contains(revival.Vessel.BoatIndex));
+                    (bubble.SimulatedBoatIndices.Contains(revival.Vessel.BoatIndex) ||
+                     bubble.PrewarmBoatIndices.Contains(revival.Vessel.BoatIndex) &&
+                     _prewarmStateByNetId.TryGetValue(peer.NetId, out var pw) && pw.SentBoats.Contains(revival.Vessel.BoatIndex));
             if (HasSceneStorageParent(root.SceneKey) || !TryGetCargoCarrierShoreAnchor(root, out Vector3 pos)) return false;
             float dx = peer.Routing.RealPos.x - pos.x, dz = peer.Routing.RealPos.z - pos.z;
             const float radius = ScopedReplicationService.DefaultShoreItemRadiusMeters;
@@ -361,7 +363,7 @@ namespace SailwindCoop.WorldServer
                         _sessionsById.TryGetValue(sid, out var holder) && holder.PublicHands != null)
                         foreach (var sample in holder.PublicHands)
                             if ((uint)sample.State.InstanceId == item.ItemId &&
-                                TryBuildPublicHandSnapshot(bubble, holder, sample, out var hand, out var owner))
+                                TryBuildPublicHandSnapshot(bubble, holder, sample, out var hand, out var owner, allowStaleShorePos: true))
                             {
                                 SendItemMessageToPeer(leader, hand, owner);
                                 return;

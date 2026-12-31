@@ -187,6 +187,7 @@ namespace SailwindCoop.Sync
             _applying = false;
             _pendingColors.Clear();
             _vesselPaint.Clear();
+            if (CloneBodies.Count != 0) ResetClones();
             _pendingOutgoing.Clear();
             _flushScratch.Clear();
             _nextPendingPoll = 0f;
