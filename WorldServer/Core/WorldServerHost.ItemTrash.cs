@@ -92,10 +92,32 @@ namespace SailwindCoop.WorldServer
                 Replication.SendWithinHorizontalRadius(shore, ScopedReplicationService.DefaultShoreItemRadiusMeters, Send, includeJoiningPeers: true);
         }
 
+        /// <summary>What one batch throws away. Holds what every item would otherwise read again.</summary>
+        private sealed class TrashPlan
+        {
+            internal readonly List<AdminItemTrash.Entry> Entries = new List<AdminItemTrash.Entry>();
+            internal readonly ServerModCompatCoordinator Compat;
+            internal readonly ModStateStore Mods;
+            internal int Rows; // with what is in the trash already
+
+            internal TrashPlan(WorldDatabase db, WorldServerHost host)
+            {
+                Compat = host?.ModCompat ?? new ServerModCompatCoordinator(db, new ServerConfig());
+                Mods = host?.ModApi ?? new ModStateStore(db);
+                Rows = AdminItemTrash.CountRows(AdminItemTrash.Read(db));
+            }
+
+            internal void Add(AdminItemTrash.Entry entry)
+            {
+                Entries.Add(entry);
+                Rows += entry.Rows.Length;
+            }
+        }
+
         // Why this tree cannot be thrown away. The caller has already checked hands, the yard and a handover.
         // A broken item that cannot be followed to its content goes alone, as with a delete.
         private static void AddTrashBlocks(WorldDatabase db, WorldServerHost host, ItemGraphSnapshot graph, ItemGraphNode root,
-            bool endless, ref List<uint> tree, List<string> blocked)
+            bool endless, ref List<uint> tree, List<string> blocked, TrashPlan plan = null)
         {
             if (endless)
             {
@@ -119,18 +141,17 @@ namespace SailwindCoop.WorldServer
                 if (host.Economy.IsCargoCreditCollateral(id) || host.ModCompat?.IsLoanLocked(id) == true) blocked.Add("credit");
                 if (live && (host.IsDeckAuthorityPending(itemId: id) || host._caulkStacks.ContainsKey(id))) blocked.Add("authority");
             }
-            var trash = AdminItemTrash.Read(db);
-            if (AdminItemTrash.CountRows(trash) + tree.Count > AdminItemTrash.MaxRows) blocked.Add("trash_full");
-            if (trash.Count == 0 && !CheckpointWriter.HasSidecarRoom(db, 1)) blocked.Add("storage");
+            int rows = plan?.Rows ?? AdminItemTrash.CountRows(AdminItemTrash.Read(db));
+            if (rows + tree.Count > AdminItemTrash.MaxRows) blocked.Add("trash_full");
+            if (!db.Sidecars.ContainsKey(AdminItemTrash.Key) && !CheckpointWriter.HasSidecarRoom(db, 1)) blocked.Add("storage");
         }
 
         // Drawings, paintings and mod data belong to the number of an item, and a restored item gets a new one.
-        private static string[] TrashWarnings(WorldDatabase db, WorldServerHost host, List<uint> tree)
+        private static string[] TrashWarnings(WorldDatabase db, WorldServerHost host, List<uint> tree, TrashPlan plan = null)
         {
-            var compat = host?.ModCompat ?? new ServerModCompatCoordinator(db, new ServerConfig());
-            var mods = host?.ModApi ?? new ModStateStore(db);
+            plan = plan ?? new TrashPlan(db, host);
             foreach (uint id in tree)
-                if (compat.HasItemData(id) || mods.HasItemEntry(id) || DurableChartCheckpoint.Has(db, id)) return new[] { "linked_data" };
+                if (plan.Compat.HasItemData(id) || plan.Mods.HasItemEntry(id) || DurableChartCheckpoint.Has(db, id)) return new[] { "linked_data" };
             return Array.Empty<string>();
         }
 
@@ -204,6 +225,8 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
+            if (Field(req, "action") == "empty") return ItemTrashEmpty(db, host, req, trash);
+
             AdminItemTrash.Entry chosen = Guid.TryParseExact(Field(req, "id"), "N", out Guid entryId) ? trash.Find(e => e.Id == entryId) : null;
             if ((mode != "preview" && mode != "apply") || Field(req, "action") != "restore" || note.Length > 240 || chosen == null) return AdminError("invalid");
             var blocked = new List<string>();
@@ -238,6 +261,34 @@ namespace SailwindCoop.WorldServer
                 ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["affected"] = ids.Length,
                 ["itemIds"] = ids.Select(id => (object)id).ToList(), ["targetSummary"] = dst.Summary,
             };
+        }
+
+        // For good, so the same rules as for a delete: a stopped server, a backup and a typed word.
+        private static Row ItemTrashEmpty(WorldDatabase db, WorldServerHost host, Row req, List<AdminItemTrash.Entry> trash)
+        {
+            string mode = Field(req, "mode").Trim().ToLowerInvariant();
+            if (mode != "preview" && mode != "apply" || Field(req, "note").Length > 240) return AdminError("invalid");
+            if (host != null && !host._offlineMaintenanceMode) return AdminError("offlineOnly");
+            string fingerprint = ComputeSha256Fingerprint(new Row
+            {
+                ["world"] = db.WorldId, ["entity"] = "trash", ["action"] = "empty", ["note"] = Field(req, "note"),
+                ["entries"] = trash.Select(e => e.Id.ToString("N")).ToList(),
+            });
+            int rows = AdminItemTrash.CountRows(trash);
+            if (mode == "preview")
+                return new Row
+                {
+                    ["world"] = db.WorldId, ["entries"] = trash.Count, ["affectedCount"] = rows, ["warnings"] = Array.Empty<string>(),
+                    ["blocked"] = trash.Count == 0 ? new[] { "none_ready" } : Array.Empty<string>(), ["requiresBackup"] = true, ["offlineOnly"] = true,
+                    ["confirmText"] = "DELETE", ["fingerprint"] = fingerprint,
+                };
+            if (trash.Count == 0 || fingerprint != Field(req, "fingerprint") ||
+                !string.Equals(Field(req, "confirm").Trim(), "DELETE", StringComparison.OrdinalIgnoreCase)) return AdminError("conflict");
+            if (string.IsNullOrWhiteSpace(Field(req, "backupId"))) return AdminError("backupRequired");
+            if (host == null) return new Row { ["ready"] = true };
+            string op = Field(req, "operationId");
+            host.Economy.CommitAdminItemTrashEmpty(op, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), trash.Select(e => e.Id).ToArray());
+            return new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["affected"] = rows };
         }
     }
 }

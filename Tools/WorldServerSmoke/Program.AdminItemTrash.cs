@@ -273,4 +273,158 @@ internal static partial class Program
         Assert(!host.ModCompat.TryGetSidecarBlob(AdminItemTrash.Key, out _) && !host.ModCompat.SetCustomSidecar(AdminItemTrash.Key, new byte[1]), "hidden from mods");
         Assert(AdminItemTrash.IsReserved(AdminItemTrash.Key) && !AdminItemTrash.IsReserved("x"), "reserved name");
     }
+
+    private static Row TrashBatch(string action, IEnumerable<uint> ids, Row target = null) => new Row { ["entity"] = "batch", ["mode"] = "preview",
+        ["action"] = action, ["ids"] = ids.Select(id => (object)id.ToString()).ToList(), ["confirm"] = "CONFIRM",
+        ["target"] = new Row(target ?? new Row()) { ["entity"] = "item" } };
+
+    private static List<Row> BatchRows(Row reply) => (List<Row>)reply["results"];
+    private static string BatchStatus(Row reply, uint id) => (string)BatchRows(reply).Single(r => (string)r["id"] == id.ToString())["status"];
+
+    // A slow disk may put off a part of a live batch: it is chosen again, as in the panel.
+    private static void FinishBatch(WorldServerHost host, string action, List<uint> ids, Row target)
+    {
+        for (int run = 0; ids.Count > 0; run++)
+        {
+            Assert(run < 20, "the batch goes on");
+            var request = TrashBatch(action, ids, target);
+            var preview = host.RunPanelRpc(request);
+            Assert((int)preview["readyCount"] == ids.Count, "all ready " + SimpleJson.SerializeObject(preview, false));
+            var reply = host.RunPanelRpc(ApplyOf(request, preview));
+            Assert(SimpleJson.GetBool(reply, "applied", false) && SimpleJson.GetBool(reply, "settled", false) &&
+                BatchRows(reply).All(r => (string)r["status"] == "applied" || (string)r["status"] == "deferred"), "progress " + SimpleJson.SerializeObject(reply, false));
+            ids = BatchRows(reply).Where(r => (string)r["status"] == "deferred").Select(r => uint.Parse((string)r["id"])).ToList();
+            Assert(SimpleJson.GetBool(reply, "partial", false) == ids.Count > 0, "partial means that something is left");
+        }
+    }
+
+    private static void TestItemTrashBatch(string root)
+    {
+        using var host = WorkflowEmptyWorld(root, "item-trash-batch", out _, c => c.CheckpointIntervalSeconds = 3600);
+        var db = host.Database;
+        Vector3 shore = NearSunspire(20);
+        var ship = WorkflowBoat(db, NearSunspire(100), "Anna", 0);
+        Guid anna = ship.OriginalOwnerPlayerId;
+        host.Sessions.ById.Add(29, new WorldClientSession { SessionId = 29, NetId = 2, PlayerId = anna, Stage = PeerJoinStage.Playing });
+        TrashCrate(db, 100, shore); TrashCrate(db, 101, Vector3.zero, 100); TrashCrate(db, 102, Vector3.zero, 101);
+        void Hold(uint id) { var held = TrashCrate(db, id, shore); held.Placement = ItemPlacementKind.PlayerHand; held.HolderPlayerId = anna; }
+        Hold(103); TrashCrate(db, 104, Vector3.zero, 103);
+
+        // 102 lies in 101, which is not chosen, which lies in 100.
+        var request = TrashBatch("trash", new uint[] { 100, 102, 103, 104 });
+        var preview = host.RunPanelRpc(request);
+        Assert((int)preview["readyCount"] == 2 && (string)preview["confirmText"] == "" && !(bool)preview["requiresBackup"], "two of four " +
+            SimpleJson.SerializeObject(preview, false));
+        Assert(((List<Row>)preview["rows"]).Single(r => (string)r["id"] == "104")["blocked"] is string[] why && why.SequenceEqual(new[] { "held_online" }),
+            "what lies in a blocked crate stays for the same reason");
+        ulong before = db.LastOperationId;
+        var apply = ApplyOf(request, preview);
+        var reply = host.RunPanelRpc(apply);
+        Assert(BatchStatus(reply, 100) == "applied" && BatchStatus(reply, 102) == "covered_by_parent" && BatchStatus(reply, 103) == "skipped" &&
+            BatchStatus(reply, 104) == "skipped" && SimpleJson.GetBool(reply, "settled", false) && !SimpleJson.GetBool(reply, "partial", false), "one result each " +
+            SimpleJson.SerializeObject(reply, false));
+        Assert(db.LastOperationId == before + 1 && TrashEntries(host).Count == 1 && (int)TrashEntries(host)[0]["count"] == 3, "one record");
+        Assert(db.Items[103].Placement == ItemPlacementKind.PlayerHand && db.Items[104].Placement == ItemPlacementKind.Container, "the held one stays");
+        Assert(SimpleJson.GetBool(host.RunPanelRpc(apply), "applied", false) && db.LastOperationId == before + 1 && TrashEntries(host).Count == 1, "repeat is a no-op");
+
+        // One item under two spellings is one item, and a loop has no outermost item to hide behind.
+        TrashCrate(db, 120, shore); TrashCrate(db, 121, shore, 122); TrashCrate(db, 122, shore, 121);
+        request = TrashBatch("trash", new uint[] { 120, 121, 122 });
+        ((List<object>)request["ids"]).Add("0120");
+        reply = host.RunPanelRpc(ApplyOf(request, host.RunPanelRpc(request)));
+        Assert((int)reply["appliedCount"] == 1 && BatchRows(reply).Count == 3 && BatchStatus(reply, 121) == "skipped" && TrashEntries(host).Count == 2, "once " +
+            SimpleJson.SerializeObject(reply, false));
+
+        // A changed item sends the admin back to the preview, and nothing is thrown away.
+        TrashCrate(db, 110, shore); TrashCrate(db, 111, shore);
+        request = TrashBatch("trash", new uint[] { 110, 111 });
+        preview = host.RunPanelRpc(request);
+        db.Items[111].ItemRevision++;
+        Assert(RpcError(host.RunPanelRpc(ApplyOf(request, preview))) == "conflict" && db.Items[110].Placement == ItemPlacementKind.WorldShore, "all or nothing");
+
+        // Only as many as there is room for.
+        AdminItemTrash.Write(db, Enumerable.Range(0, AdminItemTrash.MaxRows - 1).Select(i => new AdminItemTrash.Entry { Id = Guid.NewGuid(),
+            Rows = new[] { new ItemRecord { ItemId = (uint)(50000 + i), PrefabIndex = 53 } } }).ToList());
+        preview = host.RunPanelRpc(request);
+        Assert((int)preview["readyCount"] == 1 && ((List<Row>)preview["rows"]).Count(r => r["blocked"] is string[] b && b.SequenceEqual(new[] { "trash_full" })) == 1, "one place");
+        AdminItemTrash.Write(db, new List<AdminItemTrash.Entry>());
+
+        // Ten things on a pier, each on its own place.
+        var ten = Enumerable.Range(200, 10).Select(i => (uint)i).ToList();
+        foreach (uint id in ten) TrashCrate(db, id, shore);
+        FinishBatch(host, "move", ten, ToSunspire);
+        for (int i = 0; i < ten.Count; i++)
+            for (int j = 0; j < i; j++)
+            {
+                Vector3 gap = db.Items[ten[i]].LocalPos - db.Items[ten[j]].LocalPos;
+                Assert(gap.x * gap.x + gap.z * gap.z >= .55f * .55f, "separate places");
+            }
+        Assert((db.Items[200].LocalPos - shore).magnitude > 10, "moved");
+
+        // A crate and what lies in it move as one.
+        TrashCrate(db, 300, shore); TrashCrate(db, 301, Vector3.zero, 300);
+        request = TrashBatch("move", new uint[] { 300, 301 }, new Row { ["kind"] = "vessel_deck", ["vesselId"] = ship.VesselId.ToString("N") });
+        reply = host.RunPanelRpc(ApplyOf(request, host.RunPanelRpc(request)));
+        Assert(BatchStatus(reply, 301) == "covered_by_parent" && db.Items[301].ParentItemId == 300 && db.Items[300].VesselId == ship.VesselId, "still inside");
+
+        // A new owner for ten. Without "with its content" what lies inside is a thing of its own.
+        var toAnna = new Row { ["accessMode"] = "personal", ["ownerPlayerId"] = anna.ToString("N") };
+        FinishBatch(host, "set-owner", ten, toAnna);
+        Assert(ten.All(id => db.Items[id].OwnerPlayerId == anna && db.Items[id].AccessMode == ItemAccessMode.Personal), "ten owners");
+        FinishBatch(host, "set-owner", new List<uint> { 300, 301 }, toAnna);
+        Assert(db.Items[300].OwnerPlayerId == anna && db.Items[301].OwnerPlayerId == anna, "both");
+        request = TrashBatch("set-owner", new uint[] { 300, 301 }, new Row { ["accessMode"] = "public", ["applyToChildren"] = true });
+        reply = host.RunPanelRpc(ApplyOf(request, host.RunPanelRpc(request)));
+        Assert(BatchStatus(reply, 301) == "covered_by_parent" && db.Items[301].AccessMode == ItemAccessMode.Public, "with its content");
+
+        // Large world: one look at all items, and all fifty go at once.
+        for (uint id = 100000; id < 120000; id++) TrashCrate(db, id, shore);
+        request = TrashBatch("trash", Enumerable.Range(100000, 50).Select(i => (uint)i));
+        int builds = ItemGraphAnalyzer.Builds;
+        preview = host.RunPanelRpc(request);
+        Assert(ItemGraphAnalyzer.Builds == builds + 1, "one graph for a preview, not " + (ItemGraphAnalyzer.Builds - builds));
+        reply = host.RunPanelRpc(ApplyOf(request, preview));
+        Assert(ItemGraphAnalyzer.Builds == builds + 2 && (int)reply["appliedCount"] == 50 && TrashEntries(host).Count == 50, "one graph for an apply, all fifty gone");
+    }
+
+    private static void TestItemTrashEmpty(string root)
+    {
+        string world;
+        Row empty = new Row { ["entity"] = "trash", ["mode"] = "preview", ["action"] = "empty" };
+        ServerConfig cfg;
+        using (var host = WorkflowEmptyWorld(root, "item-trash-empty", out cfg))
+        {
+            world = Path.Combine(root, "item-trash-empty");
+            TrashCrate(host.Database, 100, NearSunspire(20)); TrashCrate(host.Database, 101, Vector3.zero, 100); TrashCrate(host.Database, 102, NearSunspire(20));
+            RescueApply(host, TrashBatch("trash", new uint[] { 100, 102 }), host.RunPanelRpc(TrashBatch("trash", new uint[] { 100, 102 })));
+            Assert(RpcError(host.RunPanelRpc(empty)) == "offlineOnly", "not while people play");
+        }
+        var preview = WorldServerHost.OfflineVesselAdmin(world, cfg, empty);
+        Assert((int)preview["entries"] == 2 && (int)preview["affectedCount"] == 3 && (bool)preview["requiresBackup"] && (bool)preview["offlineOnly"] &&
+            (string)preview["confirmText"] == "DELETE" && Blocks(preview).Length == 0, "what goes for good " + SimpleJson.SerializeObject(preview, false));
+        Row Ask(string confirm, string backup)
+        {
+            var apply = ApplyOf(empty, preview);
+            apply["confirm"] = confirm; apply["backupId"] = backup;
+            return apply;
+        }
+        Assert(RpcError(WorldServerHost.OfflineVesselAdmin(world, cfg, Ask("", "b.zip"))) == "conflict", "typed word");
+        Assert(RpcError(WorldServerHost.OfflineVesselAdmin(world, cfg, Ask("DELETE", ""))) == "backupRequired", "backup");
+        var last = Ask("DELETE", "b.zip");
+        Assert(SimpleJson.GetBool(WorldServerHost.OfflineVesselAdmin(world, cfg, last), "applied", false), "empty");
+        Assert(SimpleJson.GetBool(WorldServerHost.OfflineVesselAdmin(world, cfg, last), "applied", false), "repeat is a no-op");
+        Assert(Blocks(WorldServerHost.OfflineVesselAdmin(world, cfg, empty)).SequenceEqual(new[] { "none_ready" }), "nothing left");
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            Assert(!host.Database.Sidecars.ContainsKey(AdminItemTrash.Key) && host.Database.Items[100].Placement == ItemPlacementKind.Tombstone &&
+                host.Database.Items[101].Placement == ItemPlacementKind.Tombstone, "the record is gone, the numbers stay used");
+            // The same record after a crash.
+            TrashCrate(host.Database, 200, NearSunspire(20));
+            RescueApply(host, TrashItem(200), host.RunPanelRpc(TrashItem(200)));
+            host.Economy.CommitAdminItemTrashEmpty(Guid.NewGuid().ToString("N"), "fp", WorkflowNow, AdminItemTrash.Read(host.Database).Select(e => e.Id).ToArray());
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+            Assert(TrashEntries(host).Count == 0 && host.Database.Items[200].Placement == ItemPlacementKind.Tombstone, "replayed");
+    }
 }

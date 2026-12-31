@@ -109,7 +109,7 @@ namespace SailwindCoop.WorldServer
             VesselCatalogService vesselCatalogOverride = null,
             ItemCatalogService itemCatalogOverride = null,
             bool skipAdminBaseline = false, List<Vector3> reservedPositions = null,
-            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null)
+            ItemGraphSnapshot sharedGraph = null, List<Action<string, long>> plannedMoves = null, TrashPlan plannedTrash = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
@@ -681,7 +681,7 @@ namespace SailwindCoop.WorldServer
 
             else if (action == "trash")
             {
-                AddTrashBlocks(db, host, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked);
+                AddTrashBlocks(db, host, graph, targetNode, hasCycle || depthOverflow, ref subtree, blocked, plannedTrash);
             }
 
             List<uint> affectedIds = (action == "set-owner" && !applyToChildren)
@@ -733,6 +733,8 @@ namespace SailwindCoop.WorldServer
                 reservedPositions?.Add(newPos);
                 plannedMoves?.Add(CommitMove);
             }
+            if (mode == "preview" && action == "set-owner" && blocked.Count == 0) plannedMoves?.Add(CommitOwner);
+            if (mode == "preview" && action == "trash" && blocked.Count == 0) plannedTrash?.Add(NewTrashEntry(db, subtree, note));
 
             if (mode == "preview")
             {
@@ -745,7 +747,7 @@ namespace SailwindCoop.WorldServer
                     ["affectedCount"] = affectedIds.Count,
                     ["descendantCount"] = Math.Max(0, affectedIds.Count - 1),
                     ["targetSummary"] = targetSummary,
-                    ["warnings"] = action == "trash" ? TrashWarnings(db, host, subtree) : Array.Empty<string>(),
+                    ["warnings"] = action == "trash" ? TrashWarnings(db, host, subtree, plannedTrash) : Array.Empty<string>(),
                     ["blocked"] = blocked.Distinct().ToArray(),
                     ["requiresBackup"] = isDelete,
                     ["offlineOnly"] = isDelete,
@@ -804,6 +806,20 @@ namespace SailwindCoop.WorldServer
                 host.RespawnItems(subtree, liveDst, shoreOrigin, removeOldFirst: true);
             }
 
+            void CommitOwner(string ownerOp, long ownerUtcMs)
+            {
+                host.Economy.CommitAdminItemSetOwner(
+                    ownerOp, fingerprint, ownerUtcMs,
+                    itemId, newAccessMode, newOwnerPlayerId, newOwnerCrewId, applyToChildren, affectedIds);
+
+                if (host._sessionsById.Count == 0) return;
+                for (int i = 0; i < affectedIds.Count; i++)
+                {
+                    if (db.Items.TryGetValue(affectedIds[i], out ItemRecord it) && it != null && it.Placement != ItemPlacementKind.Tombstone)
+                        host.PublishOwnership(it);
+                }
+            }
+
             if (action == "trash")
             {
                 host.TrashItems(op, fingerprint, new[] { NewTrashEntry(db, subtree, note) });
@@ -819,19 +835,7 @@ namespace SailwindCoop.WorldServer
                 if (!skipAdminBaseline && !host._offlineMaintenanceMode)
                     host.WriteAndPruneCheckpoint(adminBaseline: true);
 
-                host.Economy.CommitAdminItemSetOwner(
-                    op, fingerprint, nowUtcMs,
-                    itemId, newAccessMode, newOwnerPlayerId, newOwnerCrewId, applyToChildren, affectedIds);
-
-                if (host._sessionsById.Count > 0)
-                {
-                    for (int i = 0; i < affectedIds.Count; i++)
-                    {
-                        if (db.Items.TryGetValue(affectedIds[i], out ItemRecord it) && it != null && it.Placement != ItemPlacementKind.Tombstone)
-                            host.PublishOwnership(it);
-                    }
-                }
-
+                CommitOwner(op, nowUtcMs);
                 return new Row
                 {
                     ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,

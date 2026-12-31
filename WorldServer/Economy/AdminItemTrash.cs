@@ -204,6 +204,30 @@ namespace SailwindCoop.WorldServer
             RecordAdminReceipt(_db, operation, fingerprint);
         }
 
+        /// <summary>The entries are gone for good. The tombstones of their items stay.</summary>
+        internal void CommitAdminItemTrashEmpty(string operationId, string fingerprint, long nowUtcMs, Guid[] entryIds)
+        {
+            CommitAdminItemRecord(CrewMutationSubOp.AdminItemTrashEmpty, operationId, fingerprint, nowUtcMs, ApplyAdminItemTrashEmpty, w =>
+            {
+                w.Write(entryIds.Length);
+                foreach (Guid id in entryIds) w.Write(id.ToByteArray());
+            });
+        }
+
+        private void ApplyAdminItemTrashEmpty(BinaryReader br)
+        {
+            ReadAdminItemHeader(br, out string operation, out string fingerprint, out _);
+            int count = br.ReadInt32();
+            if (count < 1 || count > AdminItemTrash.MaxRows) throw new InvalidDataException("Invalid AdminItemTrashEmpty count.");
+            var gone = new HashSet<Guid>();
+            for (int i = 0; i < count; i++) gone.Add(new Guid(br.ReadBytes(16)));
+            if (FindAdminReceipt(_db, operation) != null) return;
+            var left = AdminItemTrash.Read(_db);
+            left.RemoveAll(e => gone.Contains(e.Id));
+            AdminItemTrash.Write(_db, left);
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
         internal static bool HasLostOwner(WorldDatabase db, ItemRecord row) =>
             row.AccessMode == ItemAccessMode.Personal && !db.Players.ContainsKey(row.OwnerPlayerId) ||
             row.AccessMode == ItemAccessMode.Crew && !db.Crews.ContainsKey(row.OwnerCrewId);
