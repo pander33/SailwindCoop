@@ -546,6 +546,8 @@ namespace SailwindCoop.WorldServer
             AdminVesselV2 = 67,
             AdminPlayerEvacuateToVessel = 68,
             AdminVesselAccess = 69,
+            AdminItemTrash = 70,
+            AdminItemRestore = 71,
         }
 
         private void AdvanceOp(ulong opId)

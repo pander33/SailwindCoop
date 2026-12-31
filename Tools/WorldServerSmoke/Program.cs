@@ -1050,6 +1050,10 @@ internal static partial class Program
             Test("Admin workflow: attention list, ships", () => TestWorkflowAttentionShips(tempRoot));
             Test("Admin workflow: attention list, items", () => TestWorkflowAttentionItems(tempRoot));
             Test("Admin workflow: attention list, speed", () => TestWorkflowAttentionSpeed(tempRoot));
+            Test("Admin item trash: on a running server", () => TestItemTrashLive(tempRoot));
+            Test("Admin item trash: crash and stopped server", () => TestItemTrashReplay(tempRoot));
+            Test("Admin item trash: what stays", () => TestItemTrashBlocks(tempRoot));
+            Test("Admin item trash: way back", () => TestItemTrashRestoreTargets(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

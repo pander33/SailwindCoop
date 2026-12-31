@@ -61,6 +61,14 @@ namespace SailwindCoop.WorldServer
             return f == null || (f.Matches(entry) && f.Items.Contains(item.ItemId) && item.AccessMode != ItemAccessMode.Public);
         }
 
+        /// <summary>recorded: the mission knows its own crates by number.</summary>
+        internal static bool FreightLists(WorldDatabase db, Guid crew, int slot, uint item, out bool recorded)
+        {
+            Freight freight = ReadFreight(db, crew, slot);
+            recorded = freight != null;
+            return recorded && freight.Items.Contains(item);
+        }
+
         internal Guid FreightId(Guid crew, int slot) => ReadFreight(_db, crew, slot)?.Id ?? Guid.Empty;
 
         // Count all issued identities, not just live crates: delivered goods

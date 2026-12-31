@@ -243,6 +243,26 @@ namespace SailwindCoop.WorldServer
             return removed;
         }
 
+        /// <summary>Does a mod keep something under the number of this item? The same stores that a prune clears.</summary>
+        internal bool HasItemData(uint itemId)
+        {
+            int id = unchecked((int)itemId);
+            foreach (HookAttachmentMsg hook in _hooks.Values)
+                if (hook != null && (hook.HookId == id || hook.ItemId == id)) return true;
+            foreach (KeepsakeRackEntry rack in _keepsakeRacks.Values)
+                if (rack != null && (rack.HolderId == id || rack.ItemId == id)) return true;
+            foreach (ClotheslineStateMsg lines in _clotheslineByBubble.Values)
+                foreach (ClotheslineStateMsg.Line line in lines?.Lines ?? Array.Empty<ClotheslineStateMsg.Line>())
+                {
+                    if (line == null) continue;
+                    if (line.HookA == id || line.HookB == id) return true;
+                    foreach (ClotheslineStateMsg.Hung hung in line.Items ?? Array.Empty<ClotheslineStateMsg.Hung>())
+                        if (hung.Item == id) return true;
+                }
+            return _keepsakeIncense.ContainsKey(id) || _alarmClocks.ContainsKey(id) || _soupMugs.ContainsKey(id) ||
+                _paintings.ContainsKey(id) || _compatItemDetails.ContainsKey(itemId) || _hammockSave.ContainsKey(itemId);
+        }
+
         private static int RemoveMatchingTarps(SortedDictionary<string, AnchoredTarp> store, Guid deletedVesselId)
         {
             if (store == null || store.Count == 0 || deletedVesselId == Guid.Empty) return 0;

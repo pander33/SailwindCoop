@@ -140,7 +140,7 @@ namespace SailwindCoop.WorldServer
 
         // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
         // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
-        internal static bool KnownSidecar(string k)=>k==Key||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
+        internal static bool KnownSidecar(string k)=>k==Key||AdminItemTrash.IsReserved(k)||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
             k=="world_spawn"||k=="world_houses"||k==HostCrewRecord.Key||k==ServerModCompatCoordinator.SidecarPinnedCaps;
         // A paid shelf transition can disappear or be reinstated by wallet resolution.
         internal static bool TradeSafe(ItemRecord i)=>i!=null&&!i.UnpaidPurchase&&i.BeforeSale==null;

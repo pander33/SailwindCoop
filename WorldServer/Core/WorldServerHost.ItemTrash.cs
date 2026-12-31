@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SailwindCoop.Net;
+using UnityEngine;
+using Row = System.Collections.Generic.Dictionary<string, object>;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private struct ItemDestination
+        {
+            public ItemPlacementKind Placement;
+            public VesselRecord Vessel; // null ashore
+            public Vector3 Pos;
+            public string Summary, LayoutWarning;
+        }
+
+        /// <summary>A free place on a deck or a pier. False when the target is of another kind.</summary>
+        private static bool TryItemDestination(WorldDatabase db, WorldServerHost host, PortCatalogService ports, VesselCatalogService vessels,
+            Row target, int defaultPort, uint exceptItem, IReadOnlyList<Vector3> reserved, List<string> blocked, out ItemDestination dst)
+        {
+            dst = new ItemDestination { Summary = "", LayoutWarning = "", Pos = Vector3.zero };
+            string kind = Field(target, "kind").Trim().ToLowerInvariant();
+            if (kind == "vessel_deck")
+            {
+                if (!Guid.TryParse(Field(target, "vesselId"), out Guid id) || !db.Vessels.TryGetValue(id, out VesselRecord vessel) || vessel == null)
+                {
+                    blocked.Add("target_vessel");
+                    return true;
+                }
+                if (vessel.IsStored) blocked.Add("target_stored");
+                if (vessel.ActiveYardVisitId != Guid.Empty) blocked.Add("yard");
+                if (host != null && !host._offlineMaintenanceMode && host.Handovers.HasActiveHandover(vessel.BoatIndex)) blocked.Add("handover");
+                dst.Placement = ItemPlacementKind.VesselDeck;
+                dst.Vessel = vessel;
+                if (!AdminItemPlacementLayout.TryDeck(vessel.PrefabIndex, AdminItemPlacementLayout.Occupied(db, id, exceptItem), reserved,
+                    out dst.Pos, out dst.LayoutWarning)) blocked.Add("deck_full");
+                dst.Summary = "#" + vessel.BoatIndex + " " +
+                    (!string.IsNullOrWhiteSpace(vessel.CustomName) ? vessel.CustomName : vessels.DescribeHull(vessel.PrefabIndex));
+                return true;
+            }
+            if (kind != "port_pier") return false;
+            int portId = SimpleJson.GetInt(target, "portId", defaultPort);
+            if (!(ports != null ? ports.TryGetPort(portId, out PortCatalogEntry port) : WorldPortCatalog.TryGetPort(portId, out port)))
+            {
+                blocked.Add("port");
+                return true;
+            }
+            dst.Placement = ItemPlacementKind.WorldShore;
+            var berths = ports?.GetAllBerthsForPort(portId) ?? VesselSpawnService.GetAllSurveyedBerths(portId);
+            Vector3 along = berths.Count > 0 ? berths[0].Rot * Vector3.forward : Vector3.right;
+            var occupied = AdminItemPlacementLayout.Occupied(db, Guid.Empty, exceptItem);
+            bool placed = AdminItemPlacementLayout.TryPier(ResolvePortPierDropPos(ports, port), along, occupied, reserved, out dst.Pos);
+            // A whole hull is unloaded along every berth of the port, not only the first one.
+            for (int b = 1; !placed && b < berths.Count && SimpleJson.GetBool(target, "allBerths", false); b++)
+            {
+                Vector3 dock = berths[b].ToBerth().PlayerDockPos;
+                placed = IsFinite(dock) && dock != Vector3.zero && AdminItemPlacementLayout.TryPier(
+                    dock + Vector3.up * .5f, berths[b].Rot * Vector3.forward, occupied, reserved, out dst.Pos);
+            }
+            if (!placed) blocked.Add("pier_full");
+            if (!IsFinite(dst.Pos)) blocked.Add("pose");
+            dst.Summary = port.Name;
+            return true;
+        }
+
+        /// <summary>Shows items at their new place to everybody near it, the container before its content.
+        /// removeOldFirst: the same numbers were visible somewhere else.</summary>
+        private void RespawnItems(IReadOnlyList<uint> parentFirst, VesselRecord vessel, Vector3 shore, bool removeOldFirst)
+        {
+            if (_sessionsById.Count == 0) return;
+            if (removeOldFirst)
+                for (int i = parentFirst.Count - 1; i >= 0; i--)
+                    PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)parentFirst[i]) });
+
+            // The restore goes through ScopedReplicationService, including parked-scope catch-up.
+            var ids = new List<uint>(parentFirst);
+            void Send(WorldClientSession peer)
+            {
+                foreach (uint id in ids)
+                    if (Database.Items.TryGetValue(id, out ItemRecord item) && item != null && item.Placement != ItemPlacementKind.Tombstone)
+                        SendItemMessageToPeer(peer, BuildDirectItemSpawnMsg(item, vessel), BuildOwnershipMessage(item));
+            }
+            if (vessel != null)
+            {
+                if (!vessel.IsStored)
+                    Replication.SendToVesselBubbleOrQueue(vessel, Send, parked => QueueTargetedRestoredVesselItems(parked, ids), includeJoiningPeers: true);
+            }
+            else
+                Replication.SendWithinHorizontalRadius(shore, ScopedReplicationService.DefaultShoreItemRadiusMeters, Send, includeJoiningPeers: true);
+        }
+
+        // Why this tree cannot be thrown away. The caller has already checked hands, the yard and a handover.
+        // A broken item that cannot be followed to its content goes alone, as with a delete.
+        private static void AddTrashBlocks(WorldDatabase db, WorldServerHost host, ItemGraphSnapshot graph, ItemGraphNode root,
+            bool endless, ref List<uint> tree, List<string> blocked)
+        {
+            if (endless)
+            {
+                if (root.Anomalies.Contains("missing_parent") || root.Anomalies.Contains("parent_tombstoned") || root.Anomalies.Contains("non_finite_pose"))
+                    tree = new List<uint> { root.ItemId };
+                else blocked.Add("container");
+            }
+            bool live = host != null && !host._offlineMaintenanceMode;
+            foreach (uint id in tree)
+            {
+                if (!graph.Nodes.TryGetValue(id, out ItemGraphNode node)) continue;
+                ItemRecord item = node.Item;
+                if (node.EffectiveLocationKind == "PlayerBelt" || graph.BeltOwnerByItemId.ContainsKey(id)) blocked.Add("held_belt");
+                if (graph.ActiveMissionCargoIds.Contains(id) || MissionCargo.TryOpenMission(db, item, out _, out _) ||
+                    item.MissionIndex < 0 && host != null && host._liveMissionCargoItemIds.Contains(id)) blocked.Add("mission");
+                if (db.IsNativeLampSocketEndpoint(id) || item.NativeWall.HasValue || item.NativeSocket != NativeSocketKind.None ||
+                    host != null && host.BlocksPendingNativeLampEndpoint(id)) blocked.Add("item_fixture");
+                if (item.UnpaidPurchase || item.BeforeSale != null) blocked.Add("pending_trade");
+                if (host == null) continue;
+                if (host.IsManagedCarrierItem(unchecked((int)id))) blocked.Add("carrier");
+                if (host.Economy.IsCargoCreditCollateral(id) || host.ModCompat?.IsLoanLocked(id) == true) blocked.Add("credit");
+                if (live && (host.IsDeckAuthorityPending(itemId: id) || host._caulkStacks.ContainsKey(id))) blocked.Add("authority");
+            }
+            var trash = AdminItemTrash.Read(db);
+            if (AdminItemTrash.CountRows(trash) + tree.Count > AdminItemTrash.MaxRows) blocked.Add("trash_full");
+            if (trash.Count == 0 && !CheckpointWriter.HasSidecarRoom(db, 1)) blocked.Add("storage");
+        }
+
+        // Drawings, paintings and mod data belong to the number of an item, and a restored item gets a new one.
+        private static string[] TrashWarnings(WorldDatabase db, WorldServerHost host, List<uint> tree)
+        {
+            var compat = host?.ModCompat ?? new ServerModCompatCoordinator(db, new ServerConfig());
+            var mods = host?.ModApi ?? new ModStateStore(db);
+            foreach (uint id in tree)
+                if (compat.HasItemData(id) || mods.HasItemEntry(id) || DurableChartCheckpoint.Has(db, id)) return new[] { "linked_data" };
+            return Array.Empty<string>();
+        }
+
+        private static AdminItemTrash.Entry NewTrashEntry(WorldDatabase db, List<uint> tree, string note) => new AdminItemTrash.Entry
+        {
+            Id = Guid.NewGuid(), UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Note = note,
+            Rows = tree.Select(id => db.Items[id].Clone()).ToArray(),
+        };
+
+        private void TrashItems(string op, string fingerprint, IReadOnlyList<AdminItemTrash.Entry> entries)
+        {
+            Economy.CommitAdminItemTrash(op, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), entries);
+            RequestCheckpoint();
+            var ids = new List<uint>();
+            foreach (AdminItemTrash.Entry entry in entries) ids.AddRange(entry.Rows.Select(r => r.ItemId));
+            foreach (uint id in ids)
+            {
+                _liveMissionCargoItemIds.Remove(id);
+                ClearAllPeersEvictedLiveItem(id);
+                RetireMissionRelease(id);
+            }
+            var deltas = new List<ModStateDeltaEntry>();
+            ModApi?.PruneOrphanedState(Database, deltas);
+            ModCompat?.PruneDeletedEntities(0, ids, Guid.Empty, Guid.Empty, _transport, BuildActiveModCompatPeers());
+            if (_sessionsById.Count == 0) return;
+            for (int i = ids.Count - 1; i >= 0; i--)
+                PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)ids[i]) });
+            if (deltas.Count > 0) BroadcastModDeltas(1u, deltas);
+        }
+
+        // The list of thrown away items and their way back.
+        private static Row ItemTrashAdmin(WorldDatabase db, WorldServerHost host, Row req, PortCatalogService portCatalogOverride,
+            VesselCatalogService vesselCatalogOverride, ItemCatalogService itemCatalogOverride)
+        {
+            PortCatalogService ports = host?.Ports ?? portCatalogOverride;
+            VesselCatalogService vessels = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
+            ItemCatalogService names = host?.ItemCatalog ?? itemCatalogOverride ?? ItemCatalogService.Default;
+            string mode = Field(req, "mode").Trim().ToLowerInvariant();
+            string note = Field(req, "note");
+            if (mode == "apply")
+            {
+                Row replay = AdminReplayReply(db, req);
+                if (replay != null) return replay;
+            }
+            List<AdminItemTrash.Entry> trash = AdminItemTrash.Read(db);
+            Row EntryRow(AdminItemTrash.Entry entry)
+            {
+                ItemRecord top = entry.Rows[0];
+                return new Row
+                {
+                    ["id"] = entry.Id.ToString("N"), ["utcMs"] = entry.UtcMs, ["note"] = entry.Note, ["count"] = entry.Rows.Length,
+                    ["name"] = names.DescribeItem(top.PrefabIndex), ["prefabIndex"] = top.PrefabIndex, ["itemId"] = top.ItemId,
+                    ["owner"] = top.AccessMode == ItemAccessMode.Personal && db.Players.TryGetValue(top.OwnerPlayerId, out PlayerRecord p) ? p.Name ?? "" : "",
+                    ["crew"] = top.AccessMode == ItemAccessMode.Crew && db.Crews.TryGetValue(top.OwnerCrewId, out CrewRecord c) ? c.Name ?? "" : "",
+                };
+            }
+            if (mode == "list")
+            {
+                int offset = Math.Max(0, SimpleJson.GetInt(req, "offset", 0)), limit = Math.Max(1, Math.Min(50, SimpleJson.GetInt(req, "limit", 50)));
+                return new Row
+                {
+                    ["world"] = db.WorldId, ["total"] = trash.Count, ["offset"] = offset, ["limit"] = limit,
+                    ["itemRows"] = AdminItemTrash.CountRows(trash), ["limitRows"] = AdminItemTrash.MaxRows,
+                    ["rows"] = trash.AsEnumerable().Reverse().Skip(offset).Take(limit).Select(EntryRow).ToList(),
+                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList(),
+                    ["vessels"] = db.Vessels.Values.Where(v => !v.IsStored).OrderBy(v => v.BoatIndex).Select(v => new Row
+                    {
+                        ["id"] = v.VesselId.ToString("N"), ["boat"] = v.BoatIndex, ["storage"] = v.StorageKind,
+                        ["name"] = !string.IsNullOrWhiteSpace(v.CustomName) ? v.CustomName : vessels.DescribeHull(v.PrefabIndex),
+                    }).ToList(),
+                };
+            }
+
+            AdminItemTrash.Entry chosen = Guid.TryParseExact(Field(req, "id"), "N", out Guid entryId) ? trash.Find(e => e.Id == entryId) : null;
+            if ((mode != "preview" && mode != "apply") || Field(req, "action") != "restore" || note.Length > 240 || chosen == null) return AdminError("invalid");
+            var blocked = new List<string>();
+            if (!TryItemDestination(db, host, ports, vessels, SubObj(req, "target") ?? new Row(), -1, 0u, null, blocked, out ItemDestination dst))
+                blocked.Add("target_unsupported");
+            if (chosen.Rows.Any(r => r.MissionIndex >= 0) && !CheckpointWriter.HasSidecarRoom(db, 1)) blocked.Add("storage");
+            bool ownerGone = chosen.Rows.Any(r => EconomyEngine.HasLostOwner(db, r));
+            Guid vesselId = dst.Vessel?.VesselId ?? Guid.Empty;
+            string fingerprint = ComputeSha256Fingerprint(new Row
+            {
+                ["world"] = db.WorldId, ["entity"] = "trash", ["action"] = "restore", ["note"] = note, ["entry"] = entryId.ToString("N"),
+                ["placement"] = (byte)dst.Placement, ["vessel"] = vesselId.ToString("N"), ["generation"] = dst.Vessel?.Generation ?? 0u,
+                ["storage"] = dst.Vessel?.StorageKind ?? 0, ["x"] = dst.Pos.x, ["y"] = dst.Pos.y, ["z"] = dst.Pos.z, ["ownerGone"] = ownerGone,
+            });
+            if (mode == "preview")
+                return new Row
+                {
+                    ["world"] = db.WorldId, ["entry"] = EntryRow(chosen), ["affectedCount"] = chosen.Rows.Length, ["targetSummary"] = dst.Summary,
+                    ["layoutWarning"] = dst.LayoutWarning, ["warnings"] = ownerGone ? new[] { "owner_gone" } : Array.Empty<string>(),
+                    ["blocked"] = blocked.Distinct().ToArray(), ["requiresBackup"] = false, ["offlineOnly"] = false, ["confirmText"] = "",
+                    ["fingerprint"] = fingerprint,
+                };
+            if (blocked.Count != 0 || fingerprint != Field(req, "fingerprint")) return AdminError("conflict");
+            if (host == null) return new Row { ["ready"] = true };
+
+            string op = Field(req, "operationId");
+            uint[] ids = host.Economy.CommitAdminItemRestore(op, fingerprint, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), entryId, dst.Placement, vesselId, dst.Pos);
+            host.RequestCheckpoint();
+            host.RespawnItems(ids, dst.Vessel, dst.Pos, removeOldFirst: false);
+            return new Row
+            {
+                ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["affected"] = ids.Length,
+                ["itemIds"] = ids.Select(id => (object)id).ToList(), ["targetSummary"] = dst.Summary,
+            };
+        }
+    }
+}

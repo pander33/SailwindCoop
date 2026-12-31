@@ -37,6 +37,7 @@ namespace SailwindCoop.WorldServer
             "players.evacuate-vessel",
             "items.move",
             "items.delete.offline",
+            "items.trash",
             "sweep.preview",
             "batch.v1",
             "houses.v1",
@@ -78,6 +79,7 @@ namespace SailwindCoop.WorldServer
                 case "player":
                 case "dice":
                 case "attention":
+                case "trash":
                     return true;
                 default:
                     return false;
@@ -242,6 +244,8 @@ namespace SailwindCoop.WorldServer
                     return PlayerAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "dice":
                     return DiceAdmin(db, host, req);
+                case "trash":
+                    return ItemTrashAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 case "attention":
                     return AttentionAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
                 default:

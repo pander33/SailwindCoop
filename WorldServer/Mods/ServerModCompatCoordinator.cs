@@ -1019,7 +1019,7 @@ namespace SailwindCoop.WorldServer
 
         public bool TryGetSidecarBlob(string sidecarKey, out byte[] payload)
         {
-            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || RentalWal.IsReserved(sidecarKey) || VirtualCrewPayrollWal.IsReserved(sidecarKey) || SwapLureWal.IsReserved(sidecarKey) || SealCrateWal.IsReserved(sidecarKey) || WorldContentStarterBeltLedger.IsReserved(sidecarKey) || CoopGuideScrollPolicy.IsReservedSidecar(sidecarKey) || LegacyCharacterImport.IsReservedSidecar(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || AdminSpawnLedger.IsReserved(sidecarKey) || sidecarKey == AdminQuarantineVault.Key || _db == null)
+            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || RentalWal.IsReserved(sidecarKey) || VirtualCrewPayrollWal.IsReserved(sidecarKey) || SwapLureWal.IsReserved(sidecarKey) || SealCrateWal.IsReserved(sidecarKey) || WorldContentStarterBeltLedger.IsReserved(sidecarKey) || CoopGuideScrollPolicy.IsReservedSidecar(sidecarKey) || LegacyCharacterImport.IsReservedSidecar(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || AdminSpawnLedger.IsReserved(sidecarKey) || AdminItemTrash.IsReserved(sidecarKey) || sidecarKey == AdminQuarantineVault.Key || _db == null)
             {
                 payload = null;
                 return false;
@@ -1029,7 +1029,7 @@ namespace SailwindCoop.WorldServer
 
         public bool SetCustomSidecar(string sidecarKey, byte[] payload)
         {
-            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || RentalWal.IsReserved(sidecarKey) || VirtualCrewPayrollWal.IsReserved(sidecarKey) || SwapLureWal.IsReserved(sidecarKey) || SealCrateWal.IsReserved(sidecarKey) || WorldContentStarterBeltLedger.IsReserved(sidecarKey) || CoopGuideScrollPolicy.IsReservedSidecar(sidecarKey) || LegacyCharacterImport.IsReservedSidecar(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || AdminSpawnLedger.IsReserved(sidecarKey) || sidecarKey == AdminQuarantineVault.Key || _db == null) return false;
+            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || RentalWal.IsReserved(sidecarKey) || VirtualCrewPayrollWal.IsReserved(sidecarKey) || SwapLureWal.IsReserved(sidecarKey) || SealCrateWal.IsReserved(sidecarKey) || WorldContentStarterBeltLedger.IsReserved(sidecarKey) || CoopGuideScrollPolicy.IsReservedSidecar(sidecarKey) || LegacyCharacterImport.IsReservedSidecar(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || AdminSpawnLedger.IsReserved(sidecarKey) || AdminItemTrash.IsReserved(sidecarKey) || sidecarKey == AdminQuarantineVault.Key || _db == null) return false;
             if (payload == null)
             {
                 _db.Sidecars.Remove(sidecarKey);
