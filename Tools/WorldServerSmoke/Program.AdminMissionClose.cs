@@ -163,9 +163,11 @@ internal static partial class Program
         db.Items[101].Placement = ItemPlacementKind.VesselDeck; db.Items[101].VesselId = hidden.VesselId; hidden.StorageKind = 2;
         db.Items[102].Placement = ItemPlacementKind.PlayerBelt; db.Items[102].HolderPlayerId = boris.PlayerId; boris.BeltItemIds[1] = 102;
         host.ExecuteAdminCommand("save");
-        var preview = host.RunPanelRpc(MissionAsk("cancel", MissionId(crew, 1)));
+        var cancelAsk = MissionAsk("cancel", MissionId(crew, 1));
+        cancelAsk.Remove("target"); // the panel omits target when it has no fields
+        var preview = host.RunPanelRpc(cancelAsk);
         Assert((int)preview["cratesRemoved"] == 3 && !preview.ContainsKey("money"), "preview");
-        RescueApply(host, MissionAsk("cancel", MissionId(crew, 1)), preview);
+        RescueApply(host, cancelAsk, preview);
         RescueApply(host, MissionAsk("cancel", MissionId(crew, 2)), host.RunPanelRpc(MissionAsk("cancel", MissionId(crew, 2))));
         for (int pass = 0; pass < 2; pass++)
         {

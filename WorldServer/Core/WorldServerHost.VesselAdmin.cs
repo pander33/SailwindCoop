@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
         };
 
         internal static Row AdminError(string error) => new Row { ["error"] = error };
-        private static string Field(Row r, string key) => SimpleJson.GetString(r, key, "");
+        private static string Field(Row r, string key) => r == null ? "" : SimpleJson.GetString(r, key, "");
 
         private static Dictionary<string, object> SubObj(Row r, string key)
             => r != null && r.TryGetValue(key, out object v) && v is Dictionary<string, object> d ? d : null;
