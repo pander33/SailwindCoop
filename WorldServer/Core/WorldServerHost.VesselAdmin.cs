@@ -952,13 +952,7 @@ namespace SailwindCoop.WorldServer
             Unload();
             if (move)
             {
-                bool pierMooring = portMove && resolvedPlacement == "pier";
-                var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
-                    AdminVesselV2Flags.ClearMoorings |
-                    (pierMooring ? (AdminVesselV2Flags.ClearAnchor | AdminVesselV2Flags.InitialDockMooring) : AdminVesselV2Flags.SetAnchor) |
-                    AdminVesselV2Flags.ResetBubble;
-                if (drain) flags |= AdminVesselV2Flags.Drain;
-                if (repair) flags |= AdminVesselV2Flags.Repair;
+                var flags = AdminRelocationFlags(resolvedPlacement, drain, repair);
                 if (action == "restore") flags |= AdminVesselV2Flags.ClearStored;
                 host.Economy.CommitAdminVesselV2(vessel, action, op, fingerprint, note, berth, targetRot, flags, nowUtcMs);
             }
@@ -982,6 +976,19 @@ namespace SailwindCoop.WorldServer
                 ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["port"] = portId,
                 ["items"] = items.Count, ["offline"] = offline.Count, ["incomingMoorings"] = incoming, ["outgoingMoorings"] = outgoing,
             };
+        }
+
+        // Both WAL writers must use the resolved placement, including pier-to-anchorage fallback.
+        private static AdminVesselV2Flags AdminRelocationFlags(string resolvedPlacement, bool drain, bool repair)
+        {
+            var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
+                AdminVesselV2Flags.ClearMoorings | AdminVesselV2Flags.ResetBubble;
+            flags |= resolvedPlacement == "pier"
+                ? AdminVesselV2Flags.ClearAnchor | AdminVesselV2Flags.InitialDockMooring
+                : AdminVesselV2Flags.SetAnchor;
+            if (drain) flags |= AdminVesselV2Flags.Drain;
+            if (repair) flags |= AdminVesselV2Flags.Repair;
+            return flags;
         }
 
         private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action, int portId = -1)

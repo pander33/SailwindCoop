@@ -99,6 +99,17 @@ internal static partial class Program
             reopened.Ports.HasAnySurveyedAnchorage(jongNearChronos.Facts.Port)&&jongNearChronos.Facts.UsedPierBerth==false,
             "NearPlayerId for Jong near pier-only Chronos must pick nearest anchorage port");
 
+        var nearTarget=new AdminPlayerMoveTarget{PlayerId=ownerId,VesselId=moved.VesselId,
+            Generation=moved.Generation,Port=-1,NearPlayerId=nearChronos.PlayerId};
+        var nearPlan=reopened.PrepareAdminPlayerMove(nearTarget,Guid.NewGuid());
+        Assert(nearPlan.Preview.Blocked.Length==0&&nearPlan.Facts.Port==21&&nearPlan.Facts.UsedPierBerth==true,
+            "NearPlayerId picks a free pier at Chronos for a small ship");
+        foreach(var berth in reopened.Ports.GetAllBerthsForPort(21).Skip(1))
+            reopened.Database.AddStarterVessel(40,berth.Pos);
+        var nextPlan=reopened.PrepareAdminPlayerMove(nearTarget,Guid.NewGuid());
+        Assert(nextPlan.Preview.Blocked.Length==0&&nextPlan.Facts.Port!=21,
+            "NearPlayerId skips a full pier-only harbour");
+
         // Legacy APVM1 WAL records without the optional trailing pier byte remain readable alongside tagged records.
         byte[] EncodeFacts(bool? pierFlag)
         {

@@ -104,6 +104,12 @@ internal static partial class Program
 
             var spawnedPreview=host.AdminRosterPrepareSpawn(spawnRequest,spawnOp);
             Assert(spawnedPreview.Preview.Blocked.Length==0,"A4 native spawn has surveyed berth and exact mapped proof");
+            var large=AdminNativeVesselSpawnWire.Decode(AdminNativeVesselSpawnWire.Encode(spawnRequest));
+            large.PrefabIndex=large.TemplateSceneIndex=70;
+            large.PortIndex=18;
+            var jong=host.AdminRosterPrepareSpawn(large,Guid.NewGuid());
+            Assert(jong.Preview.Blocked.Length==0 && VesselSpawnService.TryGetUnownedStarterShowcasePos(host.Database,18,out var cog) &&
+                (jong.Plan.RealPos-cog).sqrMagnitude>=28f*28f,"admin Jong spawn clears unowned Cog at Siren Song");
             var denied=AdminNativeVesselSpawnWire.Decode(AdminNativeVesselSpawnWire.Encode(spawnRequest));
             denied.TemplateSceneIndex=20;
             Assert(host.AdminRosterPrepareSpawn(denied,Guid.NewGuid()).Preview.Blocked.Length!=0,"A4 different template refused");

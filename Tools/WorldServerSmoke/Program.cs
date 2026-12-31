@@ -13054,12 +13054,31 @@ internal static partial class Program
                 // must still respect the Jong's 28m clearance, and recovering a vessel in place must ignore itself.
                 var symDb = WorldDatabase.CreateStarterWorld("sym-clearance-db", 1); // Emerald starter (#90), Neverdin #10 is unowned FOR SALE
                 WorldPortCatalog.TryGetPort(2, out PortCatalogEntry neverdinPort);
+                var storedDb = WorldDatabase.CreateStarterWorld("stored-showcase", 0);
+                var stock = storedDb.Vessels[storedDb.VesselByBoatIndex[10]];
+                stock.IsStored = true;
+                var whileStored = VesselSpawnService.PlanRecoveryAnchorage(storedDb, neverdinPort, 10, 0, Quaternion.identity);
+                storedDb.Vessels.Remove(stock.VesselId);
+                storedDb.VesselByBoatIndex.Remove(stock.BoatIndex);
+                var afterSale = VesselSpawnService.PlanRecoveryAnchorage(storedDb, neverdinPort, 10, 0, Quaternion.identity);
+                Assert(whileStored.RealPos == neverdinBerths[0].BoatPos && afterSale.RealPos == neverdinBerths[1].BoatPos,
+                    "Stored vanilla hull stays hidden, sale restores the unowned showcase");
                 VesselSpawnPlan unownedNeverdinBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 10, 0, neverdinBerths[0].BoatPos, Quaternion.identity);
                 Assert(unownedNeverdinBuy.UsedPierBerth &&
                        unownedNeverdinBuy.PierBerth.FirstBollard == neverdinBerths[1].FirstBollard,
                     "Buying Dhow #10 in Neverdin when #10 is unowned FOR SALE must skip Berth 0 and use Berth 1 (8.1m across pier)");
 
                 VesselSpawnPlan jongPlan = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 70, -0.6f, Quaternion.identity);
+                var jongBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 70, 0, neverdinBerths[0].BoatPos, Quaternion.identity);
+                Assert(!jongBuy.UsedPierBerth && jongBuy.AnchorSet && !jongBuy.NeedsInitialDockMooring,
+                    "Purchased Jong cannot use a pier too small for recovery");
+                var brigBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 50, 0, neverdinBerths[0].BoatPos, Quaternion.identity);
+                Assert(DistXz(brigBuy.RealPos, neverdinBerths[0].BoatPos) >= 14f,
+                    "Purchase must respect the incoming Brig's 14m clearance");
+                var portBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 10, 0,
+                    new Vector3(neverdinPort.X, 0, neverdinPort.Z), Quaternion.identity);
+                Assert(portBuy.RealPos != neverdinBerths[0].BoatPos,
+                    "Purchase by port coordinates must avoid the unowned scene hull at the surveyed berth");
                 Assert(!jongPlan.UsedPierBerth && jongPlan.AnchorSet && !jongPlan.NeedsInitialDockMooring,
                     "Large Jong (28m clearance > 23m) recovery must fall back to harbour anchorage");
                 var jongVr = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), 1000, 1u, 70, Guid.Empty, Guid.Empty, 45000, jongPlan);
@@ -13113,6 +13132,19 @@ internal static partial class Program
                     "Dhow recovery must fall back to anchorage once all pier berths are occupied");
                 Assert(DistXz(dhowAfterJong.RealPos, jongVr.RealPos) >= 28f,
                     "Dhow anchorage after Jong must respect symmetric 28m clearance (got " + DistXz(dhowAfterJong.RealPos, jongVr.RealPos).ToString("F2") + "m)");
+
+                var full = new WorldDatabase();
+                Assert(VesselSpawnService.TryGetSurveyedAnchorage(2, out var spec), "Neverdin anchorage");
+                var grid = VesselSpawnService.ResolveCustomAnchorageGrid(2, spec);
+                for (int row = 0; row < VesselSpawnService.HarbourAnchorageSpec.RowCount; row++)
+                    for (int col = 0; col < grid.ColOffsets.Length; col++)
+                        full.AddStarterVessel(10, grid.CandidateAt(row, col));
+                var overflow = VesselSpawnService.PlanRecoveryAnchorage(full, neverdinPort, 70, 0, Quaternion.identity);
+                var overflowBuy = VesselSpawnService.PlanPurchaseSpawn(full, 70, 0, neverdinBerths[0].BoatPos, Quaternion.identity);
+                Assert(overflow.AnchorSet && overflow.RealPos == overflowBuy.RealPos &&
+                       overflow.RealPos.y == grid.WaterlineY &&
+                       full.Vessels.Values.All(b => DistXz(b.RealPos, overflow.RealPos) >= 28f),
+                    "Purchases and recoveries stay clear when the entire surveyed grid including its fallback is occupied");
             }
         }
 

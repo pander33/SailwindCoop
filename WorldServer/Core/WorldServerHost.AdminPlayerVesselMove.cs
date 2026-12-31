@@ -77,7 +77,8 @@ namespace SailwindCoop.WorldServer
 
             PortCatalogEntry port;
             int portId=t.Port;
-            bool canUsePier=VesselCatalog.GetHullAnchorageClearance(v.PrefabIndex)<=23f;
+            Vector3 PlayerDock(int id) => Ports.GetAllBerthsForPort(id).Select(x=>x.ToBerth().PlayerDockPos)
+                .FirstOrDefault(x=>x!=Vector3.zero&&IsReasonablePos(x));
             if(t.NearPlayerId!=Guid.Empty)
             {
                 if(!Database.Players.TryGetValue(t.NearPlayerId,out var near)||!TryPlayerRealPos(Database,this,near,out var nearPos))
@@ -85,17 +86,25 @@ namespace SailwindCoop.WorldServer
                 var nearSessions=RosterSessions(near.PlayerId);
                 if(nearSessions.Length>0&&(nearSessions.Length!=1||!SupportFreshPose(nearSessions[0])||PanelPlacementBlock(nearSessions[0])!=null))
                     return Block("Destination player is not settled.");
-                var ports=Ports.GetAllPorts().Where(x=>canUsePier?(Ports.HasAnySurveyedBerth(x.PortIndex)||Ports.HasAnySurveyedAnchorage(x.PortIndex)):Ports.HasAnySurveyedAnchorage(x.PortIndex)).
-                    OrderBy(x=>(new Vector3(x.X,0,x.Z)-new Vector3(nearPos.x,0,nearPos.z)).sqrMagnitude).ThenBy(x=>x.PortIndex).ToArray();
-                if(ports.Length==0)return Block("No surveyed anchorage.");
-                portId=ports[0].PortIndex;
+                float clearance=VesselCatalog.GetHullAnchorageClearance(v.PrefabIndex);
+                bool CanLand(int id)
+                {
+                    if(id<0||id>short.MaxValue||(!stays&&PlayerDock(id)==Vector3.zero))return false;
+                    if(Ports.HasAnySurveyedAnchorage(id))return true;
+                    // A pier-only port must have a berth for this hull right now.
+                    return Ports.HasAnySurveyedBerth(id)&&VesselSpawnService.TryFindFreePierBerth(Database,id,out _,
+                        portCatalog:Ports,excludeVesselId:v.VesselId,clearanceMeters:clearance,vesselCatalog:VesselCatalog);
+                }
+                portId=Ports.GetAllPorts().OrderBy(x=>(new Vector3(x.X,0,x.Z)-new Vector3(nearPos.x,0,nearPos.z)).sqrMagnitude)
+                    .ThenBy(x=>x.PortIndex).Select(x=>x.PortIndex).Where(CanLand).DefaultIfEmpty(-1).First();
+                if(portId<0)return Block("No suitable surveyed harbour.");
             }
             if(portId<0||portId>short.MaxValue||!Ports.TryGetPort(portId,out port)||!(Ports.HasAnySurveyedBerth(portId)||Ports.HasAnySurveyedAnchorage(portId)))
                 return Block("Select a surveyed harbour.");
             var shore=ResolvePortPierDropPos(Ports,port);
             if(!stays)
             {
-                var dock=Ports.GetAllBerthsForPort(portId).Select(x=>x.ToBerth().PlayerDockPos).FirstOrDefault(x=>x!=Vector3.zero&&IsReasonablePos(x));
+                var dock=PlayerDock(portId);
                 if(dock==Vector3.zero)return Block("This harbour has no verified player dock.");
                 shore=dock+Vector3.up*.5f;
             }

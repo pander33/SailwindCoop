@@ -186,10 +186,8 @@ namespace SailwindCoop.WorldServer
             if (crewMoves.Count > 1000000 || cargoMoves.Any(m => m.Subtree.Count > 4096)) return AdminError("batchLimit");
             if (host.WriteAndPruneCheckpoint(adminBaseline: true) == null) return AdminError("failed");
             var linked = db.Vessels.Values.Where(v => v.Moorings.Any(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == vessel.BoatIndex)).ToList();
-            var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
-                AdminVesselV2Flags.ClearMoorings | AdminVesselV2Flags.SetAnchor | AdminVesselV2Flags.ResetBubble;
-            if ((bool)vesselPlan["drain"]) flags |= AdminVesselV2Flags.Drain;
-            if ((bool)vesselPlan["repair"]) flags |= AdminVesselV2Flags.Repair;
+            var flags = AdminRelocationFlags(Field(vesselPlan, "resolvedPlacement"),
+                (bool)vesselPlan["drain"], (bool)vesselPlan["repair"]);
             var rescuePos = new Vector3((float)vesselPlan["targetX"], (float)vesselPlan["targetY"], (float)vesselPlan["targetZ"]);
             var q = (float[])vesselPlan["targetRot"];
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -216,7 +214,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             // Rescue only moves an active hull; NotifyAdminVessel needs item IDs only when hiding one.
-            host.NotifyAdminVessel(vessel, new List<uint>(), action);
+            host.NotifyAdminVessel(vessel, new List<uint>(), action, action == "recover" ? portId : -1);
             foreach (var move in cargoMoves)
                 host.RespawnItems(move.Subtree, move.Vessel == id ? vessel : null, move.Pos, removeOldFirst: false);
             return new Row { ["world"] = db.WorldId, ["applied"] = true, ["operationId"] = op,

@@ -337,6 +337,14 @@ internal static partial class Program
             Placement = ItemPlacementKind.Container, ParentItemId = 100 };
         var target = new Row { ["mode"] = "refloat", ["repair"] = true, ["includeOfflineCrew"] = true,
             ["crewDestination"] = "deck", ["includeNearbyItems"] = true, ["itemDestination"] = "deck" };
+        if (interrupted)
+        {
+            target["mode"] = "port";
+            target["portId"] = 21;
+            target["placement"] = "pier";
+            v.AnchorSet = v.AnchorHeld = true;
+            v.AnchorLength = .7f;
+        }
         var req = RescueRequest(v.VesselId, "rescue_bundle", target);
         Row apply;
         try
@@ -392,6 +400,13 @@ internal static partial class Program
             Console.WriteLine("  exact pre-rescue baseline refused unsupported WAL, exit=" + exit + ", changed files=0");
         }
         using var replay = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        var recovered = replay.Database.Vessels[v.VesselId];
+        var dock = replay.Ports.GetAllBerthsForPort(21)[0];
+        Assert(interrupted
+            ? recovered.RealPos == dock.Pos && Math.Abs(Quaternion.Dot(recovered.Rot, dock.Rot)) > .999f &&
+              recovered.NeedsInitialDockMooring && !recovered.AnchorSet && !recovered.AnchorHeld && recovered.AnchorLength == 0f
+            : recovered.AnchorSet && !recovered.NeedsInitialDockMooring,
+            "bundle replay preserves the resolved pier or refloat anchor state");
         Assert(replay.ReplayedWalRecords == 1 && replay.Database.Items[106].VesselId == v.VesselId &&
             replay.Database.Items[106].ParentItemId == 100 && replay.Database.Vessels[v.VesselId].WaterLevel == 0 &&
             replay.Database.Players[player.PlayerId].SupportVesselId == v.VesselId &&
@@ -441,7 +456,12 @@ internal static partial class Program
     private static void TestRescuePierBundle(string root)
     {
         var cfg = new ServerConfig { WorldId = "rescue-pier-bundle", Port = 0 };
-        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), new NullTransport(), cfg);
+        var wire = new CapturingTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        var peer = new WorldClientSession { SessionId = 29, NetId = 2, PlayerId = Guid.NewGuid(), Stage = PeerJoinStage.Playing };
+        peer.Routing.NetId = peer.NetId;
+        host.Sessions.ById.Add(peer.SessionId, peer);
+        host.Sessions.ByNetId.Add(peer.NetId, peer);
         var db = host.Database;
         var v = db.AddStarterVessel(40, new Vector3(7079, -32, 38113));
         v.WaterLevel = 1;
@@ -468,15 +488,27 @@ internal static partial class Program
         Assert(((List<Row>)preview["items"]).Count == 3 && ((List<Row>)preview["players"]).Count == 1, "explicit cargo");
         RescueApply(host, Json(request), preview);
         var dock = host.Ports.GetAllBerthsForPort(21)[0].ToBerth();
+        Assert(v.NeedsInitialDockMooring && !v.AnchorSet && wire.Sent.Any(p => p.Msg is VesselLifecycleStateMsg m &&
+            m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.VesselId == v.VesselId &&
+            m.UsedPierBerth && m.DestinationPortIndex == 21 && m.Manifest.NeedsInitialDockMooring && !m.Manifest.Anchor.Set),
+            "bundle publishes the resolved pier and port with anchor stowed");
         Assert(v.RealPos == dock.BoatPos && player.SupportKind == SupportAnchorKind.Shore && player.LastVisitedPort == 21 &&
             (player.SupportPos - dock.PlayerDockPos).sqrMagnitude <= 1 &&
             db.Items[100].LocalPos.y == -32 && (db.Items[102].LocalPos - dock.PlayerDockPos).sqrMagnitude <= 1,
             "only selected cargo and the captain follow to Chronos");
-        v.IsStored = true;
         v.PrefabIndex = 30;
+        var fallback = RescueRequest(v.VesselId, "rescue_bundle", new Row { ["mode"] = "port", ["portId"] = 16, ["placement"] = "pier" });
+        RescueApply(host, fallback, host.RunPanelRpc(fallback));
+        Assert(!v.NeedsInitialDockMooring && v.AnchorSet && wire.Sent.Any(p => p.Msg is VesselLifecycleStateMsg m &&
+            m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.VesselId == v.VesselId &&
+            !m.UsedPierBerth && m.DestinationPortIndex == 16 && !m.Manifest.NeedsInitialDockMooring && m.Manifest.Anchor.Set),
+            "bundle publishes anchorage fallback when the requested pier is too small");
+        v.IsStored = true;
         var restore = RescueRequest(v.VesselId, "restore", new Row { ["portId"] = 21, ["placement"] = "pier" });
         Assert(((string[])host.RunPanelRpc(restore)["blocked"]).Contains("no_free_berth"), "large hull at pier-only port");
         v.PrefabIndex = 40;
+        host.Sessions.ById.Remove(peer.SessionId);
+        host.Sessions.ByNetId.Remove(peer.NetId);
         v.StorageNote = "held";
         v.StoredAtUtcMs = 123;
         v.IsStarterVessel = true;
