@@ -134,6 +134,11 @@ namespace SailwindCoop.WorldServer
         {
             if (RequiresStorageRecovery) return AdminError("storageRecoveryRequired");
             if (IsDraining) return AdminError("busy");
+            return RecordAdminAction(request, () => RoutePanelRpc(request));
+        }
+
+        private Row RoutePanelRpc(Row request)
+        {
             string mode = Field(request, "mode").Trim().ToLowerInvariant();
             string entity = Field(request, "entity").Trim().ToLowerInvariant();
             string action = Field(request, "action").Trim();

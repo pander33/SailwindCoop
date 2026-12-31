@@ -159,17 +159,7 @@ namespace SailwindCoop.WorldServer
             BroadcastWalletStateForCrewId(spawnedVr.OwnerCrewId);
             SendPersonalWalletSnapshot(session);
             BroadcastCrewRosterToAllPlaying();
-            if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselLifecycleEvent>())
-            {
-                Events.Publish(new SailwindCoop.Server.Contracts.VesselLifecycleEvent
-                {
-                    Kind = "spawned",
-                    VesselId = spawnedVr.VesselId,
-                    BoatIndex = spawnedVr.BoatIndex,
-                    PrefabIndex = spawnedVr.PrefabIndex,
-                    OwnerCrewId = spawnedVr.OwnerCrewId,
-                });
-            }
+            PublishVesselLifecycleEvent("spawned", spawnedVr);
             EmitLog("[Economy] Player \"" + SanitizeForLog(session.PlayerName) + "\" purchased " +
                 vesselCatalog.DescribeHull(spawnedVr.PrefabIndex) + " clone #" + spawnedVr.BoatIndex + " for " + shipPrice + " Gold.");
         }

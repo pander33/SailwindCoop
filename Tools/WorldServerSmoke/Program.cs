@@ -1064,6 +1064,9 @@ internal static partial class Program
             Test("Admin mission: count as delivered", () => TestMissionSettle(tempRoot));
             Test("Admin mission: pays what a delivery pays", () => TestMissionSettleLikeDelivery(tempRoot));
             Test("Admin mission: cancel", () => TestMissionCancel(tempRoot));
+            Test("Admin history: ships and players", () => TestAdminHistory(tempRoot));
+            Test("Admin history: admin actions", () => TestAdminHistoryActions(tempRoot));
+            Test("Admin history: file", () => TestAdminHistoryFile(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));
@@ -9445,6 +9448,9 @@ internal static partial class Program
                 OperationReceiptMsg credB = host.Economy.ApplyWalletDeltaExplicit(cB.Identity.PlayerId, Guid.NewGuid(), 3, 20000, false, wallNow);
                 Assert(credA.Status == (byte)OperationReceiptStatus.Applied && credB.Status == (byte)OperationReceiptStatus.Applied, "Gold Lions credit failed");
                 int aliceGoldBeforeBuy = prA.Currencies[3];
+                string tradeHistory = HistoryFile(tempRoot, "history-trade");
+                host.History = new WorldEventHistory(tradeHistory, null);
+                host.History.ObserveOwnership(host.Database);
 
                 // Legacy #252 still reserves its index but has no stock seller.
                 cA.Send(new VesselPurchaseOrHouseRequestMsg
@@ -9581,6 +9587,10 @@ internal static partial class Program
                     5000, host, cA, cB);
                 Assert(prA.Currencies[3] == goldBeforeSell + 37, "SellVessel must refund 50% of 75 Gold (37 Gold after truncation)");
                 Assert(!host.Database.TryGetVesselByBoatIndex(cloneBoatIdx, out _), "Sold vessel must be removed from Database");
+                host.History.ObserveOwnership(host.Database);
+                host.History.Flush();
+                var traded = HistoryRows(tradeHistory).Where(r => SimpleJson.GetInt(r, "boat", 0) == cloneBoatIdx).ToList();
+                Assert(traded.Count(r => (string)r["kind"] == "spawned") == 1 && traded.Count(r => (string)r["kind"] == "removed") == 1, "history of a bought and sold ship: " + Kinds(traded));
 
                 // Purchase second clone + refit + send PlayerCharacterStateMsg, then save checkpoint WST3/PRO3/world_houses and restart.
                 cA.Send(new VesselPurchaseOrHouseRequestMsg

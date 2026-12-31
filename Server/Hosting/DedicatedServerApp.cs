@@ -131,6 +131,9 @@ namespace SailwindCoop.Server
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");
 
                             host.LogSink = logger.Info;
+                            if (opt.LabProvision == null && !opt.SmokeBoot)
+                                host.History = new WorldEventHistory(Path.Combine(configDir, "logs", "world-history",
+                                    WorldEventHistory.FileNameFor(host.Database.WorldId) + ".jsonl"), logger.Warn);
                             if (host.Config.UnknownModPolicyProblem.Length > 0)
                                 logger.Warn("[Mods] " + host.Config.UnknownModPolicyProblem);
                             if (host.Checkpoints.StoppedProfileBackup != null)

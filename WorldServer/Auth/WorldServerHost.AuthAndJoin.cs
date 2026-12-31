@@ -242,6 +242,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
                     ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
                     ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
+                if (wasPlaying) History?.Append("left", Guid.Empty, 0, session.PlayerId, oldName, SanitizeForLog(reason));
             }
         }
 
