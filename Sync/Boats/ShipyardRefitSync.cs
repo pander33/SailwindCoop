@@ -282,7 +282,7 @@ namespace SailwindCoop.Sync
             {
                 VesselBodyHoldTable.Instance.ClearTemporaryPierHoldKinematic(body);
                 if (CoopBehaviour.Instance?.Boats?.DrivesBody(body) != true &&
-                    !VesselBodyHoldTable.Instance.IsHeld(body))
+                    !VesselBodyHoldTable.Instance.IsHeld(body) && !MooringSync.HoldsDockBody(body))
                 {
                     body.isKinematic = false;
                     BoatSync.ResetSafetyMonitor(body.transform);

@@ -17,6 +17,10 @@ internal static class VanillaBerthResetTests
             () => Program.WithRuntimeAssembly(TestDeferredLinks));
         test("mooring handover: a second snapshot preserves the timeout and unresolved links allow settled checkpoints",
             () => Program.WithRuntimeAssembly(TestDockPublication));
+        test("mooring relocation: cold wake preserves only the matching pier fallback and retries a refused takeover",
+            () => Program.WithRuntimeAssembly(TestRelocationWake));
+        test("mooring relocation: deferred tow requests and replica states cannot follow a moving cleat",
+            () => Program.WithRuntimeAssembly(TestDeferredTow));
         test("mooring sale: a reused slot cannot retry the previous vessel's deferred snapshot",
             () => Program.WithRuntimeAssembly(TestRetiredMoorings));
         test("NPC handover: a paused join baseline preserves physical velocity",
@@ -495,11 +499,15 @@ internal static class VanillaBerthResetTests
             Require(CalledBefore(Method(manager, builder), "ClearBoatPhysicsPaused", "RegisterHorizonInSwitcher") &&
                     CalledBefore(Method(manager, builder), "ResetCloneHorizon", "RegisterHorizonInSwitcher"),
                 "A clone must reset the template's switcher and distance before registration");
-        Require(Calls(Method(Sync("NpcBoatPatches"), "PreUpdateKinematic"), "HoldsDockBody") &&
-                Calls(Method(Sync("NpcBoatPatches"), "PostUpdateKinematic"), "HoldsDockBody") &&
+        var preKinematic = Method(Sync("NpcBoatPatches"), "PreUpdateKinematic");
+        var postKinematic = Method(Sync("NpcBoatPatches"), "PostUpdateKinematic");
+        Require(Calls(preKinematic, "HoldsPierBody") && Calls(postKinematic, "HoldsPierBody") &&
+                CalledBefore(preKinematic, "get_isKinematic", "HoldsDockBody") &&
+                CalledBefore(postKinematic, "HoldsDockBody", "RebindForBody") &&
                 CalledBefore(releaseDock, "FindBody", "set_isKinematic") && Calls(releaseDock, "ClearCooldown"),
             "BoatHorizon must not undo the dock wait, and release must target the original body");
-        Require(CalledBefore(Method(Sync("ShipyardSync"), "ReleasePier"), "set_isKinematic", "RebindForBody") &&
+        Require(CalledBefore(Method(Sync("ShipyardSync"), "ReleasePier"), "HoldsDockBody", "set_isKinematic") &&
+                CalledBefore(Method(Sync("ShipyardSync"), "ReleasePier"), "set_isKinematic", "RebindForBody") &&
                 CalledBefore(Method(Sync("ShipyardSync"), "OnBoatPurchase"), "ReleaseBoat", "EnsureHeldIfShowroom") &&
                 CalledBefore(handover, "get_connectedBody", "Unmoor") && CalledBefore(apply, "DockFor", "get_connectedBody"),
             "Pier releases, sale and orphaned dock references need a physics transition");
@@ -1027,6 +1035,92 @@ internal static class VanillaBerthResetTests
         finally { singleton.SetValue(null, previous); }
     }
 
+    private static void TestRelocationWake(Assembly asm)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        const ushort id = 40;
+        var type = asm.GetType("SailwindCoop.Sync.BubbleClientController", true);
+        var controller = Activator.CreateInstance(type, Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext")), null);
+        var manifestType = asm.GetType("SailwindCoop.Net.VesselManifestDto", true);
+        object state = Activator.CreateInstance(manifestType);
+        object Field(string name) => type.GetField(name, flags).GetValue(controller);
+        object Call(string name, params object[] args) => type.GetMethod(name, flags).Invoke(controller, args);
+        var pending = (HashSet<ushort>)Field("_pendingRelocatedPierMoorings");
+        ((System.Collections.IDictionary)Field("_knownVesselStates"))[id] = state;
+        ((Dictionary<ushort, float>)Field("_pendingColdWakeupDeadlines"))[id] = 12f;
+        void Check(object incoming, bool handled, bool preserve)
+        {
+            object[] args = { id, incoming, false };
+            Require((bool)Call("ConsumeColdWakeupMooring", args) == handled && (bool)args[2] == preserve,
+                "Cold wake skipped an authoritative anchor or lost a local fallback");
+        }
+        Check(state, false, false);
+        Call("MarkColdWakeupMooringHandled", id, false);
+        Check(state, true, false);
+        Call("MarkColdWakeupMooringHandled", id, true);
+        Check(state, true, true);
+        Check(state, false, false);
+        Call("MarkColdWakeupMooringHandled", id, true);
+        Check(Activator.CreateInstance(manifestType), false, false);
+        var anchor = manifestType.GetField("Anchor").GetValue(state);
+        anchor.GetType().GetField("Set").SetValue(anchor, true);
+        Call("MarkColdWakeupMooringHandled", id, true);
+        Check(state, true, false);
+        Call("RecordInitialDockAttempt", id, false);
+        Call("NotifyHandoverPromoted", id);
+        Require(pending.Contains(id), "Promotion consumed a refused pier attempt");
+        Call("RecordInitialDockAttempt", id, true);
+        Require(!pending.Contains(id), "An accepted attempt must not restart every frame");
+        Call("RecordInitialDockAttempt", id, false);
+        controller.GetType().GetMethod("Clear").Invoke(controller, null);
+        Require(pending.Count == 0, "A deferred mooring crossed session teardown");
+    }
+
+    private static void TestDeferredTow(Assembly asm)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        const string hull = "Sea/World[0]/Tug[1]";
+        var sync = asm.GetType("SailwindCoop.Sync.MooringSync", true);
+        var context = FormatterServices.GetUninitializedObject(sync);
+        object Initialize(string name)
+        {
+            var field = sync.GetField(name, flags);
+            object value = Activator.CreateInstance(field.FieldType);
+            field.SetValue(context, value);
+            return value;
+        }
+        var requests = (System.Collections.IDictionary)Initialize("_dockRequests");
+        var states = (System.Collections.IDictionary)Initialize("_clientStates");
+        var missing = (HashSet<ushort>)Initialize("_missingApplyDock");
+        string[] paths = { hull + "/cleat[0]", "Sea/World[0]/Tug[10]/cleat[0]", "Sea/Dock[0]" };
+        for (ushort index = 0; index < paths.Length; index++)
+        {
+            var deferred = Activator.CreateInstance(requests.GetType().GetGenericArguments()[1]);
+            var request = deferred.GetType().GetField("Request", flags);
+            var message = Activator.CreateInstance(request.FieldType);
+            request.FieldType.GetField("DockId").SetValue(message, paths[index]);
+            request.SetValue(deferred, message);
+            requests.Add(index, deferred);
+            var state = Activator.CreateInstance(states.GetType().GetGenericArguments()[1]);
+            var wireType = state.GetType().GetGenericArguments()[0];
+            var wire = Activator.CreateInstance(wireType);
+            wireType.GetField("DockId").SetValue(wire, paths[index]);
+            var kind = wireType.GetField("Kind");
+            kind.SetValue(wire, Enum.Parse(kind.FieldType, "Moor"));
+            state.GetType().GetMethod("Receive").Invoke(state, new object[] { 0u, 0u, 0u, wire, false });
+            states.Add(index, state);
+            missing.Add(index);
+        }
+        sync.GetMethod("ForgetDeferredDocks", flags).Invoke(context, new object[] { hull });
+        for (ushort index = 0; index < paths.Length; index++)
+        {
+            var state = states[index];
+            bool queued = state.GetType().GetField("_state", flags).GetValue(state) != null;
+            Require(queued == (index != 0) && requests.Contains(index) == queued && missing.Contains(index) == queued,
+                "Only requests to the relocated tug should be retired");
+        }
+    }
+
     private static void TestDockPublication(Assembly asm)
     {
         const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -1047,10 +1141,17 @@ internal static class VanillaBerthResetTests
         var initial = sync.GetField("_pendingInitialMooringDeadline", instance);
         bool Check(string method) => (bool)sync.GetMethod(method, instance).Invoke(context, new object[] { boat });
         void Begin() => sync.GetMethod("BeginDockWait", instance).Invoke(context, null);
+        bool Expired(float now) => (bool)sync.GetMethod("DockHoldExpired", instance).Invoke(context, new object[] { now });
         hold.SetValue(context, 14.5f);
         Begin();
         Require((float)hold.GetValue(context) == 14.5f && Check("BlocksVesselPublication"),
             "A replacement snapshot disabled the running timeout or published a frozen body");
+        Require(!Expired(14f) && Expired(14.5f), "A missing handover dock must not pin the hull indefinitely");
+        initial.SetValue(context, 16f);
+        Require(!Expired(15f) && !Expired(17f),
+            "The hull drifted before the starter retry could attach, extend for loading or drop its anchor");
+        initial.SetValue(context, 0f);
+        Require(Expired(17f), "Finishing the starter retry extended an unrelated handover hold");
         hold.SetValue(context, -1f);
         Require(!Check("BlocksVesselPublication") && Check("HasPendingInitialOrHandoverMooring"),
             "Retrying a missing dock must preserve the link without blocking an owner save");

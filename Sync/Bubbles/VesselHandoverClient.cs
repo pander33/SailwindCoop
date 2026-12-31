@@ -660,7 +660,8 @@ namespace SailwindCoop.Sync
                     snap.Anchor?.Set != true && snap.LinearVel.sqrMagnitude <= 1f;
                 if (unmooredAndStill && atManifestBerth)
                 {
-                    MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos);
+                    _bubbles.RecordInitialDockAttempt(snap.BoatIndex,
+                        MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos) == true);
                 }
                 else
                 {

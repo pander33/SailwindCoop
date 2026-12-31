@@ -244,6 +244,14 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        // The simulator's native coroutine has no follower PendingThrow entry.
+        internal static void RetireNativeThrowTo(PickupableBoatMooringRope rope, Transform target)
+        {
+            if (NativeThrows.TryGetValue(rope, out var fence) &&
+                fence.TargetDock is GPButtonDockMooring dock && dock != null && dock.transform.IsChildOf(target))
+                RetireNativeThrow(rope, fence);
+        }
+
         internal static void RetireNativeThrow(PickupableBoatMooringRope rope, NativeMooringThrowFence fence, bool rollback = true)
         {
             if (ReferenceEquals(rope, null) || !NativeThrows.TryGetValue(rope, out var current) ||

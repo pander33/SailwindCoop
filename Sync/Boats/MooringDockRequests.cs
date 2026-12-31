@@ -63,14 +63,14 @@ namespace SailwindCoop.Sync
         private float _kinematicHoldDeadline;
         private Rigidbody _heldKinematicForMooring;
 
-        internal static bool HoldsDockBody(Rigidbody body)
+        internal static bool HoldsDockBody(Rigidbody body, bool wasKinematic = false)
         {
             var contexts = Instance?._fleet?.Existing;
             if (contexts == null || body == null) return false;
             foreach (var context in contexts)
             {
                 if (context._heldKinematicForMooring == body) return true;
-                if (body.isKinematic && context._heldKinematicForMooring == null &&
+                if ((wasKinematic || body.isKinematic) && context._heldKinematicForMooring == null &&
                     context._kinematicHoldDeadline >= 0f &&
                     context.IsWaitingForDockMooring && context._boundBoat != null &&
                     SessionGateway.SimulatesBoat(context._boatId) &&
@@ -84,14 +84,16 @@ namespace SailwindCoop.Sync
         // cross the deadline before that tick extends it for scene streaming.
         private bool IsWaitingForDockMooring =>
             _pendingHandoverMoorings.Count > 0 || _pendingInitialMooringDeadline > 0f;
-        private static string DockIdentity(GPButtonDockMooring dock)
+        private static string DockIdentity(GPButtonDockMooring dock) =>
+            dock == null ? "" : DockPath(dock.transform);
+
+        private static string DockPath(Transform node)
         {
-            if (dock == null) return "";
             // Each step is the name plus its ordinal among same-named siblings, not the raw sibling
             // index (as BoatLayout.Hash): a mooring point on a boat (Towable Boats' cleats) sits among
             // children that other objects join and leave, and mods may add them in another order.
             string path = "";
-            for (var t = dock.transform; t != null; t = t.parent)
+            for (var t = node; t != null; t = t.parent)
             {
                 int ordinal = 0;
                 if (t.parent != null)
@@ -113,7 +115,7 @@ namespace SailwindCoop.Sync
                 }
                 path = "/" + t.name + "[" + ordinal + "]" + path;
             }
-            return dock.gameObject.scene.name + path;
+            return node.gameObject.scene.name + path;
         }
         private static GPButtonDockMooring FindDock(string id, Vector3 real)
         {
@@ -520,11 +522,15 @@ namespace SailwindCoop.Sync
             if (_bm?.ropes != null)
                 foreach (var rope in _bm.ropes)
                     if (rope != null && (rope.IsMoored() || rope.held != null)) return;
-            var controller = _boundBoat.GetComponentInChildren<RopeControllerAnchor>(true);
+            var controller = _bm != null ? _bm.GetAnchorController() : null;
+            if (controller == null) controller = _boundBoat.GetComponentInChildren<RopeControllerAnchor>(true);
             Anchor anchor = controller != null && controller.joint != null
-                ? controller.joint.GetComponent<Anchor>() : _boundBoat.GetComponentInChildren<Anchor>(true);
+                ? controller.joint.GetComponent<Anchor>() : null;
+            if (anchor == null && _bm != null) anchor = _bm.anchor;
+            if (anchor == null) anchor = _boundBoat.GetComponentInChildren<Anchor>(true);
             if (anchor == null || anchor.held != null || anchor.IsSet()) return;
             AnchorSync.ApplyAuthoritativeAnchorState(_boundBoat, anchor, controller, true, VesselSpawnService.DefaultAnchorageAnchorLength);
+            Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(_boatId, fallbackAnchor: true);
             Plugin.Logger?.LogWarning("[MooringSync] No dock available, anchored boat=" + _boatId);
         }
 
@@ -556,8 +562,8 @@ namespace SailwindCoop.Sync
             if (now >= _pendingInitialMooringDeadline)
             {
                 CancelInitialMooring();
-                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(_boatId);
                 if (_pendingHandoverMoorings.Count == 0) AnchorIfStillUnmoored();
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.RequestImmediateCheckpoint();
                 return;
             }
             if (now < _nextInitialMooringRetry) return;
@@ -716,19 +722,23 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        // Initial mooring has its own bounded timeout and anchor fallback. Only a
+        // handover can keep retrying after the body is allowed to drift.
+        private bool DockHoldExpired(float now) =>
+            _pendingInitialMooringDeadline <= 0f && _kinematicHoldDeadline > 0f && now >= _kinematicHoldDeadline;
+
         private void HoldKinematicWhileWaitingDock()
         {
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId))
+            // A destroyed Unity body compares equal to null even while its
+            // managed reference and publication deadline are still present.
+            if (_heldKinematicForMooring == null && _kinematicHoldDeadline > 0f)
+                ReleaseMooringKinematicHold();
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId) || !IsWaitingForDockMooring)
             {
                 if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
                 return;
             }
             float now = Time.unscaledTime;
-            if (!IsWaitingForDockMooring)
-            {
-                if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
-                return;
-            }
             // Never re-freeze a boat every 4.5 seconds while a distant target streams in.
             if (_kinematicHoldDeadline < 0f) return;
             bool loadingOrRelocating = IsRelocationOrSceneLoading();
@@ -740,7 +750,7 @@ namespace SailwindCoop.Sync
                         _kinematicHoldDeadline = now + 4.5f;
                     return;
                 }
-                if (_kinematicHoldDeadline > 0f && now >= _kinematicHoldDeadline)
+                if (DockHoldExpired(now))
                 {
                     ReleaseMooringKinematicHold();
                     if (!_heldKinematicForMooring) _kinematicHoldDeadline = -1f;

@@ -2135,6 +2135,9 @@ internal static partial class Program
                 Assert(!other.Receive(0, 0, 7, "snapshot"), "another rope lost its pending request");
             });
             Test("relocation mooring policy keeps surveyed server pier anchor stowed while retry is pending", () => {
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: false, connected: true,
+                    identifiedServerBerth: true, mooredAtServerBerth: false, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.DropFallbackAnchor, "A pier arrival without a rope component needs an anchor");
                 Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: true,
                     identifiedServerBerth: true, mooredAtServerBerth: false, hasPendingServerRetry: true) ==
                     RelocationMooringOutcome.KeepAnchorStowed,
@@ -2199,8 +2202,15 @@ internal static partial class Program
                     Assert(FirstCall("ReleaseIncomingMoorings") < FirstCall("SnapSlavedVesselImmediate") &&
                         FirstCall("ReleaseIncomingMoorings") < FirstCall("StartVesselRelocation"),
                         "Incoming tow lines must be released before both observer and rider relocation");
-                    Assert(Calls(finishMooring, "Resolve") && Calls(finishMooring, "IsRecoveryPortBollardInRange"),
-                        "VesselRelocationRunner.FinishMooring must route through VesselRelocationMooringPolicy");
+                    Assert(Calls(finishMooring, "Resolve") && Calls(Find("BoatCloneMooringAnchorBinder", "CanAttach"), "IsRecoveryPortBollardInRange") &&
+                        finishMooring.Body.Instructions.Count(i => i.Operand is MethodReference c && c.Name == "CanAttach") == 2,
+                        "Both recovery bollards need distance and free-rope checks before native attachment");
+                    Assert(Calls(finishMooring, "HasAttachedLine") && !Calls(finishMooring, "AnyRopeMoored") &&
+                        Calls(Find("VesselRelocationRunner", "HasAttachedLine"), "get_connectedBody"),
+                        "A set anchor alone cannot confirm a live mooring spring");
+                    Assert(Calls(takeoverMoorings, "RecordInitialDockAttempt") &&
+                        Calls(Find("BubbleClientController", "ProcessPendingColdWakeups"), "RecordInitialDockAttempt"),
+                        "Both promotion paths must retain refused dock attempts");
 
                     var npcApply = Find("NpcBoatPatches", "Apply");
                     var patchUpdateKinematic = Find("NpcBoatPatches", "TryPatchUpdateKinematic");

@@ -44,5 +44,12 @@ namespace SailwindCoop.Sync
             if (held || _pendingRequest != 0 || _state == null) return;
             if (apply(_state)) _state = null; // Keep an unresolved dock target for another frame.
         }
+
+        internal bool DiscardIf(Predicate<T> obsolete)
+        {
+            if (_state == null || !obsolete(_state)) return false;
+            _state = null;
+            return true;
+        }
     }
 }

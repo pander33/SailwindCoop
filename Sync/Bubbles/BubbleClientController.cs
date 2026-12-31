@@ -49,7 +49,12 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, VesselManifestDto> _knownVesselStates = new Dictionary<ushort, VesselManifestDto>();
         private readonly Dictionary<ushort, float> _pendingColdWakeupDeadlines = new Dictionary<ushort, float>();
         private readonly HashSet<ushort> _pendingRelocatedPierMoorings = new HashSet<ushort>();
-        private readonly HashSet<ushort> _coldWakeupMooringsHandled = new HashSet<ushort>();
+        private struct HandledPier
+        {
+            public VesselManifestDto Manifest;
+            public bool FallbackAnchor;
+        }
+        private readonly Dictionary<ushort, HandledPier> _coldWakeupMooringsHandled = new Dictionary<ushort, HandledPier>();
         private readonly HashSet<uint> _currentMembers = new HashSet<uint>();
         private float _checkpointTimer;
         private float _farBoatTimer;
@@ -237,7 +242,8 @@ namespace SailwindCoop.Sync
             _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
             _coldWakeupMooringsHandled.Remove(manifest.BoatIndex);
             _freshColdWakeupBoats.Remove(manifest.BoatIndex);
-            if (manifest.NeedsInitialDockMooring && !_simulatedBoats.Contains(manifest.BoatIndex))
+            // Membership alone does not mean the lease for this generation is live.
+            if (manifest.NeedsInitialDockMooring)
                 _pendingRelocatedPierMoorings.Add(manifest.BoatIndex);
             else
                 _pendingRelocatedPierMoorings.Remove(manifest.BoatIndex);
@@ -254,16 +260,35 @@ namespace SailwindCoop.Sync
                 manifest.NeedsInitialDockMooring = false;
         }
 
-        internal void MarkColdWakeupMooringHandled(ushort boatIndex)
+        internal void MarkColdWakeupMooringHandled(ushort boatIndex, bool fallbackAnchor)
         {
             _pendingRelocatedPierMoorings.Remove(boatIndex);
-            if (_pendingColdWakeupDeadlines.ContainsKey(boatIndex))
-                _coldWakeupMooringsHandled.Add(boatIndex);
+            if (_pendingColdWakeupDeadlines.ContainsKey(boatIndex) &&
+                _knownVesselStates.TryGetValue(boatIndex, out var state))
+                _coldWakeupMooringsHandled[boatIndex] = new HandledPier { Manifest = state, FallbackAnchor = fallbackAnchor };
+        }
+
+        private bool ConsumeColdWakeupMooring(ushort boatIndex, VesselManifestDto state, out bool preserveAnchor)
+        {
+            preserveAnchor = false;
+            if (!_coldWakeupMooringsHandled.TryGetValue(boatIndex, out var handled)) return false;
+            _coldWakeupMooringsHandled.Remove(boatIndex);
+            if (!ReferenceEquals(handled.Manifest, state)) return false;
+            preserveAnchor = handled.FallbackAnchor && state.Anchor?.Set != true;
+            return true;
+        }
+
+        internal void RecordInitialDockAttempt(ushort boatIndex, bool accepted)
+        {
+            if (accepted) _pendingRelocatedPierMoorings.Remove(boatIndex);
+            else _pendingRelocatedPierMoorings.Add(boatIndex);
         }
 
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            _pendingRelocatedPierMoorings.Remove(manifest.BoatIndex);
+            _coldWakeupMooringsHandled.Remove(manifest.BoatIndex);
             DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
@@ -756,7 +781,7 @@ namespace SailwindCoop.Sync
         {
             NotifyHandoverCommitted(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
-            _pendingRelocatedPierMoorings.Remove(boatIndex);
+            // ApplyTakeoverMoorings may still be waiting for the owned hull context.
             _coldWakeupMooringsHandled.Remove(boatIndex);
             _freshColdWakeupBoats.Remove(boatIndex);
         }
@@ -841,14 +866,14 @@ namespace SailwindCoop.Sync
                      state.DeckItems.Length > 0 && coopWakeup?.Items?.BaselineReady != true)) continue;
 
                 bool mooringAlreadyPending = MooringSync.Instance?.HasPendingInitialOrHandoverMooring(boatIdx) == true;
-                bool mooringHandledByRelocation = _coldWakeupMooringsHandled.Remove(boatIdx);
+                bool mooringHandledByRelocation = ConsumeColdWakeupMooring(boatIdx, state, out bool preserveAnchor);
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero,
                         holdKinematic: mooringAlreadyPending);
                 // Cargo indexing may outlast the dock retry. The original manifest's
                 // stowed anchor must not lift a fallback anchor that has since dropped.
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage,
-                    preserveAnchor: mooringHandledByRelocation);
+                    preserveAnchor: preserveAnchor);
                 if (state.DeckItems != null)
                     coopWakeup?.Items?.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
 
@@ -860,9 +885,9 @@ namespace SailwindCoop.Sync
                 else if (!mooringHandledByRelocation && !mooringAlreadyPending)
                 {
                     MooringSync.Instance?.UnmoorAll(boatIdx, boat);
-                    if (state.NeedsInitialDockMooring &&
-                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat, state.RealPos) == true)
-                        _pendingRelocatedPierMoorings.Remove(boatIdx);
+                    if (state.NeedsInitialDockMooring)
+                        RecordInitialDockAttempt(boatIdx,
+                            MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat, state.RealPos) == true);
                 }
 
                 Plugin.Logger?.LogInfo("[Bubble] Cold wake-up applied boat=" + boatIdx +

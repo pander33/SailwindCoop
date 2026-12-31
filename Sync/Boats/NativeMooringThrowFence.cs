@@ -79,6 +79,7 @@ namespace SailwindCoop.Sync
         }
 
         internal bool IsFor(object dock) => ReferenceEquals(_dock, dock);
+        internal object TargetDock => _dock;
         internal bool ScopeCurrent { get { try { return _scopeCurrent(); } catch { return false; } } }
         private bool DockCurrent { get { try { return _dockAllowed(); } catch { return false; } } }
 

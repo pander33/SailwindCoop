@@ -652,7 +652,20 @@ namespace SailwindCoop.Runtime
                     bool alreadyLoaded = hull != null;
                     // The server removed links from other vessels to this hull. Retire
                     // those springs and deferred links before even a remote rider snap.
-                    MooringSync.ReleaseIncomingMoorings(msg.BoatIndex, BoatSync.ResolveSaveableBody(hull));
+                    Transform previousBody = BoatSync.ResolveSaveableBody(hull);
+                    if (previousBody == null)
+                    {
+                        // A distance-disabled hull may still have registered tow
+                        // cleats before its embark frame returns to BoatLocator.
+                        var registered = DynamicBoatCloneManager.RegisteredObject(msg.BoatIndex);
+                        if (registered != null && registered.GetComponent<BoatMooringRopes>() != null)
+                            previousBody = registered.transform;
+                    }
+                    MooringSync.ReleaseIncomingMoorings(msg.BoatIndex, previousBody);
+                    // This generation supersedes the moving boat's outgoing links
+                    // too, even on a replica or before the local hull exists.
+                    Mooring?.RetireVessel(msg.BoatIndex);
+                    AnchorSync.Instance?.InvalidateHull(msg.BoatIndex);
                     bool instantiateNow = Refs.ovrController != null &&
                         (msg.RealPos - CoordSpace.LocalToReal(Refs.ovrController.transform.position)).sqrMagnitude <= 2500f * 2500f;
                     if (msg.Manifest != null)
@@ -728,8 +741,6 @@ namespace SailwindCoop.Runtime
                         if (deck != null) Items?.ApplyHandoverDeckItems(hull, deck, out _, restoreVelocity: true);
                         if (weSimulate)
                         {
-                            AnchorSync.Instance?.InvalidateHull(msg.BoatIndex);
-                            MooringSync.Instance?.InvalidateHull(msg.BoatIndex);
                             Rigidbody syncRb = body.GetComponent<Rigidbody>();
                             if (syncRb != null && !syncRb.isKinematic)
                             {
@@ -743,7 +754,6 @@ namespace SailwindCoop.Runtime
                             targetGeneration: targetGen);
                         if (weSimulate)
                         {
-                            Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(msg.BoatIndex);
                             Rigidbody postSyncRb = body.GetComponent<Rigidbody>();
                             if (postSyncRb != null && !postSyncRb.isKinematic)
                                 MooringSpringRebinder.RebindForBody(postSyncRb);

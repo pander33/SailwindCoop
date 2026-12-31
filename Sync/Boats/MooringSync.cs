@@ -124,7 +124,7 @@ namespace SailwindCoop.Sync
             RetryDockRequests();
             RetryHandoverMoorings();
             TickInitialStarterMooring();
-            if (_heldKinematicForMooring || _pendingHandoverMoorings.Count > 0 || _pendingInitialMooringDeadline > 0f)
+            if (_kinematicHoldDeadline > 0f || IsWaitingForDockMooring)
                 HoldKinematicWhileWaitingDock();
             FlushDueLengths();
             if (SessionGateway.DrivesRemoteBoat(_boatId))
@@ -331,7 +331,8 @@ namespace SailwindCoop.Sync
         {
             if (!_pendingLength.TryGetValue(index, out var pending)) return;
             _pendingLength.Remove(index);
-            if (pending.Rope == null) return;
+            // A tow can be severed by remote relocation between input and flush.
+            if (pending.Rope == null || !pending.Rope.IsMoored()) return;
             _nextLengthSendAt[index] = Time.unscaledTime + LengthSendIntervalSeconds;
             using (InteractionContext.Begin(InteractionSource.LocalInput))
                 NotifyLocal(pending.Rope, MooringKind.Length, Vector3.zero, pending.LengthSq);
@@ -845,8 +846,8 @@ namespace SailwindCoop.Sync
             _lastActionTick = _clock.ServerTick;
         }
 
-        // Hull rebuilds keep their recovery ledger. A sale or storage retires
-        // the vessel itself, even when its Unity object is already gone.
+        // Hull rebuilds keep their recovery ledger. A sale, storage or relocation
+        // retires the old links even when the Unity object is already gone.
         internal void RetireVessel(ushort boat)
         {
             _fleet?.Invalidate(boat);

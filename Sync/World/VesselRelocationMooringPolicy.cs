@@ -25,8 +25,10 @@ namespace SailwindCoop.Sync
             bool mooredAtServerBerth,
             bool hasPendingServerRetry)
         {
-            if (!usePier || !hasRopes)
+            if (!usePier)
                 return RelocationMooringOutcome.ApplyRequestedAnchor;
+            if (!hasRopes)
+                return RelocationMooringOutcome.DropFallbackAnchor;
 
             if (mooredAtServerBerth || hasPendingServerRetry)
                 return RelocationMooringOutcome.KeepAnchorStowed;

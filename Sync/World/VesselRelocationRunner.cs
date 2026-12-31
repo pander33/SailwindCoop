@@ -367,8 +367,6 @@ namespace SailwindCoop.Sync
                 }
                 FinishMooring(coop, body, hull, boatIndex, targetRealPos, weSimulateForMooring && usedPierBerth,
                     ropes, anchorCtrl, anchorSet, anchorLength, rp, targetGeneration);
-                if (weSimulateForMooring)
-                    coop.Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(boatIndex);
 
                 if (placeAshore)
                     PlacePlayerOnShore(rp, null, targetRealPos);
@@ -396,7 +394,7 @@ namespace SailwindCoop.Sync
                     {
                         AnchorSync.Instance?.InvalidateHull(boatIndex);
                         bool preserveMooring = (coop.Mooring?.HasPendingInitialOrHandoverMooring(boatIndex) == true) ||
-                            (ropes != null && ropes.AnyRopeMoored());
+                            HasAttachedLine(ropes);
                         if (!preserveMooring)
                             MooringSync.Instance?.InvalidateHull(boatIndex);
                         if (cancelledLegacyHandover && !preserveMooring && usedPierBerth &&
@@ -404,7 +402,6 @@ namespace SailwindCoop.Sync
                         {
                             FinishMooring(coop, body, hull, boatIndex, targetRealPos, true,
                                 ropes, anchorCtrl, anchorSet, anchorLength, rp, targetGeneration);
-                            coop.Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(boatIndex);
                         }
                     }
                     RecoveryPatches.SettleMovedBoat();
@@ -498,6 +495,21 @@ namespace SailwindCoop.Sync
             onDone?.Invoke(completed, statusMessage);
         }
 
+        // Native AnyRopeMoored also counts the old anchor, and assumes that
+        // every slot is populated even before BoatMooringRopes.Start.
+        private static bool HasAttachedLine(BoatMooringRopes ropes)
+        {
+            if (ropes == null || ropes.ropes == null) return false;
+            foreach (var rope in ropes.ropes)
+            {
+                if (rope == null || !rope.IsMoored()) continue;
+                var spring = MooringSync.GetMooredSpring(rope);
+                if (spring != null && spring.connectedBody != null && spring.connectedBody == rope.GetBoatRigidbody())
+                    return true;
+            }
+            return false;
+        }
+
         internal static void FinishMooring(CoopBehaviour coop, Transform body, Transform hull, ushort boatIndex,
             Vector3 targetRealPos, bool usePier, BoatMooringRopes ropes, RopeControllerAnchor anchorCtrl,
             bool anchorSet, float anchorLength, RecoveryPort rp, uint targetGeneration = 0u)
@@ -505,7 +517,7 @@ namespace SailwindCoop.Sync
             bool connected = SessionGateway.IsConnected();
             bool liveSim = CanSimulateBoatForRelocation(coop, boatIndex, targetGeneration);
             bool stagedAnchor = connected && !liveSim;
-            if (!usePier || ropes == null)
+            if (!usePier || !liveSim)
             {
                 ApplyTargetAnchor(body, hull, boatIndex, anchorCtrl, anchorSet, anchorLength, staged: stagedAnchor);
                 return;
@@ -514,27 +526,23 @@ namespace SailwindCoop.Sync
             bool identifiedServerBerth = connected && ModApi.ModApiRuntime.TryIdentifyServerBerth(targetRealPos, out _);
             bool moored = false;
             bool pendingRetry = false;
-            if (connected && coop.Mooring != null && identifiedServerBerth)
+            if (connected && coop.Mooring != null && identifiedServerBerth && ropes != null)
             {
-                if (!liveSim)
-                {
-                    ApplyTargetAnchor(body, hull, boatIndex, anchorCtrl, anchorSet: false, anchorLength: 0f, staged: true);
-                    return;
-                }
                 try
                 {
                     coop.Mooring.ApplyInitialStarterDockMooring(boatIndex, hull, targetRealPos);
-                    moored = ropes.AnyRopeMoored();
+                    moored = HasAttachedLine(ropes);
                     pendingRetry = !moored && coop.Mooring.HasPendingInitialOrHandoverMooring(boatIndex);
                 }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[VesselRelocation] mooring to surveyed berth: " + e.Message); }
             }
 
             RelocationMooringOutcome outcome = VesselRelocationMooringPolicy.Resolve(
-                usePier, hasRopes: true, connected, identifiedServerBerth, moored, pendingRetry);
+                usePier, hasRopes: ropes != null, connected, identifiedServerBerth, moored, pendingRetry);
             if (outcome == RelocationMooringOutcome.KeepAnchorStowed)
             {
                 ApplyTargetAnchor(body, hull, boatIndex, anchorCtrl, anchorSet: false, anchorLength: 0f, staged: stagedAnchor);
+                coop.Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(boatIndex, fallbackAnchor: false);
                 return;
             }
 
@@ -543,22 +551,24 @@ namespace SailwindCoop.Sync
             {
                 try
                 {
-                    Vector3 refPos = body != null ? body.position : (hull != null ? hull.position : Vector3.zero);
-                    if (rp.mooringFront != null &&
-                        VesselRelocationMooringPolicy.IsRecoveryPortBollardInRange((rp.mooringFront.transform.position - refPos).sqrMagnitude))
+                    var rb = BoatSync.FindBody(body);
+                    // Recheck after the first attachment. With no free rope the
+                    // native method reuses slot zero and leaves its old spring live.
+                    if (BoatCloneMooringAnchorBinder.CanAttach(ropes, rp.mooringFront, rb))
                         ropes.MoorClosestRope(rp.mooringFront);
-                    if (rp.mooringBack != null &&
-                        VesselRelocationMooringPolicy.IsRecoveryPortBollardInRange((rp.mooringBack.transform.position - refPos).sqrMagnitude))
+                    if (BoatCloneMooringAnchorBinder.CanAttach(ropes, rp.mooringBack, rb))
                         ropes.MoorClosestRope(rp.mooringBack);
-                    moored = ropes.AnyRopeMoored();
                 }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[VesselRelocation] mooring to RecoveryPort: " + e.Message); }
+                moored = HasAttachedLine(ropes);
             }
 
             if (moored)
                 ApplyTargetAnchor(body, hull, boatIndex, anchorCtrl, anchorSet: false, anchorLength: 0f, staged: stagedAnchor);
             else
                 ApplyTargetAnchor(body, hull, boatIndex, anchorCtrl, anchorSet: true, anchorLength: 0.35f, staged: stagedAnchor);
+            coop.Dedicated?.Bubbles?.ClearNeedsInitialDockMooring(boatIndex);
+            coop.Dedicated?.Bubbles?.MarkColdWakeupMooringHandled(boatIndex, fallbackAnchor: !moored);
         }
 
         // BoatLocalItems.Update unpacks only on a kinematic body once the island is

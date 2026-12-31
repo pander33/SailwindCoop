@@ -42,6 +42,19 @@ namespace SailwindCoop.Sync
 
             if (retiring == null) return;
 
+            // Live requests and replica states use the scene path, not the
+            // vessel ID. A cleat keeps that path when its hull teleports.
+            if (Instance?._fleet != null)
+            {
+                string path = DockPath(retiring);
+                foreach (var context in Instance._fleet.Existing)
+                {
+                    if (context._boatId == target) continue;
+                    context.ForgetDeferredDocks(path);
+                    context.CancelThrowsTo(path, retiring);
+                }
+            }
+
             // Moored ropes are reparented to shiftingWorld. Follow the actual spring and
             // button from the source boat's rope array, including distance-disabled hulls.
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -53,13 +66,70 @@ namespace SailwindCoop.Sync
                     ReleaseRopesTo(MooringNodes(BoatSync.ResolveSaveableBody(boat)), retiring);
                 }
             }
+            foreach (var pair in new List<KeyValuePair<SpringJoint, GPButtonDockMooring>>(_dockBySpring))
+                if (pair.Key == null || pair.Value == null || pair.Key.transform.IsChildOf(retiring) ||
+                    pair.Value.transform.IsChildOf(retiring))
+                    _dockBySpring.Remove(pair.Key);
+        }
+
+        private static bool IsDockOnHull(string dockId, string hullPath) =>
+            !string.IsNullOrEmpty(dockId) && dockId.StartsWith(hullPath, StringComparison.Ordinal) &&
+            (dockId.Length == hullPath.Length || dockId[hullPath.Length] == '/');
+
+        private void ForgetDeferredDocks(string hullPath)
+        {
+            foreach (var pair in _clientStates)
+                if (pair.Value.DiscardIf(msg => msg.Kind == MooringKind.Moor && IsDockOnHull(msg.DockId, hullPath)))
+                    _missingApplyDock.Remove(pair.Key);
+
+            if (_dockRequests.Count == 0) return;
+            foreach (var index in new List<ushort>(_dockRequests.Keys))
+            {
+                var deferred = _dockRequests[index];
+                if (!IsDockOnHull(deferred.Request.DockId, hullPath)) continue;
+                _dockRequests.Remove(index);
+                _missingApplyDock.Remove(index);
+                if (SessionGateway.SimulatesBoat(_boatId))
+                    SendMissingObject(deferred.Request, deferred.Actor);
+            }
+        }
+
+        private void CancelThrowsTo(string hullPath, Transform retiring)
+        {
+            if (_pendingThrows.Count == 0) return;
+            foreach (var index in new List<ushort>(_pendingThrows.Keys))
+            {
+                var pending = _pendingThrows[index];
+                if (!IsDockOnHull(pending.DockId, hullPath) &&
+                    (pending.Dock == null || !pending.Dock.transform.IsChildOf(retiring))) continue;
+                _pendingThrows.Remove(index);
+                if (pending.NativeFence != null)
+                {
+                    ClearStaleThrowCarry(index, pending);
+                    MooringCarryPatches.RetireNativeThrow(pending.Rope, pending.NativeFence);
+                }
+                else
+                {
+                    if (pending.Rope != null && pending.Rope.held == null && !pending.Rope.IsMoored())
+                    {
+                        StopRopeMotion(pending.Rope);
+                        pending.Rope.ResetRopePos();
+                    }
+                    if (SessionGateway.DrivesRemoteBoat(_boatId)) FlushDeferredThrowDrop(index, pending);
+                }
+            }
         }
 
         private static void ReleaseRopesTo(PickupableBoatMooringRope[] ropes, Transform retiring)
         {
             foreach (var rope in ropes)
             {
-                if (rope == null || !rope.IsMoored()) continue;
+                if (rope == null) continue;
+                if (!rope.IsMoored())
+                {
+                    MooringCarryPatches.RetireNativeThrowTo(rope, retiring);
+                    continue;
+                }
                 var spring = GetMooredSpring(rope);
                 var dock = DockFor(rope);
                 if ((spring == null || !spring.transform.IsChildOf(retiring)) &&
@@ -260,10 +330,10 @@ namespace SailwindCoop.Sync
             return ropes != null && (AttachedTo(ropes.mooringFront, body) || AttachedTo(ropes.mooringBack, body));
         }
 
-        private static bool CanAttach(BoatMooringRopes ropes, Transform bollard, Rigidbody body)
+        internal static bool CanAttach(BoatMooringRopes ropes, Transform bollard, Rigidbody body)
         {
             if (ropes == null || bollard == null || body == null || !bollard.gameObject.activeInHierarchy ||
-                !((bollard.position - body.position).sqrMagnitude <= MaxBollardDistanceSq) ||
+                !VesselRelocationMooringPolicy.IsRecoveryPortBollardInRange((bollard.position - body.position).sqrMagnitude) ||
                 ropes.ropes == null) return false;
             var dock = bollard.GetComponent<GPButtonDockMooring>();
             if (dock == null || dock.spring == null || dock.spring.connectedBody != null) return false;

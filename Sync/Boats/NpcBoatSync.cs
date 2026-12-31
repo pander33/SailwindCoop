@@ -940,6 +940,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         private static bool TryPatchUpdateKinematic(Harmony harmony)
         {
+            _updateKinematicPostPatched = false;
             try
             {
                 var mi = AccessTools.Method(typeof(BoatHorizon), "UpdateKinematic");
@@ -1289,7 +1290,8 @@ namespace SailwindCoop.Sync
                 var boats = coop?.Boats;
                 if ((boats != null && boats.DrivesBody(body)) ||
                     VesselBodyHoldTable.Instance.IsHeld(body) ||
-                    MooringSync.HoldsDockBody(body) ||
+                    ShipyardSync.HoldsPierBody(body) ||
+                    MooringSync.HoldsDockBody(body, wasKinematic: __state == body) ||
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
                     NpcBoatSync.Instance?.IsSlaved(parent) == true ||
                     BetterNpcBoatsCompat.IsSlaved(parent))
@@ -1323,9 +1325,12 @@ namespace SailwindCoop.Sync
                 if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
                 // Лодка игроков у клиента или в HorizonIdle/Staging/Far: её тело держит мод, кинематика — его.
                 var boats = coop.Boats;
-                if (rb != null && (VesselBodyHoldTable.Instance.IsHeld(rb) || MooringSync.HoldsDockBody(rb))) return false;
+                if (rb != null && (VesselBodyHoldTable.Instance.IsHeld(rb) || ShipyardSync.HoldsPierBody(rb))) return false;
                 if (boats != null && rb != null && boats.DrivesBody(rb)) return false;
+                // Another mod's postfix can wake a body even when we skip the
+                // original. Remember its cargo-gated state before the dock guard.
                 if (rb != null && rb.isKinematic) __state = rb;
+                if (rb != null && MooringSync.HoldsDockBody(rb)) return false;
                 return true;
             }
             catch (Exception e)
