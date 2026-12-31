@@ -1134,6 +1134,7 @@ namespace SailwindCoop.WorldServer
             StepModScopes();
             EmitPrewarmNotifications(step);
             FlushPendingRestoredVesselItems();
+            PumpEvictedLiveItems();
             PumpNearbyShoreHydration(nowMs);
             if (step.Transitions.Count > 0 && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.BubbleTopologyChangedEvent>())
             {
@@ -1338,7 +1339,8 @@ namespace SailwindCoop.WorldServer
                                     (newBoats ?? (newBoats = new List<ushort>(groupVessels.Count))).Add(vr.BoatIndex);
                             }
                         }
-                        if (manifests.Count == 0 && reemitGroup)
+                        bool waveOnlyReemit = manifests.Count == 0 && reemitGroup;
+                        if (waveOnlyReemit)
                         {
                             for (int v = 0; v < groupVessels.Count; v++)
                                 manifests.Add(BuildVesselManifest(groupVessels[v]));
@@ -1424,7 +1426,8 @@ namespace SailwindCoop.WorldServer
                             manifests,
                             cycleDto,
                             phasesDto,
-                            logicNowMs);
+                            logicNowMs,
+                            includeMissionOwnership: !waveOnlyReemit);
 
                         if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
                         {

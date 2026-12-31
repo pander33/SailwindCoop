@@ -1258,6 +1258,12 @@ namespace SailwindCoop.WorldServer
                 FlushPendingCargoChanges();
                 BroadcastWalletStateToCrew(pr.PlayerId);
                 BroadcastCrewRosterToAllPlaying();
+                if (_rosterDue)
+                {
+                    SendCrewRosterNowToCrew(targetCrew.CrewId);
+                    if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
+                        SendCrewRosterNowToCrew(prevCrew);
+                }
                 BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
                 if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
                     BroadcastCrewMissions(prevCrew, 0u, false, 0, 0, 0, 0, false);

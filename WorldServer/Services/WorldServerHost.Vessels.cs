@@ -447,6 +447,7 @@ namespace SailwindCoop.WorldServer
             foreach (var s in _sessionsById.Values)
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                SendManifestItemOwnerships(s, enqueueIfLoading: false, manifest);
                 bool isRider = riders != null && riders.Contains(s.SessionId);
                 byte peerFlags = (byte)(baseFlags | (isRider ? VesselLifecycleStateMsg.RecoveryFlagStayAboard : 0));
                 _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -641,9 +642,15 @@ namespace SailwindCoop.WorldServer
                     {
                         WorldClientSession s = recipients[ri];
                         if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
+                        {
+                            MarkPeerEvictedLiveItem(s, attachedItemIds[idx]);
                             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                        }
                         else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                        {
+                            MarkPeerEvictedLiveItem(s, attachedItemIds[idx]);
                             EnqueueCatchUp(s, PeerExt.InteractiveChannel, dso);
+                        }
                     }
                 }
 
@@ -789,6 +796,35 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private void SendManifestItemOwnerships(WorldClientSession sess, bool enqueueIfLoading, VesselManifestDto manifest,
+            byte channel = PeerExt.InteractiveChannel)
+        {
+            if (sess == null || manifest?.DeckItems == null || manifest.DeckItems.Length == 0) return;
+            for (int i = 0; i < manifest.DeckItems.Length; i++)
+            {
+                ItemManifestDto dm = manifest.DeckItems[i];
+                if (dm == null || dm.ItemId == 0u ||
+                    !Database.Items.TryGetValue(dm.ItemId, out ItemRecord item) || item == null ||
+                    item.Placement == ItemPlacementKind.Tombstone)
+                    continue;
+                if (LegacyMissionCargoFence.ProjectSlot(Database, item) < 0)
+                    continue;
+                var ownership = BuildOwnershipMessage(item);
+                if (enqueueIfLoading)
+                    EnqueueCatchUp(sess, channel, ownership);
+                else
+                    _transport.SendToPeer(sess.SessionId, channel, DeliveryMethod.ReliableOrdered, ownership);
+            }
+        }
+
+        private static int MeasurePrewarmEnvelopeBytes(BubblePrewarmMsg msg)
+        {
+            var probe = new NetDataWriter();
+            probe.Put((byte)msg.Type);
+            msg.Serialize(probe);
+            return probe.Length;
+        }
+
         private void SendPrewarmManifestChunks(
             WorldClientSession sess,
             bool enqueueIfLoading,
@@ -798,16 +834,19 @@ namespace SailwindCoop.WorldServer
             List<VesselManifestDto> manifests,
             WaveCycleDto firstChunkCycle,
             float[] firstChunkPhases,
-            long logicNowMs)
+            long logicNowMs,
+            bool includeMissionOwnership = true)
         {
             if (sess == null || manifests == null || manifests.Count == 0) return;
             int offset = 0;
             bool firstChunk = true;
-            const int maxChunkItems = 4096;
+            const int maxChunkItems = VesselManifestDto.MaxItems;
+            int maxBytes = BubbleWire.MaxEnvelopeBytes;
             while (offset < manifests.Count)
             {
                 var chunk = new List<VesselManifestDto>();
                 int itemTotal = 0;
+                BubblePrewarmMsg msg = null;
                 while (offset < manifests.Count && chunk.Count < BubblePrewarmMsg.MaxIncomingVessels)
                 {
                     VesselManifestDto next = manifests[offset];
@@ -815,23 +854,45 @@ namespace SailwindCoop.WorldServer
                     if (chunk.Count > 0 && itemTotal + itemCount > maxChunkItems)
                         break;
                     chunk.Add(next);
+                    var candidate = new BubblePrewarmMsg
+                    {
+                        TargetLeaderNetId = firstChunk ? targetLeaderNetId : 0u,
+                        LeaderOriginStepsX = firstChunk ? originStepsX : 0,
+                        LeaderOriginStepsZ = firstChunk ? originStepsZ : 0,
+                        IncomingVessels = chunk.ToArray(),
+                        Cycle = firstChunk && firstChunkCycle != null
+                            ? firstChunkCycle
+                            : new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
+                        PhasesWindAndInertia = firstChunk && firstChunkPhases != null
+                            ? firstChunkPhases
+                            : Array.Empty<float>(),
+                    };
+                    if (MeasurePrewarmEnvelopeBytes(candidate) > maxBytes)
+                    {
+                        chunk.RemoveAt(chunk.Count - 1);
+                        if (chunk.Count == 0)
+                        {
+                            EmitLog("[Prewarm] Skipped oversized vessel manifest #" + (next?.BoatIndex ?? 0) +
+                                " exceeding " + maxBytes + " bytes.");
+                            offset++;
+                        }
+                        break;
+                    }
+                    msg = candidate;
                     itemTotal += itemCount;
                     offset++;
                 }
 
-                var msg = new BubblePrewarmMsg
+                if (msg == null) continue;
+                bool canReviveInScope = !enqueueIfLoading && sess.Stage == PeerJoinStage.Playing;
+                for (int c = 0; c < chunk.Count; c++)
                 {
-                    TargetLeaderNetId = firstChunk ? targetLeaderNetId : 0u,
-                    LeaderOriginStepsX = firstChunk ? originStepsX : 0,
-                    LeaderOriginStepsZ = firstChunk ? originStepsZ : 0,
-                    IncomingVessels = chunk.ToArray(),
-                    Cycle = firstChunk && firstChunkCycle != null
-                        ? firstChunkCycle
-                        : new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
-                    PhasesWindAndInertia = firstChunk && firstChunkPhases != null
-                        ? firstChunkPhases
-                        : Array.Empty<float>(),
-                };
+                    if (canReviveInScope)
+                        ReviveEvictedVesselItemsForPeer(sess, chunk[c].VesselId);
+                    if (includeMissionOwnership)
+                        SendManifestItemOwnerships(sess, enqueueIfLoading, chunk[c]);
+                }
+
                 if (enqueueIfLoading)
                     EnqueueCatchUp(sess, PeerExt.InteractiveChannel, msg);
                 else

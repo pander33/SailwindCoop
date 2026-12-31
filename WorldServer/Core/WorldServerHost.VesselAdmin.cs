@@ -906,7 +906,20 @@ namespace SailwindCoop.WorldServer
                 ErrorReason = v.IsStored ? "stored" : action == "restore" ? "restored" : maintenance ? "admin-" + action : "",
                 RealPos = v.IsStored ? Vector3.zero : v.RealPos, Rot = v.IsStored ? Quaternion.identity : v.Rot
             };
-            if (!v.IsStored) notice.Manifest = BuildVesselManifest(v);
+            if (!v.IsStored)
+            {
+                notice.Manifest = BuildVesselManifest(v);
+                if (action != "restore")
+                {
+                    foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+                    {
+                        if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                            SendManifestItemOwnerships(peer, enqueueIfLoading: false, notice.Manifest);
+                        else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
+                            SendManifestItemOwnerships(peer, enqueueIfLoading: true, notice.Manifest);
+                    }
+                }
+            }
             PublishItemUpdate(notice);
             if (v.IsStored)
             {

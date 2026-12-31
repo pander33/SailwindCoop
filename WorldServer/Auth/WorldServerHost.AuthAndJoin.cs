@@ -1531,6 +1531,7 @@ namespace SailwindCoop.WorldServer
             int rawBytes, uint crc32, HashSet<uint> visible)
         {
             session.ScopedJoinItems = visible;
+            session.EvictedLiveItems = null;
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 

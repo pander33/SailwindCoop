@@ -215,7 +215,9 @@ namespace SailwindCoop.WorldServer
                 {
                     if(s.Stage==PeerJoinStage.LoadingBootstrap)
                     {
-                        EnqueueCatchUp(s,PeerExt.InteractiveChannel,MoveVesselProjection(f,vessel,0,false));
+                        var loadingProj=MoveVesselProjection(f,vessel,0,false);
+                        SendManifestItemOwnerships(s,enqueueIfLoading:true,loadingProj.Manifest);
+                        EnqueueCatchUp(s,PeerExt.InteractiveChannel,loadingProj);
                         continue;
                     }
                     if(s.Stage!=PeerJoinStage.Playing&&s.Stage!=PeerJoinStage.WaitingCatchUpAck)continue;
@@ -228,7 +230,9 @@ namespace SailwindCoop.WorldServer
                     else
                     {
                         if(shore)_transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,MoveShoreProjection(f,s.PlayerPoseEpoch));
-                        _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,MoveVesselProjection(f,vessel,rider?s.PlayerPoseEpoch:0,rider));
+                        var observerProj=MoveVesselProjection(f,vessel,rider?s.PlayerPoseEpoch:0,rider);
+                        SendManifestItemOwnerships(s,enqueueIfLoading:false,observerProj.Manifest);
+                        _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,observerProj);
                     }
                 }
                 catch(Exception e){EmitLog("[Admin move] committed peer projection requires verification: "+e.Message);}

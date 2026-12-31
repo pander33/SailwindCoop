@@ -901,7 +901,11 @@ namespace SailwindCoop.WorldServer
 
             // action == "delete" (offline-only in Stage 3c)
             host.Economy.CommitAdminItemDelete(op, fingerprint, nowUtcMs, "AdminDeleted", subtree);
-            for (int i = 0; i < subtree.Count; i++) host._liveMissionCargoItemIds.Remove(subtree[i]);
+            for (int i = 0; i < subtree.Count; i++)
+            {
+                host._liveMissionCargoItemIds.Remove(subtree[i]);
+                host.ClearAllPeersEvictedLiveItem(subtree[i]);
+            }
             host.ModApi?.PruneOrphanedState(db);
             host.ModCompat?.PruneDeletedEntities(0, subtree);
 

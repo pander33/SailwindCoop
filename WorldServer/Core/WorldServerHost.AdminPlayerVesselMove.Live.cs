@@ -287,6 +287,7 @@ namespace SailwindCoop.WorldServer
                 if(!Database.Vessels.TryGetValue(msg.VesselId,out var manifestVessel)||manifestVessel.Generation!=s.AdminPlayerMoveLandingGeneration)return;
                 msg.Manifest=BuildVesselManifest(manifestVessel);
             }
+            SendManifestItemOwnerships(s,enqueueIfLoading:false,msg.Manifest);
             _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,msg);
         }
 

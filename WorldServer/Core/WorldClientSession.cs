@@ -102,6 +102,9 @@ namespace SailwindCoop.WorldServer
         internal uint ScopedCoveredRevision;
         // Only identities delivered in this join may receive detached item deltas.
         internal HashSet<uint> ScopedJoinItems;
+        // Live items evicted from this peer via DespawnObjectMsg (admin move / vessel storage)
+        // that require an explicit baseline restore push when they re-enter this peer's scope.
+        internal HashSet<uint> EvictedLiveItems;
         internal ScopedJoinFence? ScopedFence;
         /// <summary>The bubble's boat list revision the fence was cut from. The epoch does not cover it.</summary>
         internal uint ScopedFenceBoatSet;

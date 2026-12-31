@@ -191,6 +191,10 @@ internal static partial class Program
         Test("Mission port policy permits ordinary fallback but not stale prepared settlement", () => TestMissionPortPolicyRouting(tempRoot));
         Test("Missions priced by a mod are handed in through a leader of the same crew", () => TestModMissionHandIn(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
+        Test("Foreign bubble leader receives mission cargo ownership on prewarm, deliver, and release",
+            () => TestForeignBubbleLeaderMissionOwnershipSync(tempRoot));
+        Test("Evicted live cargo returns on boats, shore and in hands before mission use",
+            () => TestEvictedLiveCargoRevival(tempRoot));
         Test("Dedicated staged cargo is settled by the server", () => TestStagedMissionDelivery(tempRoot));
         Test("Dedicated released cargo requires a current holder drop and leader trigger", () => TestReleasedMissionDelivery(tempRoot));
         Test("Released mission receipts survive topology, releaser exit and reused connections",

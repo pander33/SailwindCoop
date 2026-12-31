@@ -328,4 +328,389 @@ internal static partial class Program
                 ok.RequestId == 0x80000083u && ok.Delivered),
             "the retry delivers exactly once under the current authority");
     }
+
+    private static void TestForeignBubbleLeaderMissionOwnershipSync(string root)
+    {
+        const uint leaderSid = 91, carrierSid = 92;
+        const int prefab = 26;
+        string world = "foreign-leader-mission-ownership";
+        var config = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, world), tx, config);
+        Vector3 destPos = WorldServerHost.GoldRockHandInCenter;
+        Assert(host.Ports.TryGetPort(9, out var originPort), "origin port 9 exists");
+        Vector3 originPos = new Vector3(originPort.X, 2f, originPort.Z);
+        var leaderVessel = host.Database.AddStarterVessel(10, destPos);
+        var carrierVessel = host.Database.AddStarterVessel(10, originPos);
+
+        var features = HelloExtClientFeatures.MissionPortPolicy |
+            HelloExtClientFeatures.PreparedMissionDelivery |
+            HelloExtClientFeatures.CrewPreparedMissionDelivery |
+            HelloExtClientFeatures.ReleasedMissionDelivery |
+            HelloExtClientFeatures.PreparedMissionReputationFence |
+            HelloExtClientFeatures.BoundMissionCargo |
+            HelloExtClientFeatures.CanonicalMissionAcceptV1;
+
+        PlayerRecord Join(uint sid, string name, Vector3 pos, VesselRecord boat)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = pos;
+            uint netId = AuthenticateModClient(host, tx, sid, id, player.Name, null, out bool rejected,
+                gameVersion: "1.0.4", coreFeatures: features);
+            Assert(!rejected && netId != 0, name + " joins");
+            boat.OwnerCrewId = player.CrewId;
+            boat.OriginalOwnerPlayerId = player.PlayerId;
+            SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = pos, Rot = Quaternion.identity });
+            return player;
+        }
+
+        var leaderPlayer = Join(leaderSid, "DestLeader", destPos, leaderVessel);
+        var carrierPlayer = Join(carrierSid, "DistantCarrier", originPos, carrierVessel);
+        long now = host.ClockMs + 2000L;
+        host.Tick(now);
+        Assert(host.SessionsByIdInternal[leaderSid].Routing.BubbleId !=
+            host.SessionsByIdInternal[carrierSid].Routing.BubbleId, "players start in separate bubbles");
+
+        // 1. Canonical mission accept (2 crates) at distant origin port does not send ItemOwnershipMsg to leader at destination.
+        tx.Sent.Clear();
+        var accept = new CanonicalMissionAcceptRequest
+        {
+            RequestId = Guid.NewGuid(), WorldEpoch = host.Database.WorldEpoch, CrewId = carrierPlayer.CrewId,
+            JournalRevision = host.Database.DomainRevision,
+            Offer = new MissionEntry { OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = prefab,
+                GoodCount = 2, TotalPrice = 80, Distance = 2f, DueDay = host.Database.GameDay + 2 },
+            DockPosition = originPos, DockRotation = Quaternion.identity,
+        };
+        host.HandleCanonicalMissionAccept(host.SessionsByIdInternal[carrierSid], accept.Pack(), now);
+        var crates = host.Database.Items.Values.Where(i => i.PrefabIndex == prefab && i.MissionIndex >= 0)
+            .OrderBy(i => i.ItemId).ToArray();
+        Assert(crates.Length == 2, "two mission crates minted");
+        var firstCrate = crates[0];
+        var secondCrate = crates[1];
+        Guid expectedOwner = firstCrate.AccessMode == ItemAccessMode.Crew ? firstCrate.OwnerCrewId : firstCrate.OwnerPlayerId;
+        Assert(!tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ItemOwnershipMsg o && o.ItemId == firstCrate.ItemId),
+            "distant destination leader did not receive shore-scoped ownership on canonical accept");
+
+        // Also place an ordinary owned non-mission item + a simulated evicted container subtree on carrierVessel.
+        const uint ordinaryOwnedId = 9001u, evictedParentId = 9002u, evictedChildId = 9004u;
+        host.Database.Items[ordinaryOwnedId] = new ItemRecord
+        {
+            ItemId = ordinaryOwnedId, PrefabIndex = 12, MissionIndex = -1,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = carrierPlayer.PlayerId,
+            Placement = ItemPlacementKind.VesselDeck, VesselId = carrierVessel.VesselId,
+            LocalPos = Vector3.zero, LocalRot = Quaternion.identity, ItemRevision = 2,
+        };
+        host.Database.Items[evictedParentId] = new ItemRecord
+        {
+            ItemId = evictedParentId, PrefabIndex = 12, MissionIndex = -1,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = carrierPlayer.PlayerId,
+            Placement = ItemPlacementKind.VesselDeck, VesselId = carrierVessel.VesselId,
+            LocalPos = Vector3.zero, LocalRot = Quaternion.identity, ItemRevision = 3,
+        };
+        host.Database.Items[evictedChildId] = new ItemRecord
+        {
+            ItemId = evictedChildId, PrefabIndex = 12, MissionIndex = -1,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = carrierPlayer.PlayerId,
+            Placement = ItemPlacementKind.Container, VesselId = carrierVessel.VesselId,
+            ParentItemId = evictedParentId, LocalPos = Vector3.zero, LocalRot = Quaternion.identity, ItemRevision = 3,
+        };
+        host.SessionsByIdInternal[leaderSid].EvictedLiveItems = new System.Collections.Generic.HashSet<uint>
+        {
+            evictedParentId, evictedChildId,
+        };
+
+        // 2. Carrier loads crates onto boat and sails into prewarm range (~2 km):
+        //    - Mission cargo gets ItemOwnershipMsg strictly before BubblePrewarmMsg on InteractiveChannel ReliableOrdered.
+        //    - Ordinary non-mission owned deck items are NOT spammed as ItemOwnershipMsg.
+        //    - Previously evicted nested container subtree gets parent-first explicit baseline restores + ownership.
+        foreach (var c in crates)
+        {
+            c.Placement = ItemPlacementKind.VesselDeck;
+            c.VesselId = carrierVessel.VesselId;
+            c.LocalPos = Vector3.zero;
+            c.LocalRot = Quaternion.identity;
+        }
+        Vector3 prewarmPos = destPos + new Vector3(2000f, 0f, 0f);
+        carrierVessel.RealPos = prewarmPos;
+        SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = host.SessionsByIdInternal[carrierSid].NetId,
+            Frame = CoordFrame.World, Pos = prewarmPos, Rot = Quaternion.identity });
+        tx.Sent.Clear();
+        host.Tick(now += 2000L);
+        var leaderPackets = tx.Sent.Where(p => p.SessionId == leaderSid).ToList();
+        int prewarmOwnIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is ItemOwnershipMsg o && o.ItemId == firstCrate.ItemId &&
+            o.Mode == (byte)firstCrate.AccessMode && o.Owner == expectedOwner && o.MissionIndex == firstCrate.MissionIndex);
+        int prewarmIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is BubblePrewarmMsg bp &&
+            bp.IncomingVessels.Any(v => v.BoatIndex == carrierVessel.BoatIndex && v.DeckItems.Any(d => d.ItemId == firstCrate.ItemId)));
+        Assert(prewarmOwnIdx >= 0 && prewarmIdx > prewarmOwnIdx,
+            "prewarm manifest sends mission cargo ItemOwnershipMsg strictly before BubblePrewarmMsg on InteractiveChannel");
+        Assert(!leaderPackets.Any(p => p.Msg is ItemOwnershipMsg o && o.ItemId == ordinaryOwnedId),
+            "prewarm manifest does not emit ownership spam for ordinary non-mission deck items");
+        int reviveParentIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is SpawnObjectMsg sp && sp.InstanceId == (int)evictedParentId && sp.IsBaselineItem && sp.IsSnapshot);
+        int reviveChildIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is SpawnObjectMsg sp && sp.InstanceId == (int)evictedChildId && sp.CrateId == (int)evictedParentId &&
+            sp.IsBaselineItem && sp.IsSnapshot);
+        Assert(reviveParentIdx >= 0 && reviveChildIdx > reviveParentIdx && prewarmIdx > reviveChildIdx &&
+            !host.SessionsByIdInternal[leaderSid].EvictedLiveItems.Contains(evictedParentId) &&
+            !host.SessionsByIdInternal[leaderSid].EvictedLiveItems.Contains(evictedChildId),
+            "previously evicted container subtree revives parent-first before BubblePrewarmMsg");
+
+        // 2b. Evicted shore item revives with explicit baseline restore when leader is within nearby shore hydration range.
+        const uint evictedShoreId = 9005u;
+        host.Database.Items[evictedShoreId] = new ItemRecord
+        {
+            ItemId = evictedShoreId, PrefabIndex = 12, MissionIndex = -1,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = carrierPlayer.PlayerId,
+            Placement = ItemPlacementKind.WorldShore, LocalPos = destPos + new Vector3(5f, 0f, 0f),
+            LocalRot = Quaternion.identity, ItemRevision = 4,
+        };
+        host.SessionsByIdInternal[leaderSid].EvictedLiveItems.Add(evictedShoreId);
+        // Shift leader slightly (>40m reset not needed after 15s scan interval; advance 16s to rescan shore grid).
+        tx.Sent.Clear();
+        host.Tick(now += 16000L);
+        Assert(tx.Sent.Any(p => p.SessionId == leaderSid && p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is SpawnObjectMsg sp && sp.InstanceId == (int)evictedShoreId && sp.IsBaselineItem && sp.IsSnapshot) &&
+            !host.SessionsByIdInternal[leaderSid].EvictedLiveItems.Contains(evictedShoreId),
+            "nearby shore hydration revives evicted shore item with explicit baseline restore");
+
+        // 3. Carrier enters leader's bubble at destination port; leader stays bubble leader.
+        carrierVessel.RealPos = destPos + new Vector3(20f, 0f, 0f);
+        SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = host.SessionsByIdInternal[carrierSid].NetId,
+            Frame = CoordFrame.World, Pos = destPos, Rot = Quaternion.identity });
+        host.Tick(now += 2000L);
+        uint mergedBubble = host.SessionsByIdInternal[leaderSid].Routing.BubbleId;
+        Assert(mergedBubble != 0 && mergedBubble == host.SessionsByIdInternal[carrierSid].Routing.BubbleId &&
+            host.Clusterer.CurrentBubbles[mergedBubble].LeaderNetId == host.SessionsByIdInternal[leaderSid].NetId,
+            "carrier joined destination leader's bubble");
+
+        // 4. ForwardMissionDelivery pushes ItemOwnershipMsg strictly before relayed MissionDeliverMsg,
+        //    and completing SOLO_DELIVER settles crate 1 cleanly.
+        firstCrate.Placement = ItemPlacementKind.PlayerHand;
+        firstCrate.HolderPlayerId = carrierPlayer.PlayerId;
+        firstCrate.VesselId = Guid.Empty;
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new MissionDeliverMsg { InstanceId = (int)firstCrate.ItemId, PrefabIndex = prefab,
+            PortIndex = 0, RequestId = 0x80000091u, PrepareOnly = true });
+        leaderPackets = tx.Sent.Where(p => p.SessionId == leaderSid).ToList();
+        int deliverOwnIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is ItemOwnershipMsg o && o.ItemId == firstCrate.ItemId &&
+            o.Mode == (byte)firstCrate.AccessMode && o.Owner == expectedOwner && o.MissionIndex == firstCrate.MissionIndex);
+        int deliverEnvIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.MissionDeliver);
+        Assert(deliverOwnIdx >= 0 && deliverEnvIdx > deliverOwnIdx,
+            "ForwardMissionDelivery sends ItemOwnershipMsg strictly before MissionDeliver on InteractiveChannel");
+        var deliverWire = new MissionDeliverMsg();
+        deliverWire.Deserialize(new NetDataReader(((RelayStampedEnvelopeMsg)leaderPackets[deliverEnvIdx].Msg).InnerPayload));
+        Assert(deliverWire.PrepareOnly && deliverWire.InstanceId == (int)firstCrate.ItemId && deliverWire.PortIndex == 0,
+            "decoded MissionDeliver matches crate and destination");
+        tx.Sent.Clear();
+        SendModWireMsg(host, leaderSid, new MissionDeliverResultMsg
+        {
+            RequestId = deliverWire.RequestId, Delivered = true, Text = "SOLO_DELIVER:" + firstCrate.MissionIndex + ":0",
+        });
+        Assert(host.Database.Items[firstCrate.ItemId].Placement == ItemPlacementKind.Tombstone &&
+            tx.Sent.Any(p => p.SessionId == carrierSid && p.Msg is MissionDeliverResultMsg r &&
+                r.RequestId == 0x80000091u && r.Delivered),
+            "foreign leader prepared delivery settles crate 1");
+
+        // 5. ObserveMissionRelease pushes ItemOwnershipMsg strictly before relayed Drop ItemRequestMsg on crate 2,
+        //    and NEVER turns an evicted PlayerHand item into a loose world-frame baseline SpawnObjectMsg.
+        secondCrate.Placement = ItemPlacementKind.PlayerHand;
+        secondCrate.HolderPlayerId = carrierPlayer.PlayerId;
+        secondCrate.VesselId = Guid.Empty;
+        host.SessionsByIdInternal[leaderSid].EvictedLiveItems.Add(secondCrate.ItemId);
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new ItemRequestMsg { Action = ItemAction.Drop, InstanceId = (int)secondCrate.ItemId,
+            PrefabIndex = prefab, RequestId = 42u, Pos = destPos, Rot = Quaternion.identity });
+        leaderPackets = tx.Sent.Where(p => p.SessionId == leaderSid).ToList();
+        int dropOwnIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is ItemOwnershipMsg o && o.ItemId == secondCrate.ItemId &&
+            o.Mode == (byte)secondCrate.AccessMode && o.Owner == expectedOwner && o.MissionIndex == secondCrate.MissionIndex);
+        int dropEnvIdx = leaderPackets.FindIndex(p => p.Channel == PeerExt.InteractiveChannel &&
+            p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+            p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.ItemRequest);
+        Assert(dropOwnIdx >= 0 && dropEnvIdx > dropOwnIdx &&
+            !leaderPackets.Any(p => p.Msg is SpawnObjectMsg sp && sp.InstanceId == (int)secondCrate.ItemId),
+            "ObserveMissionRelease sends ItemOwnershipMsg before Drop without emitting loose world spawn for PlayerHand");
+        var dropWire = new ItemRequestMsg();
+        dropWire.Deserialize(new NetDataReader(((RelayStampedEnvelopeMsg)leaderPackets[dropEnvIdx].Msg).InnerPayload));
+        Assert(dropWire.Action == ItemAction.Drop && dropWire.InstanceId == (int)secondCrate.ItemId && dropWire.RequestId == 42u,
+            "decoded Drop ItemRequest matches crate 2");
+
+        // 6. Foreign crew cannot claim an ambiguous imported public mission crate.
+        const uint publicCrateId = 9003u;
+        var legacyJournal = new MissionEntry { MissionIndex = 3, OriginPort = 9, DestinationPort = 0,
+            GoodPrefabIndex = prefab, GoodCount = 1, TotalPrice = 60, Distance = 2f, DueDay = host.Database.GameDay + 2 };
+        host.Database.Crews[leaderPlayer.CrewId].SavedMissions.Add(legacyJournal);
+        host.Database.Crews[carrierPlayer.CrewId].SavedMissions.Add(legacyJournal);
+        host.Database.Items[publicCrateId] = new ItemRecord
+        {
+            ItemId = publicCrateId, PrefabIndex = prefab, MissionIndex = 3,
+            AccessMode = ItemAccessMode.Public, Placement = ItemPlacementKind.WorldShore, LocalPos = destPos,
+        };
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new MissionDeliverMsg { InstanceId = (int)publicCrateId, PrefabIndex = prefab,
+            PortIndex = 0, RequestId = 0x80000099u, PrepareOnly = true });
+        Assert(!tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.MissionDeliver) &&
+            tx.Sent.Any(p => p.SessionId == carrierSid && p.Msg is MissionDeliverResultMsg r &&
+                r.RequestId == 0x80000099u && !r.Delivered) &&
+            host.Database.Items[publicCrateId].Placement != ItemPlacementKind.Tombstone,
+            "foreign crew cannot steal or destroy an ambiguous public mission crate");
+    }
+
+    // An item removed from a client while its row stays live must come back as soon as that client can see it again.
+    private static void TestEvictedLiveCargoRevival(string root)
+    {
+        const uint leaderSid = 93, carrierSid = 94;
+        const int prefab = 26;
+        string world = "evicted-live-cargo-revival";
+        var config = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, world), tx, config);
+        Vector3 destPos = WorldServerHost.GoldRockHandInCenter;
+        Vector3 prewarmPos = destPos + new Vector3(2000f, 0f, 0f);
+        var leaderVessel = host.Database.AddStarterVessel(10, destPos);
+        var carrierVessel = host.Database.AddStarterVessel(10, prewarmPos);
+        var features = HelloExtClientFeatures.MissionPortPolicy |
+            HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+            HelloExtClientFeatures.ReleasedMissionDelivery | HelloExtClientFeatures.PreparedMissionReputationFence |
+            HelloExtClientFeatures.BoundMissionCargo;
+
+        PlayerRecord Join(uint sid, string name, Vector3 pos, VesselRecord boat)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = pos;
+            uint netId = AuthenticateModClient(host, tx, sid, id, player.Name, null, out bool rejected,
+                gameVersion: "1.0.4", coreFeatures: features);
+            Assert(!rejected && netId != 0, name + " joins");
+            boat.OwnerCrewId = player.CrewId;
+            boat.OriginalOwnerPlayerId = player.PlayerId;
+            SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = pos, Rot = Quaternion.identity });
+            return player;
+        }
+
+        Join(leaderSid, "AreaLeader", destPos, leaderVessel);
+        var carrier = Join(carrierSid, "CargoCarrier", prewarmPos, carrierVessel);
+        var leaderSession = host.SessionsByIdInternal[leaderSid];
+        var carrierSession = host.SessionsByIdInternal[carrierSid];
+
+        ItemRecord Add(uint id, ItemPlacementKind placement, Guid vessel, Vector3 pos, uint parent = 0u) =>
+            host.Database.Items[id] = new ItemRecord
+            {
+                ItemId = id, PrefabIndex = prefab, MissionIndex = -1, AccessMode = ItemAccessMode.Personal,
+                OwnerPlayerId = carrier.PlayerId, Placement = placement, VesselId = vessel, ParentItemId = parent,
+                LocalPos = pos, LocalRot = Quaternion.identity, ItemRevision = 2,
+            };
+        void Evict(params uint[] ids)
+        {
+            foreach (uint id in ids)
+                host.PublishItemUpdateExternal(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)id });
+        }
+        bool Evicted(uint id) => leaderSession.EvictedLiveItems?.Contains(id) == true;
+        int Restored(uint id) => tx.Sent.FindIndex(p => p.SessionId == leaderSid && p.Channel == PeerExt.InteractiveChannel &&
+            p.Msg is SpawnObjectMsg s && s.InstanceId == (int)id && s.IsBaselineItem && s.IsSnapshot);
+
+        const uint crate = 9101u, child = 9102u, dead = 9103u;
+        Add(crate, ItemPlacementKind.VesselDeck, carrierVessel.VesselId, Vector3.zero);
+        Add(child, ItemPlacementKind.Container, carrierVessel.VesselId, Vector3.zero, crate);
+        Add(dead, ItemPlacementKind.VesselDeck, carrierVessel.VesselId, Vector3.zero);
+        long now = host.ClockMs + 2000L;
+        host.Tick(now);
+        host.Tick(now += 2000L);
+        Assert(leaderSession.Routing.BubbleId != carrierSession.Routing.BubbleId &&
+            tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is BubblePrewarmMsg m &&
+                m.IncomingVessels.Any(v => v.BoatIndex == carrierVessel.BoatIndex)),
+            "the approaching boat is already prewarmed for a separate area leader");
+
+        // 1. Every removal of a live row is remembered, whichever server path sent it. A removal of a dead row is final.
+        host.Database.Items[dead].Placement = ItemPlacementKind.Tombstone;
+        tx.Sent.Clear();
+        Evict(child, crate, dead);
+        Assert(Evicted(crate) && Evicted(child) && !Evicted(dead), "only live rows wait for a restore");
+
+        // 2. The boat is already known, so no new manifest is due. Its evicted cargo still comes back, parent first.
+        host.Tick(now += 2000L);
+        Assert(Restored(crate) >= 0 && Restored(child) > Restored(crate) && Restored(dead) < 0 &&
+            !Evicted(crate) && !Evicted(child),
+            "cargo evicted after the prewarm returns without a new boat manifest");
+        tx.Sent.Clear();
+        host.Tick(now += 2000L);
+        Assert(Restored(crate) < 0 && Restored(child) < 0, "a restored item is not restored again");
+
+        // 3. Shore cargo returns at the same distance at which the original move is announced, and not farther.
+        const uint near = 9104u, far = 9105u;
+        Add(near, ItemPlacementKind.WorldShore, Guid.Empty, destPos + new Vector3(0f, 0f, 900f));
+        Add(far, ItemPlacementKind.WorldShore, Guid.Empty, destPos + new Vector3(0f, 0f, 1500f));
+        Evict(near, far);
+        tx.Sent.Clear();
+        host.Tick(now += 2000L);
+        Assert(Restored(near) >= 0 && !Evicted(near) && Restored(far) < 0 && Evicted(far),
+            "evicted shore cargo follows the shore announcement radius");
+
+        // 4. The carrier takes evicted cargo in hand into the leader's area. The leader gets a held copy before
+        //    the hand-in and before the drop, never a loose one.
+        SendModWireMsg(host, carrierSid, new PlayerStateMsg { NetId = carrierSession.NetId, Frame = CoordFrame.World,
+            Pos = destPos, Rot = Quaternion.identity });
+        host.Tick(now += 2000L);
+        uint bubble = leaderSession.Routing.BubbleId;
+        Assert(bubble != 0 && bubble == carrierSession.Routing.BubbleId &&
+            host.Clusterer.CurrentBubbles[bubble].LeaderNetId == leaderSession.NetId, "the carrier joined the leader's area");
+        var journal = new MissionEntry { MissionIndex = 2, OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = prefab,
+            GoodCount = 2, TotalPrice = 60, Distance = 2f, DueDay = host.Database.GameDay + 2 };
+        host.Database.Crews[carrier.CrewId].SavedMissions.Add(journal);
+        const uint handIn = 9106u, dropped = 9107u;
+        foreach (uint id in new[] { handIn, dropped })
+        {
+            var held = Add(id, ItemPlacementKind.PlayerHand, Guid.Empty, destPos);
+            held.HolderPlayerId = carrier.PlayerId;
+            held.MissionIndex = journal.MissionIndex;
+        }
+        void Hold(uint id) => carrierSession.PublicHands = new System.Collections.Generic.List<PublicHandSample>
+        {
+            new PublicHandSample { Producer = carrierSession.NetId, State = new ItemStateMsg { InstanceId = (int)id,
+                PrefabIndex = prefab, HolderNetId = carrierSession.NetId, Revision = 2, Frame = CoordFrame.World,
+                Pos = destPos, Rot = Quaternion.identity, Sold = true, InventorySlot = -1, CargoPort = -1 } },
+        };
+        void CheckHeldFirst(uint id, MsgType relayed, string label)
+        {
+            var sent = tx.Sent.Where(p => p.SessionId == leaderSid && p.Channel == PeerExt.InteractiveChannel).ToList();
+            int hand = sent.FindIndex(p => p.Msg is SpawnObjectMsg s && s.InstanceId == (int)id && !s.IsBaselineItem &&
+                s.HolderNetId == carrierSession.NetId);
+            int ownership = sent.FindIndex(p => p.Msg is ItemOwnershipMsg o && o.ItemId == id && o.MissionIndex == journal.MissionIndex);
+            int relay = sent.FindIndex(p => p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == relayed);
+            Assert(hand >= 0 && ownership > hand && relay > ownership && !Evicted(id) && Restored(id) < 0, label);
+        }
+
+        Evict(handIn, dropped);
+        host.Tick(now += 2000L);
+        Assert(Evicted(handIn) && Restored(handIn) < 0, "held cargo is never restored as loose cargo");
+        Hold(handIn);
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new MissionDeliverMsg { InstanceId = (int)handIn, PrefabIndex = prefab,
+            PortIndex = 0, RequestId = 0x800000A1u, PrepareOnly = true });
+        CheckHeldFirst(handIn, MsgType.MissionDeliver, "the leader gets the evicted held crate before its hand-in");
+        Hold(dropped);
+        tx.Sent.Clear();
+        SendModWireMsg(host, carrierSid, new ItemRequestMsg { Action = ItemAction.Drop, InstanceId = (int)dropped,
+            PrefabIndex = prefab, RequestId = 43u, Pos = destPos, Rot = Quaternion.identity });
+        CheckHeldFirst(dropped, MsgType.ItemRequest, "the leader gets the evicted held crate before its drop");
+    }
 }

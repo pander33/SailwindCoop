@@ -65,6 +65,7 @@ namespace SailwindCoop.WorldServer
                     RetireMissionRelease(item.ItemId);
                 }
                 if (_missionReleases.Count >= MaxMissionReleases) return;
+                SendMissionCargoIdentity(leader, bubble, item);
                 _missionReleases[item.ItemId] = new MissionRelease
                 {
                     Leader = leader.NetId, Request = drop.RequestId, Player = actor.PlayerId,
