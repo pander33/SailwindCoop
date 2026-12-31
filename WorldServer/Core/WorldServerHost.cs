@@ -930,8 +930,11 @@ namespace SailwindCoop.WorldServer
             if (_lastCheckpointMs == 0) _lastCheckpointMs = logicNowMs;
             NotifyCheckpointWritten(Storage.TakeFinishedPeriodicCheckpoint(out bool periodicRetryDeferred));
             if (periodicRetryDeferred) _lastCheckpointMs = logicNowMs;
-            if (logicNowMs - _lastCheckpointMs >= cpIntervalMs && TryBeginPeriodicCheckpoint())
+            if ((_checkpointRequested || logicNowMs - _lastCheckpointMs >= cpIntervalMs) && TryBeginPeriodicCheckpoint())
+            {
+                _checkpointRequested = false;
                 _lastCheckpointMs = logicNowMs;
+            }
 
             if (sleepStateChanged || _lastClockBroadcastMs < 0L || logicNowMs - _lastClockBroadcastMs >= 1000L)
             {

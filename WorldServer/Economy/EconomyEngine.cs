@@ -545,6 +545,7 @@ namespace SailwindCoop.WorldServer
             AdminWalletFenced = 66, // 65 reserved for player + vessel movement
             AdminVesselV2 = 67,
             AdminPlayerEvacuateToVessel = 68,
+            AdminVesselAccess = 69,
         }
 
         private void AdvanceOp(ulong opId)

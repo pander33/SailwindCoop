@@ -1045,6 +1045,8 @@ internal static partial class Program
             Test("Admin hide purge cargo choice", () => TestVesselPurgeCargoChoice(tempRoot));
             Test("Admin hide unload uses every berth of the port", () => TestVesselUnloadUsesAllBerths(tempRoot));
             Test("Admin workflow: ship table fields and sort", () => TestWorkflowShipTable(tempRoot));
+            Test("Admin workflow: ship access switch", () => TestWorkflowAccess(tempRoot));
+            Test("Admin workflow: requested checkpoint is not lost", () => TestWorkflowRequestedCheckpoint(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

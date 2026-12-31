@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
             "vessels.transfer",
             "vessels.cargo-choice",
             "vessels.table",
+            "vessels.access",
             "items.inspect",
             "items.nearby",
             "players.evacuate-vessel",
@@ -224,6 +225,8 @@ namespace SailwindCoop.WorldServer
             switch (entity)
             {
                 case "vessel":
+                    if (Field(req, "action").Trim().ToLowerInvariant() == "access" && (mode == "preview" || mode == "apply"))
+                        return VesselAccessAdmin(db, host, cfg, req);
                     return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
                 case "item":
                     return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline);
