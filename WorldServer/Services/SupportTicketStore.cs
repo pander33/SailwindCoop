@@ -167,6 +167,7 @@ namespace SailwindCoop.WorldServer
                     (nowTicks - _openScannedUtcTicks) < TimeSpan.TicksPerMinute)
                     return _cachedOpenCount;
                 int open = 0;
+                bool complete = true;
                 try
                 {
                     if (Directory.Exists(_directory))
@@ -181,14 +182,15 @@ namespace SailwindCoop.WorldServer
                                 if (string.Equals(status, "open", StringComparison.OrdinalIgnoreCase))
                                     open++;
                             }
-                            catch { }
+                            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { complete = false; }
+                            catch { } // not a ticket
                         }
                     }
                 }
-                catch { }
+                catch { complete = false; }
                 _cachedOpenCount = open;
                 _openScannedStamp = stamp;
-                _openScannedUtcTicks = nowTicks;
+                _openScannedUtcTicks = complete ? nowTicks : 0; // a busy file is read again at the next check
                 return open;
             }
         }
