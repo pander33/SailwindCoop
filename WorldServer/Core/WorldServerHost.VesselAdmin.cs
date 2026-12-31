@@ -726,16 +726,24 @@ namespace SailwindCoop.WorldServer
                 else if (placement != "anchorage" && placement != "pier") return AdminError("invalid");
                 else if (!(ports?.TryGetPort(portId, out _) ?? WorldPortCatalog.TryGetPort(portId, out _)))
                     blocked.Add("port");
-                else if (placement == "pier" && VesselSpawnService.TryFindFreePierBerthForAdmin(
-                    db, portId, out var dock, out berthIndex, out fallbackReason, id, clearance, ports))
+                else
                 {
-                    berth = dock.BoatPos;
-                    targetRot = dock.BoatRot;
+                    Vector3? avoidShowcase = VesselSpawnService.TryGetUnownedStarterShowcasePos(db, portId, out var showcasePos)
+                        ? (Vector3?)showcasePos
+                        : null;
+                    if (placement == "pier" && VesselSpawnService.TryFindFreePierBerthForAdmin(
+                        db, portId, out var dock, out berthIndex, out fallbackReason, id, clearance, ports,
+                        avoidShowcase, avoidShowcase.HasValue ? Math.Max(VesselSpawnService.PierBerthOccupancyRadius, 7.5f) : 0f,
+                        vesselCatalog))
+                    {
+                        berth = dock.BoatPos;
+                        targetRot = dock.BoatRot;
+                    }
+                    else if (VesselSpawnService.TryFindSurveyedAnchoragePose(db, portId, clearance, out berth,
+                        out targetRot, avoidPos: avoidShowcase, excludeVesselId: id, portCatalog: ports, vesselCatalog: vesselCatalog))
+                        resolvedPlacement = "anchorage";
+                    else blocked.Add(placement == "pier" ? "no_free_berth" : "port_no_anchorage");
                 }
-                else if (VesselSpawnService.TryFindSurveyedAnchoragePose(db, portId, clearance, out berth,
-                    out targetRot, excludeVesselId: id, portCatalog: ports, vesselCatalog: vesselCatalog))
-                    resolvedPlacement = "anchorage";
-                else blocked.Add(placement == "pier" ? "no_free_berth" : "port_no_anchorage");
 
                 // A pier uses the surveyed berth radius. Open water uses both hull clearances.
                 if (action == "teleport" || (resolvedPlacement == "anchorage" && HasAnchorage(ports, portId)))
@@ -932,8 +940,11 @@ namespace SailwindCoop.WorldServer
             Unload();
             if (move)
             {
+                bool pierMooring = portMove && resolvedPlacement == "pier";
                 var flags = AdminVesselV2Flags.SetPos | AdminVesselV2Flags.SetRot | AdminVesselV2Flags.ZeroVelocity |
-                    AdminVesselV2Flags.ClearMoorings | AdminVesselV2Flags.SetAnchor | AdminVesselV2Flags.ResetBubble;
+                    AdminVesselV2Flags.ClearMoorings |
+                    (pierMooring ? (AdminVesselV2Flags.ClearAnchor | AdminVesselV2Flags.InitialDockMooring) : AdminVesselV2Flags.SetAnchor) |
+                    AdminVesselV2Flags.ResetBubble;
                 if (drain) flags |= AdminVesselV2Flags.Drain;
                 if (repair) flags |= AdminVesselV2Flags.Repair;
                 if (action == "restore") flags |= AdminVesselV2Flags.ClearStored;
@@ -953,7 +964,7 @@ namespace SailwindCoop.WorldServer
                 }
             // Unloaded items were already moved for the players and must not vanish with the hull.
             host.NotifyAdminVessel(vessel, cargoChoice == "ashore" ? new List<uint>() :
-                items.OrderBy(i => i.Value).ThenBy(i => i.Key).Select(i => i.Key).ToList(), action);
+                items.OrderBy(i => i.Value).ThenBy(i => i.Key).Select(i => i.Key).ToList(), action, portMove ? portId : -1);
             return new Row
             {
                 ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["port"] = portId,
@@ -961,7 +972,7 @@ namespace SailwindCoop.WorldServer
             };
         }
 
-        private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action)
+        private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action, int portId = -1)
         {
             if (!v.IsStored) ObserveIncident(v);
             if (_sessionsById.Count == 0) return;
@@ -980,6 +991,12 @@ namespace SailwindCoop.WorldServer
                 Kind = v.IsStored ? VesselLifecycleStateMsg.KindRemovedSoldVessel :
                     action == "restore" || maintenance ? VesselLifecycleStateMsg.KindSpawnedPurchasedClone : VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
                 Succeeded = true, BoatIndex = v.BoatIndex, VesselId = v.VesselId, OwnerCrewId = v.OwnerCrewId,
+                RecoveryFlags = !v.IsStored && !maintenance && v.NeedsInitialDockMooring
+                    ? VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth
+                    : VesselLifecycleStateMsg.RecoveryFlagNone,
+                DestinationPortIndex = !v.IsStored && !maintenance && portId >= 0 && portId <= short.MaxValue
+                    ? (short)portId
+                    : (short)-1,
                 ErrorReason = v.IsStored ? "stored" : action == "restore" ? "restored" : maintenance ? "admin-" + action : "",
                 RealPos = v.IsStored ? Vector3.zero : v.RealPos, Rot = v.IsStored ? Quaternion.identity : v.Rot
             };

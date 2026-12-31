@@ -234,7 +234,9 @@ namespace SailwindCoop.WorldServer
         }
         private VesselLifecycleStateMsg MoveVesselProjection(AdminPlayerVesselMoveFacts f,VesselRecord vessel,uint epoch,bool rider,bool includeManifest=true)=>
             new VesselLifecycleStateMsg{Kind=VesselLifecycleStateMsg.KindRecoveredVesselTeleport,Succeeded=true,
-                PoseEpoch=epoch,RecoveryFlags=rider?VesselLifecycleStateMsg.RecoveryFlagStayAboard:(byte)0,
+                PoseEpoch=epoch,
+                RecoveryFlags=(byte)((rider?VesselLifecycleStateMsg.RecoveryFlagStayAboard:0)|
+                    (vessel.NeedsInitialDockMooring?VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth:0)),
                 DestinationPortIndex=f.Port,BoatIndex=vessel.BoatIndex,VesselId=vessel.VesselId,RealPos=f.Berth,
                 Rot=f.Rotation,OwnerCrewId=vessel.OwnerCrewId,Manifest=includeManifest?BuildVesselManifest(vessel):null};
         private static VesselLifecycleStateMsg MoveShoreProjection(AdminPlayerVesselMoveFacts f,uint epoch)=>

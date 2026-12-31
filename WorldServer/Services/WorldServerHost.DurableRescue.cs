@@ -137,7 +137,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (movement != null) InvalidateRecoveredVesselRuntime(vessel, logicNowMs);
                     ApplyPlayerShoreRecovery(session, shore, logicNowMs);
-                    if (movement != null) PublishDurableVesselRecovery(vessel);
+                    if (movement != null) PublishDurableVesselRecovery(vessel, shore.PortIndex);
                     StepClustering(logicNowMs, forceRun: true);
                     BroadcastCrewRosterToAllPlaying();
                 }
@@ -200,9 +200,12 @@ namespace SailwindCoop.WorldServer
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
         }
 
-        private void PublishDurableVesselRecovery(VesselRecord vessel, uint actorOnMarket = 0)
+        private void PublishDurableVesselRecovery(VesselRecord vessel, short portIndex = -1, uint actorOnMarket = 0)
         {
             VesselManifestDto manifest = BuildVesselManifest(vessel);
+            byte recoveryFlags = vessel.NeedsInitialDockMooring
+                ? VesselLifecycleStateMsg.RecoveryFlagUsedPierBerth
+                : VesselLifecycleStateMsg.RecoveryFlagNone;
             foreach (WorldClientSession peer in _sessionsById.Values)
             {
                 if (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
@@ -211,6 +214,7 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport, Succeeded = true,
+                    RecoveryFlags = recoveryFlags, DestinationPortIndex = portIndex,
                     BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId, RealPos = vessel.RealPos,
                     Rot = vessel.Rot, OwnerCrewId = vessel.OwnerCrewId, Manifest = manifest,
                 });

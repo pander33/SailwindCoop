@@ -34,6 +34,8 @@ internal static partial class Program
         Assert(WorldPortCatalog.TryGetPort(9, out PortCatalogEntry port), "Dragon Cliffs fixture exists");
         var shore = new RecoveryShorePlacement(port);
         VesselSpawnPlan placement = VesselRecoveryPlanner.PlanAnchorage(host.Database, port, target, host.Ports, host.VesselCatalog);
+        Assert(placement.UsedPierBerth && placement.NeedsInitialDockMooring && !placement.AnchorSet && placement.AnchorLength == 0f,
+            "Dragon Cliffs recovery must prefer a free pier berth over harbour anchorage");
         VesselRecoveryPlan plan = VesselRecoveryPlanner.PlanMovement(host.Database, shore, target, placement);
         var before = target.RealPos;
         ulong operation = host.Database.LastOperationId;
@@ -61,12 +63,14 @@ internal static partial class Program
             Mode = RecoverVesselRequestMsg.ModePlayerAndVessel, BoatIndex = target.BoatIndex,
             DestinationPortIndex = (ushort)port.PortIndex, ClientRequestId = 2,
         });
-        Assert(wire.Sent.Any(p => p.SessionId == sid && p.Msg is VesselLifecycleStateMsg lifecycle &&
-               lifecycle.RequestId == 2 && lifecycle.BoatIndex == target.BoatIndex && lifecycle.Succeeded) &&
-               target.RealPos == placement.RealPos && target.Generation == plan.NextGeneration && target.WaterLevel == 0f,
-            "legacy adapter must apply the planned move and reply with the same wire contract");
-        var shorePlan = VesselRelocationPlan.FromServer(wire.Sent.Where(p => p.SessionId == sid)
-            .Select(p => p.Msg).OfType<VesselLifecycleStateMsg>().Single(m => m.RequestId == 2));
+        var recoverReply = wire.Sent.Where(p => p.SessionId == sid)
+            .Select(p => p.Msg).OfType<VesselLifecycleStateMsg>().Single(m => m.RequestId == 2);
+        Assert(recoverReply.BoatIndex == target.BoatIndex && recoverReply.Succeeded &&
+               recoverReply.UsedPierBerth && recoverReply.DestinationPortIndex == port.PortIndex &&
+               target.RealPos == placement.RealPos && target.Generation == plan.NextGeneration && target.WaterLevel == 0f &&
+               target.NeedsInitialDockMooring && !target.AnchorSet && target.AnchorLength == 0f,
+            "legacy adapter must apply the planned pier move and reply with UsedPierBerth=true");
+        var shorePlan = VesselRelocationPlan.FromServer(recoverReply);
         Assert(shorePlan.PlaceAshore(false) && shorePlan.PlaceAshore(true) &&
             !shorePlan.RideWithVessel && shorePlan.TryGetWater(false, out float water) && water == 0f,
             "normal recovery drains the hull and places the requester ashore even under another simulator");
@@ -87,11 +91,12 @@ internal static partial class Program
         primarySess.AboardBoatIndex = target.BoatIndex;
         riderSess.AboardBoatIndex = target.BoatIndex;
 
-        // Non-starter port #1 (Al'Nilem, activeForSpawn=false in port-berths.json) must use surveyed water pose,
-        // NOT raw land (port.X, fallbackY, port.Z).
+        // Non-starter port #1 (Al'Nilem, activeForSpawn=false in port-berths.json) must prefer a free pier berth,
+        // NOT harbour anchorage or raw land (port.X, fallbackY, port.Z).
         Assert(WorldPortCatalog.TryGetPort(1, out PortCatalogEntry alNilem), "Al'Nilem port exists");
         VesselSpawnPlan alNilemPlan = VesselRecoveryPlanner.PlanAnchorage(host.Database, alNilem, target, host.Ports, host.VesselCatalog);
-        Assert(alNilemPlan.RealPos.y < -0.1f, "Al'Nilem recovery must place boat in surveyed water (y < -0.1), got y=" + alNilemPlan.RealPos.y);
+        Assert(alNilemPlan.RealPos.y < -0.1f && alNilemPlan.UsedPierBerth && alNilemPlan.NeedsInitialDockMooring && !alNilemPlan.AnchorSet,
+            "Al'Nilem recovery must place boat at a free pier berth in surveyed water (y=" + alNilemPlan.RealPos.y + ", pier=" + alNilemPlan.UsedPierBerth + ")");
 
         // Regular (non-admin) recovery while another player is aboard must leave the boat with the rider
         // and send shore RealPos + non-zero PoseEpoch to the recovering player.
@@ -152,11 +157,31 @@ internal static partial class Program
             .Select(p => (VesselLifecycleStateMsg)p.Msg)
             .FirstOrDefault();
         Assert(aboardReply != null && aboardReply.Succeeded && aboardReply.StayAboard &&
-               aboardReply.DestinationPortIndex == alNilem.PortIndex &&
+               aboardReply.UsedPierBerth && aboardReply.DestinationPortIndex == alNilem.PortIndex &&
+               target.NeedsInitialDockMooring && !target.AnchorSet &&
                primarySess.AboardBoatIndex == target.BoatIndex &&
                player.SupportKind == SupportAnchorKind.Vessel &&
                player.SupportVesselId == target.VesselId,
-            "ModePlayerAndVesselAboard must keep solo player aboard with StayAboard=true");
+            "ModePlayerAndVesselAboard must keep solo player aboard with StayAboard=true and UsedPierBerth=true");
+
+        // Second vessel recovering to Al'Nilem takes the next free pier berth; once all pier berths are full,
+        // a further vessel falls back to the surveyed harbour anchorage.
+        var alNilemBerths = host.Ports.GetAllBerthsForPort(alNilem.PortIndex);
+        Assert(alNilemBerths.Count >= 2, "Al'Nilem has multiple surveyed pier berths");
+        VesselSpawnPlan secondBerth = VesselRecoveryPlanner.PlanAnchorage(host.Database, alNilem, inbound, host.Ports, host.VesselCatalog);
+        Assert(secondBerth.UsedPierBerth && (secondBerth.RealPos - target.RealPos).sqrMagnitude > 4f,
+            "second vessel recovering to Al'Nilem must pick the next free pier berth");
+        var tempBlockers = new System.Collections.Generic.List<Guid>();
+        for (int b = 0; b < alNilemBerths.Count; b++)
+        {
+            if ((alNilemBerths[b].Pos - target.RealPos).sqrMagnitude < 4f) continue;
+            var occ = host.Database.AddStarterVessel((ushort)(150 + b), alNilemBerths[b].Pos);
+            tempBlockers.Add(occ.VesselId);
+        }
+        VesselSpawnPlan overflowAnchorage = VesselRecoveryPlanner.PlanAnchorage(host.Database, alNilem, bystander, host.Ports, host.VesselCatalog);
+        Assert(!overflowAnchorage.UsedPierBerth && overflowAnchorage.AnchorSet && !overflowAnchorage.NeedsInitialDockMooring,
+            "recovery must fall back to surveyed anchorage when all pier berths are occupied");
+        foreach (Guid occId in tempBlockers) host.Database.Vessels.Remove(occId);
 
         // Post-PoseEpoch boat-local PlayerStateMsg on the relocated vessel must be accepted
         // immediately (clearing PendingTeleportGuardUntilMs) instead of being rejected for 4 s.

@@ -38,9 +38,15 @@ internal static partial class Program
             Assert(!host.ApplyAdminPlayerMove(p).Applied&&v.Generation==generation,"changed passengers invalidate preview");
             Aboard(passenger,local2);
             p=host.PrepareAdminPlayerMove(target,op);
+            Assert(p.Preview.Impact.Contains("Ship moored at pier.")&&
+                string.Equals((string)p.Reply["resolvedPlacement"],"pier",StringComparison.Ordinal),
+                "small hull move preview targets pier berth");
             Assert(host.ApplyAdminPlayerMove(p).Applied,"atomic move committed");
             dest=v.RealPos;
             Assert(v.Generation==generation+1&&v.HullDamage==.4f&&v.WaterLevel==.2f&&v.OriginalOwnerPlayerId==ownerId,"same identity and condition");
+            Assert(v.NeedsInitialDockMooring&&!v.AnchorSet&&v.AnchorLength==0f&&
+                VesselSpawnService.TryIdentifyPierBerth(v.RealPos,out var pierBerth)&&
+                Math.Abs(Quaternion.Dot(v.Rot,pierBerth.BoatRot))>.999f,"small hull moored at pier with berth rotation");
             Assert(owner.SupportVesselId==hull&&passenger.SupportVesselId==hull&&owner.SupportPos==local&&passenger.SupportPos==local2,"both passengers kept deck coordinates");
             Assert(cargo.VesselId==hull&&cargo.LocalPos==new Vector3(3,1,1)&&cargo.OwnerPlayerId==passengerId,"cargo unchanged");
             Assert(host.ApplyAdminPlayerMove(p).Applied&&v.Generation==generation+1,"lost ACK does not repeat");
@@ -56,9 +62,64 @@ internal static partial class Program
         }
         using var reopened=new WorldServerHost(world,new NullTransport(),cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
         var moved=reopened.Database.Vessels[hull];
-        Assert(moved.RealPos==dest&&moved.Generation==generation+1&&reopened.Database.Players[ownerId].SupportVesselId==hull&&
+        Assert(moved.RealPos==dest&&moved.Generation==generation+1&&moved.NeedsInitialDockMooring&&!moved.AnchorSet&&
+            reopened.Database.Players[ownerId].SupportVesselId==hull&&
             reopened.Database.Players[passengerId].SupportPos==local2&&reopened.Database.Items[8994].VesselId==hull&&
-            EconomyEngine.FindAdminReceipt(reopened.Database,op.ToString("N"))!=null,"crash replay one complete relocation and receipt");
+            EconomyEngine.FindAdminReceipt(reopened.Database,op.ToString("N"))!=null,"crash replay one complete relocation and pier mooring state");
+        // Large hull (Jong #70) falls back to anchorage while pier-only ports (Chronos #21) remain eligible for fitting hulls.
+        var bigOwner=reopened.Database.GetOrCreatePlayer(Guid.NewGuid(),"Big owner","");
+        bigOwner.HasCompletedInitialSpawn=true;bigOwner.SupportKind=SupportAnchorKind.Shore;bigOwner.SupportPos=new Vector3(1600,3,1600);
+        var jong=reopened.Database.AddStarterVessel(103,new Vector3(1620,0,1600));jong.PrefabIndex=70;
+        jong.OwnerCrewId=bigOwner.CrewId;jong.OriginalOwnerPlayerId=bigOwner.PlayerId;
+        int anchoragePort=reopened.Ports.GetAllPorts().First(p=>reopened.Ports.HasSurveyedAnchorage(p.PortIndex)).PortIndex;
+        var jongPlan=reopened.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=bigOwner.PlayerId,VesselId=jong.VesselId,
+            Generation=jong.Generation,Port=anchoragePort},Guid.NewGuid());
+        Assert(jongPlan.Preview.Blocked.Length==0&&jongPlan.Preview.Impact.Contains("Ship anchored at destination.")&&
+            string.Equals((string)jongPlan.Reply["resolvedPlacement"],"anchorage",StringComparison.Ordinal)&&
+            reopened.ApplyAdminPlayerMove(jongPlan).Applied&&!jong.NeedsInitialDockMooring&&jong.AnchorSet,
+            "Jong player+vessel move falls back to harbour anchorage");
+        var chronosOwner=reopened.Database.GetOrCreatePlayer(Guid.NewGuid(),"Chronos owner","");
+        chronosOwner.HasCompletedInitialSpawn=true;chronosOwner.SupportKind=SupportAnchorKind.Shore;chronosOwner.SupportPos=new Vector3(1700,3,1700);
+        var chronosBoat=reopened.Database.AddStarterVessel(104,new Vector3(1720,0,1700));chronosBoat.PrefabIndex=40;
+        chronosBoat.OwnerCrewId=chronosOwner.CrewId;chronosBoat.OriginalOwnerPlayerId=chronosOwner.PlayerId;
+        var chronosPlan=reopened.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=chronosOwner.PlayerId,VesselId=chronosBoat.VesselId,
+            Generation=chronosBoat.Generation,Port=21},Guid.NewGuid());
+        Assert(chronosPlan.Preview.Blocked.Length==0&&string.Equals((string)chronosPlan.Reply["resolvedPlacement"],"pier",StringComparison.Ordinal)&&
+            reopened.ApplyAdminPlayerMove(chronosPlan).Applied&&chronosBoat.NeedsInitialDockMooring&&!chronosBoat.AnchorSet,
+            "pier-only port (Chronos) is allowed for fitting hulls in player+vessel move");
+
+        // NearPlayerId for a large Jong near pier-only Chronos (#21) must skip Chronos and pick nearest anchorage port.
+        var nearChronos=reopened.Database.GetOrCreatePlayer(Guid.NewGuid(),"Near Chronos","");
+        nearChronos.HasCompletedInitialSpawn=true;nearChronos.SupportKind=SupportAnchorKind.Shore;
+        Assert(reopened.Ports.TryGetPort(21,out var chronosEntry),"Chronos entry exists");
+        nearChronos.SupportPos=new Vector3(chronosEntry.X,2f,chronosEntry.Z);
+        var jongNearChronos=reopened.PrepareAdminPlayerMove(new AdminPlayerMoveTarget{PlayerId=bigOwner.PlayerId,VesselId=jong.VesselId,
+            Generation=jong.Generation,Port=-1,NearPlayerId=nearChronos.PlayerId},Guid.NewGuid());
+        Assert(jongNearChronos.Preview.Blocked.Length==0&&jongNearChronos.Facts.Port!=21&&
+            reopened.Ports.HasAnySurveyedAnchorage(jongNearChronos.Facts.Port)&&jongNearChronos.Facts.UsedPierBerth==false,
+            "NearPlayerId for Jong near pier-only Chronos must pick nearest anchorage port");
+
+        // Legacy APVM1 WAL records without the optional trailing pier byte remain readable alongside tagged records.
+        byte[] EncodeFacts(bool? pierFlag)
+        {
+            var sample=new AdminPlayerVesselMoveFacts{Operation=Guid.NewGuid(),Fingerprint=Convert.ToBase64String(new byte[32]),
+                Selected=bigOwner.PlayerId,Vessel=jong.VesselId,Generation=jong.Generation,Boat=jong.BoatIndex,Port=21,
+                Scene="Aestrin",Berth=chronosBoat.RealPos,Shore=new Vector3(chronosEntry.X,2f,chronosEntry.Z),
+                Rotation=Quaternion.identity,Riders=Array.Empty<Guid>(),UsedPierBerth=pierFlag};
+            using var ms=new MemoryStream();
+            using(var bw=new BinaryWriter(ms,System.Text.Encoding.UTF8,true))sample.Write(bw);
+            return ms.ToArray();
+        }
+        using(var brLegacy=new BinaryReader(new MemoryStream(EncodeFacts(null))))
+            Assert(AdminPlayerVesselMoveFacts.Read(brLegacy).UsedPierBerth==null,"legacy APVM1 facts decode with null UsedPierBerth");
+        using(var brTagged=new BinaryReader(new MemoryStream(EncodeFacts(true))))
+            Assert(AdminPlayerVesselMoveFacts.Read(brTagged).UsedPierBerth==true,"tagged APVM1 facts preserve UsedPierBerth=true");
+        byte[] corruptTrailing=EncodeFacts(true);
+        corruptTrailing[corruptTrailing.Length-1]=2;
+        bool rejectedCorruptTrailing=false;
+        try{using var brBad=new BinaryReader(new MemoryStream(corruptTrailing));AdminPlayerVesselMoveFacts.Read(brBad);}
+        catch(InvalidDataException){rejectedCorruptTrailing=true;}
+        Assert(rejectedCorruptTrailing,"APVM1 facts must reject non-boolean trailing byte (>1)");
         var away=reopened.Database.GetOrCreatePlayer(Guid.NewGuid(),"Away owner","");
         away.HasCompletedInitialSpawn=true;away.SupportKind=SupportAnchorKind.Shore;away.SupportPos=new Vector3(1500,3,1500);
         var other=reopened.Database.AddStarterVessel(102,new Vector3(1530,0,1500));other.PrefabIndex=10;

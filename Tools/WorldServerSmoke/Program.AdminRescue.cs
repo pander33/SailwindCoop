@@ -32,6 +32,7 @@ internal static partial class Program
         var host = new WorldServerHost(world, wire, cfg);
         var db = host.Database;
         var v = db.AddStarterVessel(40, new Vector3(7079, -32.57f, 38113));
+        Guid otherId = Guid.Empty;
         try
         {
             var ports = (List<Row>)host.RunPanelRpc(new Row { ["mode"] = "list", ["entity"] = "vessel" })["ports"];
@@ -44,7 +45,8 @@ internal static partial class Program
             Assert((string)preview["resolvedPlacement"] == "pier", "Sunspire pier");
             RescueApply(host, req, preview);
             Assert(v.RealPos == dock.Pos && Math.Abs(Quaternion.Dot(v.Rot, dock.Rot)) > .999f &&
-                (int)host.RunPanelRpc(req)["berthIndex"] == 0, "pier rotation and self exclusion");
+                v.NeedsInitialDockMooring && !v.AnchorSet && v.AnchorLength == 0f &&
+                (int)host.RunPanelRpc(req)["berthIndex"] == 0, "pier rotation, mooring flags and self exclusion");
             foreach (var b in host.Ports.GetAllBerthsForPort(16))
                 db.AddStarterVessel(10, b.Pos + Vector3.right * 9);
             v.PrefabIndex = 50;
@@ -79,24 +81,49 @@ internal static partial class Program
             Assert((WorldServerHost.ExtractLevelYaw(new Quaternion(.5f,.5f,-.5f,.5f)) * Vector3.forward -
                 Vector3.right).sqrMagnitude < .0001f, "vertical forward uses right axis");
             var other = db.Vessels.Values.First(b => b != v);
+            otherId = other.VesselId;
             req = RescueRequest(v.VesselId, "teleport", new Row { ["x"] = other.RealPos.x, ["z"] = other.RealPos.z });
             var conflict = host.RunPanelRpc(req);
             Assert(((string[])conflict["blocked"]).Contains("occupied") && (double)conflict["conflictDistanceMeters"] == 0,
                 "teleport collision");
             req["target"] = new Row { ["x"] = 240000, ["z"] = 100, ["yawDeg"] = 180 };
             RescueApply(host, req, host.RunPanelRpc(req));
-            Assert(wire.Sent.Count(p => p.Msg is VesselLifecycleStateMsg m && m.VesselId == v.VesselId &&
-                m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.Manifest != null) == 2 &&
-                v.SuppressPoseUpdatesUntilLogicMs > 0, "refloat and teleport notify live observers");
+            Assert(!v.NeedsInitialDockMooring && v.AnchorSet &&
+                wire.Sent.Count(p => p.Msg is VesselLifecycleStateMsg m && m.VesselId == v.VesselId &&
+                    m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && !m.UsedPierBerth && m.Manifest != null) == 2 &&
+                v.SuppressPoseUpdatesUntilLogicMs > 0, "refloat and teleport notify live observers with UsedPierBerth=false");
+
+            var otherPierReq = RescueRequest(other.VesselId, "recover", new Row { ["placement"] = "pier", ["portId"] = 21 });
+            var otherPierPrev = host.RunPanelRpc(otherPierReq);
+            Assert((string)otherPierPrev["resolvedPlacement"] == "pier", "other Chronos pier preview");
+            RescueApply(host, otherPierReq, otherPierPrev);
+            Assert(other.NeedsInitialDockMooring && !other.AnchorSet && other.AnchorLength == 0f &&
+                wire.Sent.Any(p => p.Msg is VesselLifecycleStateMsg m && m.VesselId == other.VesselId &&
+                    m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.UsedPierBerth &&
+                    m.DestinationPortIndex == 21 && m.Manifest != null && m.Manifest.NeedsInitialDockMooring &&
+                    m.Manifest.Anchor != null && !m.Manifest.Anchor.Set),
+                "admin pier recover notifies live observers with UsedPierBerth=true and anchor stowed");
+
+            // Admin restore with placement="pier" also clears anchor and sets NeedsInitialDockMooring.
+            other.StorageKind = 1;
+            var restorePierReq = RescueRequest(other.VesselId, "restore", new Row { ["placement"] = "pier", ["portId"] = 21 });
+            var restorePierPrev = host.RunPanelRpc(restorePierReq);
+            Assert((string)restorePierPrev["resolvedPlacement"] == "pier", "other Chronos pier restore preview");
+            RescueApply(host, restorePierReq, restorePierPrev);
+            Assert(!other.IsStored && other.NeedsInitialDockMooring && !other.AnchorSet && other.AnchorLength == 0f,
+                "admin pier restore clears storage, stows anchor, and sets NeedsInitialDockMooring");
+
             host.Economy.CommitAdminVessel(other, "repair", Guid.NewGuid().ToString("N"),
                 Convert.ToBase64String(new byte[32]), "", default, default, 123);
         }
         finally { host.SimulateCrashDispose(); }
         using var replay = new WorldServerHost(world, new NullTransport(), cfg);
         var saved = replay.Database.Vessels[v.VesselId];
-        Assert(replay.ReplayedWalRecords >= 2 && saved.RealPos.x == 240000 &&
+        var savedPier = replay.Database.Vessels[otherId];
+        Assert(replay.ReplayedWalRecords >= 2 && saved.RealPos.x == 240000 && !saved.NeedsInitialDockMooring && saved.AnchorSet &&
+            savedPier.NeedsInitialDockMooring && !savedPier.AnchorSet && savedPier.AnchorLength == 0f &&
             (saved.Rot * Vector3.forward + Vector3.forward).sqrMagnitude < .0001f &&
-            saved.Generation == v.Generation && saved.AdminOperation == v.AdminOperation, "legacy + V2 journal replay");
+            saved.Generation == v.Generation && saved.AdminOperation == v.AdminOperation, "legacy + V2 journal replay preserves pier and anchorage flags");
     }
 
     private static void TestRescueItems(string root)

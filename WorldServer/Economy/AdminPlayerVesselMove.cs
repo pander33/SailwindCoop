@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         internal Vector3 Berth, Shore;
         internal Quaternion Rotation;
         internal Guid[] Riders=Array.Empty<Guid>(); // stable canonical vessel anchors; preserve exact local poses
+        internal bool? UsedPierBerth;
 
         internal void Write(BinaryWriter w)
         {
@@ -26,6 +27,7 @@ namespace SailwindCoop.WorldServer
             void Vec(Vector3 v){w.Write(v.x);w.Write(v.y);w.Write(v.z);}
             Vec(Berth);Vec(Shore);w.Write(Rotation.x);w.Write(Rotation.y);w.Write(Rotation.z);w.Write(Rotation.w);
             w.Write(Riders.Length);foreach(var id in Riders)w.Write(id.ToByteArray());
+            if(UsedPierBerth.HasValue)w.Write(UsedPierBerth.Value);
         }
         internal static AdminPlayerVesselMoveFacts Read(BinaryReader r)
         {
@@ -37,6 +39,12 @@ namespace SailwindCoop.WorldServer
             int n=r.ReadInt32();
             if(n<0||n>(r.BaseStream.Length-r.BaseStream.Position)/16)throw Bad();
             f.Riders=new Guid[n];for(int i=0;i<n;i++)f.Riders[i]=Id();
+            if(r.BaseStream.Position<r.BaseStream.Length)
+            {
+                byte b=r.ReadByte();
+                if(b>1)throw Bad();
+                f.UsedPierBerth=b!=0;
+            }
             if(r.BaseStream.Position!=r.BaseStream.Length)throw Bad();
             return f;
         }
@@ -99,7 +107,11 @@ namespace SailwindCoop.WorldServer
             // Existing committed hull/cargo identities and condition are retained.
             vessel.Generation=f.Generation+1;
             vessel.LastCheckpointTick=0L;
-            VesselSpawnService.ApplySpawnPlacement(vessel,new VesselSpawnPlan(f.Berth,f.Rotation,true,.35f,false,false,f.Port));
+            bool pier=f.UsedPierBerth??false;
+            WorldDatabase.StarterPierBerth pierBerth=default;
+            bool identified=pier&&VesselSpawnService.TryIdentifyPierBerth(f.Berth,out pierBerth,Ports?.ExtraBerths);
+            VesselSpawnService.ApplySpawnPlacement(vessel,new VesselSpawnPlan(f.Berth,f.Rotation,!pier,
+                pier?0f:VesselSpawnService.DefaultAnchorageAnchorLength,pier,pier,f.Port,identified?pierBerth:default));
             foreach(var other in _db.Vessels.Values)
                 if(other!=vessel&&other.Moorings.RemoveAll(m=>VesselRecoveryPlanner.IsIncomingMooring(m,f.Boat))>0)other.Generation++;
             foreach(var id in f.Riders)

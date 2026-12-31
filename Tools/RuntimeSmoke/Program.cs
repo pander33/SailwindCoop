@@ -2134,6 +2134,73 @@ internal static partial class Program
                 Assert(retries == 2 && applied == "Moor", "dock target lost, repeated or blocked by another rope");
                 Assert(!other.Receive(0, 0, 7, "snapshot"), "another rope lost its pending request");
             });
+            Test("relocation mooring policy keeps surveyed server pier anchor stowed while retry is pending", () => {
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: true,
+                    identifiedServerBerth: true, mooredAtServerBerth: false, hasPendingServerRetry: true) ==
+                    RelocationMooringOutcome.KeepAnchorStowed,
+                    "pending surveyed pier mooring retry must keep anchor stowed and skip RecoveryPort Berth 0");
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: true,
+                    identifiedServerBerth: true, mooredAtServerBerth: true, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.KeepAnchorStowed,
+                    "already moored surveyed pier keeps anchor stowed");
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: true,
+                    identifiedServerBerth: true, mooredAtServerBerth: false, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.DropFallbackAnchor,
+                    "surveyed server berth without mooring or retry drops fallback anchor instead of wrong RecoveryPort Berth 0");
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: false,
+                    identifiedServerBerth: false, mooredAtServerBerth: false, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.TryRecoveryPortFallback,
+                    "offline recovery may still use RecoveryPort bollards");
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: true, hasRopes: true, connected: true,
+                    identifiedServerBerth: false, mooredAtServerBerth: false, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.TryRecoveryPortFallback,
+                    "unsurveyed mod port may still fall back to in-range RecoveryPort bollards");
+                Assert(VesselRelocationMooringPolicy.Resolve(usePier: false, hasRopes: true, connected: true,
+                    identifiedServerBerth: true, mooredAtServerBerth: false, hasPendingServerRetry: false) ==
+                    RelocationMooringOutcome.ApplyRequestedAnchor,
+                    "anchorage relocation applies authoritative anchor state");
+                Assert(VesselRelocationMooringPolicy.IsRecoveryPortBollardInRange(20f * 20f) &&
+                    !VesselRelocationMooringPolicy.IsRecoveryPortBollardInRange(25f * 25f),
+                    "RecoveryPort fallback bollard distance guard rejects distant Berth 0 bollards");
+
+                using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+                {
+                    MethodDefinition Find(string typeName, string methodName) => plugin.MainModule.Types
+                        .Single(t => t.Name == typeName).Methods.Single(m => m.Name == methodName);
+                    bool Calls(MethodDefinition m, string callee) =>
+                        m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == callee);
+
+                    var tickInWorld = Find("VesselHandoverClient", "TickInWorld");
+                    var takeoverMoorings = Find("VesselHandoverClient", "ApplyTakeoverMoorings");
+                    var captureCheckpoint = Find("BubbleClientController", "CaptureCheckpoint");
+                    var finishMooring = Find("VesselRelocationRunner", "FinishMooring");
+                    Assert(Calls(tickInWorld, "IsRelocatingBoat"),
+                        "VesselHandoverClient.TickInWorld must defer promotion while a vessel relocation is active");
+                    Assert(Calls(takeoverMoorings, "ClearNeedsInitialDockMooring"),
+                        "VesselHandoverClient.ApplyTakeoverMoorings must clear stale NeedsInitialDockMooring once sailed away");
+                    Assert(Calls(captureCheckpoint, "IsRelocatingBoat") && Calls(captureCheckpoint, "HasPendingInitialOrHandoverMooring"),
+                        "BubbleClientController.CaptureCheckpoint must skip vessels with active relocation or pending dock mooring");
+                    Assert(Calls(finishMooring, "Resolve") && Calls(finishMooring, "IsRecoveryPortBollardInRange"),
+                        "VesselRelocationRunner.FinishMooring must route through VesselRelocationMooringPolicy");
+
+                    var npcApply = Find("NpcBoatPatches", "Apply");
+                    var patchUpdateKinematic = Find("NpcBoatPatches", "TryPatchUpdateKinematic");
+                    var preUpdateKinematic = Find("NpcBoatPatches", "PreUpdateKinematic");
+                    var postUpdateKinematic = Find("NpcBoatPatches", "PostUpdateKinematic");
+                    Assert(Calls(npcApply, "TryPatchUpdateKinematic") &&
+                        patchUpdateKinematic.Body.Instructions.Any(i => i.Operand as string == "PreUpdateKinematic") &&
+                        patchUpdateKinematic.Body.Instructions.Any(i => i.Operand as string == "PostUpdateKinematic"),
+                        "NpcBoatPatches.Apply must patch both PreUpdateKinematic and PostUpdateKinematic unconditionally");
+                    Assert(preUpdateKinematic.Parameters.Any(p => p.Name == "__state" && p.IsOut) &&
+                        postUpdateKinematic.Parameters.Any(p => p.Name == "__state") &&
+                        Calls(postUpdateKinematic, "RebindForBody"),
+                        "NpcBoatPatches UpdateKinematic hooks must pass per-call __state and rebind mooring springs on unfreeze");
+
+                    var applyInitialDock = Find("MooringSync", "ApplyInitialStarterDockMooring");
+                    Assert(Calls(applyInitialDock, "FinishPostAttachPhysics"),
+                        "MooringSync.ApplyInitialStarterDockMooring immediate-attach path must clear BoatHorizon cooldown or rebind springs");
+                }
+            });
             Test("repeating patch faults use log budget", () => {
                 var sink = new ManualLogSource("RuntimeSmoke"); int lines = 0;
                 sink.LogEvent += (sender, e) => lines++;

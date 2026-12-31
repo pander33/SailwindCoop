@@ -409,28 +409,52 @@ namespace SailwindCoop.WorldServer
         public static bool TryFindFreePierBerth(WorldDatabase db, int portIndex,
             out WorldDatabase.StarterPierBerth berth, Vector3? avoidShowcasePos = null,
             float avoidRadius = 0f, PortCatalogService portCatalog = null,
-            Guid excludeVesselId = default, float clearanceMeters = 0f)
+            Guid excludeVesselId = default, float clearanceMeters = 0f,
+            VesselCatalogService vesselCatalog = null)
             => TryFindFreePierBerthForAdmin(db, portIndex, out berth, out _, out _, excludeVesselId,
-                clearanceMeters, portCatalog, avoidShowcasePos, avoidRadius);
+                clearanceMeters, portCatalog, avoidShowcasePos, avoidRadius, vesselCatalog);
+
+        internal static float PierOccupancyRadiusForClearance(float clearanceMeters) =>
+            clearanceMeters > 18.5f ? 14f : PierBerthOccupancyRadius;
+
+        internal static bool TryGetUnownedStarterShowcasePos(WorldDatabase db, int portIndex, out Vector3 showcasePos)
+        {
+            showcasePos = Vector3.zero;
+            if (db == null) return false;
+            ushort starterBoatIndex;
+            WorldDatabase.StarterPierBerth[] starterBerths;
+            if (portIndex == 2) { starterBoatIndex = 10; starterBerths = NeverdinBerths; }
+            else if (portIndex == 11) { starterBoatIndex = 90; starterBerths = CrabBeachBerths; }
+            else if (portIndex == 18) { starterBoatIndex = 40; starterBerths = SirenSongBerths; }
+            else return false;
+            if (starterBerths == null || starterBerths.Length == 0 || db.VesselByBoatIndex.ContainsKey(starterBoatIndex))
+                return false;
+            showcasePos = starterBerths[0].BoatPos;
+            return true;
+        }
 
         internal static bool TryFindFreePierBerthForAdmin(WorldDatabase db, int portIndex,
             out WorldDatabase.StarterPierBerth berth, out int berthIndex, out string unavailableReason,
             Guid excludeVesselId, float clearanceMeters, PortCatalogService portCatalog,
-            Vector3? avoidShowcasePos = null, float avoidRadius = 0f)
+            Vector3? avoidShowcasePos = null, float avoidRadius = 0f,
+            VesselCatalogService vesselCatalog = null)
         {
             berth = default;
             berthIndex = -1;
             unavailableReason = clearanceMeters > 23f ? "pier_too_small" : "pier_occupied";
             if (db == null || clearanceMeters > 23f) return false;
 
-            float radius = clearanceMeters > 18.5f ? 14f : PierBerthOccupancyRadius;
+            float radius = PierOccupancyRadiusForClearance(clearanceMeters);
+            float effectiveAvoid = avoidShowcasePos.HasValue && avoidRadius > 0f
+                ? Math.Max(avoidRadius, radius)
+                : 0f;
             var berths = portCatalog?.GetAllBerthsForPort(portIndex) ?? GetAllSurveyedBerths(portIndex);
             for (int i = 0; i < berths.Count; i++)
             {
                 Vector3 candidate = berths[i].Pos;
-                if (avoidShowcasePos.HasValue && avoidRadius > 0 &&
-                    HorizontalDistSq(avoidShowcasePos.Value, candidate) < avoidRadius * avoidRadius) continue;
-                if (IsPoseOccupied(db, candidate, radius * radius, excludeVesselId)) continue;
+                if (effectiveAvoid > 0f &&
+                    HorizontalDistSq(avoidShowcasePos.Value, candidate) < effectiveAvoid * effectiveAvoid) continue;
+                if (IsPierPoseOccupied(db, candidate, radius, excludeVesselId, vesselCatalog)) continue;
                 berthIndex = i;
                 berth = berths[i].ToBerth();
                 unavailableReason = "";
@@ -746,8 +770,9 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>
-        /// Plans an anchored harbour recovery or admin restore at a specific port.
-        /// Uses surveyed harbour anchorage whenever the port has one.
+        /// Plans a harbour recovery or teleport at a specific port.
+        /// Prefers a free surveyed pier berth (moored, anchor stowed) whenever the hull fits;
+        /// falls back to the surveyed harbour anchorage (anchored), then clear water near the port.
         /// </summary>
         public static VesselSpawnPlan PlanRecoveryAnchorage(
             WorldDatabase db,
@@ -761,7 +786,29 @@ namespace SailwindCoop.WorldServer
         {
             float clearance = GetHullAnchorageClearance(prefabIndex, vesselCatalog);
             Quaternion safeRot = NormalizeOrIdentity(rot);
-            if (TryFindSurveyedAnchoragePose(db, port.PortIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot, excludeVesselId: excludeVesselId, portCatalog: portCatalog, vesselCatalog: vesselCatalog))
+
+            // 1. Free surveyed pier berth first (avoiding unowned FOR SALE starter showcase hull on Berth 0).
+            Vector3? avoidShowcase = TryGetUnownedStarterShowcasePos(db, port.PortIndex, out Vector3 showcasePos)
+                ? (Vector3?)showcasePos
+                : null;
+            float avoidRadius = avoidShowcase.HasValue ? Math.Max(PierBerthOccupancyRadius, 7.5f) : 0f;
+            if (TryFindFreePierBerthForAdmin(db, port.PortIndex, out WorldDatabase.StarterPierBerth pierBerth,
+                    out _, out _, excludeVesselId, clearance, portCatalog, avoidShowcase, avoidRadius, vesselCatalog))
+            {
+                return new VesselSpawnPlan(
+                    pierBerth.BoatPos,
+                    pierBerth.BoatRot,
+                    anchorSet: false,
+                    anchorLength: 0f,
+                    needsInitialDockMooring: true,
+                    usedPierBerth: true,
+                    portIndex: port.PortIndex,
+                    pierBerth: pierBerth);
+            }
+
+            // 2. Surveyed open-water harbour anchorage when pier berths are full, absent, or hull is too large.
+            if (TryFindSurveyedAnchoragePose(db, port.PortIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot,
+                    avoidPos: avoidShowcase, excludeVesselId: excludeVesselId, portCatalog: portCatalog, vesselCatalog: vesselCatalog))
             {
                 return new VesselSpawnPlan(
                     anchoragePos,
@@ -773,45 +820,15 @@ namespace SailwindCoop.WorldServer
                     portIndex: port.PortIndex);
             }
 
-            // Ports without an anchorage grid in port-berths.json still have surveyed water berths;
-            // prefer a free berth (moored at dock) or clear water around it rather than raw land portPos.
-            WorldDatabase.StarterPierBerth[] portBerths = null;
-            if (portCatalog != null)
+            // 3. Ports without an anchorage grid: fall back to clear water near their surveyed berth if available.
+            IReadOnlyList<PierBerthSpec> allBerths = portCatalog?.GetAllBerthsForPort(port.PortIndex) ?? GetAllSurveyedBerths(port.PortIndex);
+            if (allBerths != null && allBerths.Count > 0)
             {
-                IReadOnlyList<PierBerthSpec> catalogBerths = portCatalog.GetBerthsForPort(port.PortIndex);
-                if (catalogBerths != null && catalogBerths.Count > 0)
-                {
-                    portBerths = new WorldDatabase.StarterPierBerth[catalogBerths.Count];
-                    for (int i = 0; i < catalogBerths.Count; i++)
-                        portBerths[i] = catalogBerths[i].ToBerth();
-                }
-            }
-            if (portBerths == null || portBerths.Length == 0)
-                portBerths = GetAllPortPierBerths(port.PortIndex);
-
-            if (portBerths.Length > 0)
-            {
-                float occSq = PierBerthOccupancyRadius * PierBerthOccupancyRadius;
-                for (int i = 0; i < portBerths.Length; i++)
-                {
-                    if (!IsPoseOccupied(db, portBerths[i].BoatPos, occSq, excludeVesselId))
-                    {
-                        return new VesselSpawnPlan(
-                            portBerths[i].BoatPos,
-                            portBerths[i].BoatRot,
-                            anchorSet: false,
-                            anchorLength: 0f,
-                            needsInitialDockMooring: true,
-                            usedPierBerth: true,
-                            portIndex: port.PortIndex,
-                            pierBerth: portBerths[i]);
-                    }
-                }
-                Vector3 waterAnchor = new Vector3(portBerths[0].BoatPos.x, portBerths[0].BoatPos.y, portBerths[0].BoatPos.z);
-                Vector3 clearNearBerth = FindClearBerthNear(db, waterAnchor, clearance, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
+                Vector3 waterAnchor = allBerths[0].Pos;
+                Vector3 clearNearBerth = FindClearBerthNear(db, waterAnchor, clearance, avoidPos: avoidShowcase, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
                 return new VesselSpawnPlan(
                     clearNearBerth,
-                    safeRot == Quaternion.identity ? portBerths[0].BoatRot : safeRot,
+                    safeRot == Quaternion.identity ? allBerths[0].Rot : safeRot,
                     anchorSet: true,
                     anchorLength: DefaultAnchorageAnchorLength,
                     needsInitialDockMooring: false,
@@ -933,7 +950,8 @@ namespace SailwindCoop.WorldServer
             // 1. Surveyed pier berth first (same for starter and purchased vessels).
             if (allowPierBerth && portIndex >= 0 &&
                 TryFindFreePierBerth(db, portIndex, out WorldDatabase.StarterPierBerth pierBerth,
-                    avoidShowcasePos, avoidShowcasePos.HasValue ? Math.Max(PierBerthOccupancyRadius, 7.5f) : 0f, portCatalog: portCatalog))
+                    avoidShowcasePos, avoidShowcasePos.HasValue ? Math.Max(PierBerthOccupancyRadius, 7.5f) : 0f,
+                    portCatalog: portCatalog, vesselCatalog: vesselCatalog))
             {
                 return new VesselSpawnPlan(
                     pierBerth.BoatPos,
@@ -1015,13 +1033,16 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool IsPoseOccupied(WorldDatabase db, Vector3 candidate, float clearanceSq, Guid excludeVesselId = default)
+        private static bool IsPierPoseOccupied(WorldDatabase db, Vector3 candidate, float incomingRadius,
+            Guid excludeVesselId = default, VesselCatalogService vesselCatalog = null)
         {
             if (db == null) return false;
             foreach (var v in db.Vessels.Values)
             {
                 if (v == null || v.IsStored || (excludeVesselId != Guid.Empty && v.VesselId == excludeVesselId)) continue;
-                if (HorizontalDistSq(v.RealPos, candidate) < clearanceSq)
+                float existingRadius = PierOccupancyRadiusForClearance(GetHullAnchorageClearance(v.PrefabIndex, vesselCatalog));
+                float required = Math.Max(incomingRadius, existingRadius);
+                if (HorizontalDistSq(v.RealPos, candidate) < required * required)
                     return true;
             }
             return false;

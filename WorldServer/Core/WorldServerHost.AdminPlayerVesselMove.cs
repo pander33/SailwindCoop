@@ -77,6 +77,7 @@ namespace SailwindCoop.WorldServer
 
             PortCatalogEntry port;
             int portId=t.Port;
+            bool canUsePier=VesselCatalog.GetHullAnchorageClearance(v.PrefabIndex)<=23f;
             if(t.NearPlayerId!=Guid.Empty)
             {
                 if(!Database.Players.TryGetValue(t.NearPlayerId,out var near)||!TryPlayerRealPos(Database,this,near,out var nearPos))
@@ -84,26 +85,30 @@ namespace SailwindCoop.WorldServer
                 var nearSessions=RosterSessions(near.PlayerId);
                 if(nearSessions.Length>0&&(nearSessions.Length!=1||!SupportFreshPose(nearSessions[0])||PanelPlacementBlock(nearSessions[0])!=null))
                     return Block("Destination player is not settled.");
-                var ports=Ports.GetAllPorts().Where(x=>Ports.HasSurveyedAnchorage(x.PortIndex)).
+                var ports=Ports.GetAllPorts().Where(x=>canUsePier?(Ports.HasAnySurveyedBerth(x.PortIndex)||Ports.HasAnySurveyedAnchorage(x.PortIndex)):Ports.HasAnySurveyedAnchorage(x.PortIndex)).
                     OrderBy(x=>(new Vector3(x.X,0,x.Z)-new Vector3(nearPos.x,0,nearPos.z)).sqrMagnitude).ThenBy(x=>x.PortIndex).ToArray();
                 if(ports.Length==0)return Block("No surveyed anchorage.");
                 portId=ports[0].PortIndex;
             }
-            if(portId<0||portId>short.MaxValue||!Ports.TryGetPort(portId,out port)||!Ports.HasSurveyedAnchorage(portId))
+            if(portId<0||portId>short.MaxValue||!Ports.TryGetPort(portId,out port)||!(Ports.HasAnySurveyedBerth(portId)||Ports.HasAnySurveyedAnchorage(portId)))
                 return Block("Select a surveyed harbour.");
             var shore=ResolvePortPierDropPos(Ports,port);
             if(!stays)
             {
-                var dock=Ports.GetBerthsForPort(portId).Select(x=>x.ToBerth().PlayerDockPos).FirstOrDefault(x=>x!=Vector3.zero&&IsReasonablePos(x));
+                var dock=Ports.GetAllBerthsForPort(portId).Select(x=>x.ToBerth().PlayerDockPos).FirstOrDefault(x=>x!=Vector3.zero&&IsReasonablePos(x));
                 if(dock==Vector3.zero)return Block("This harbour has no verified player dock.");
                 shore=dock+Vector3.up*.5f;
             }
             if(!IsFinite(shore))return Block("Shore position unavailable.");
-            var preview=VesselAdmin(Database,this,new Row{["mode"]="preview",["action"]="recover",["id"]=v.VesselId.ToString("N"),["port"]=portId},
-                previewRidersMayTravel:true);
+            var preview=VesselAdmin(Database,this,new Row{["mode"]="preview",["action"]="recover",["id"]=v.VesselId.ToString("N"),["port"]=portId,
+                ["target"]=new Row{["placement"]="pier"}},previewRidersMayTravel:true);
             var blocked=RosterBlockers(preview);if(blocked.Length!=0)return Block(string.Join(", ",blocked));
             float Number(string k)=>Convert.ToSingle(preview[k],System.Globalization.CultureInfo.InvariantCulture);
             var berth=new Vector3(Number("berthX"),Number("berthY"),Number("berthZ"));
+            Quaternion targetRot=Quaternion.identity;
+            if(preview.TryGetValue("targetRot",out object rotRaw)&&rotRaw is float[] rotArr&&rotArr.Length==4)
+                targetRot=WorldPortCatalog.NormalizeOrIdentity(new Quaternion(rotArr[0],rotArr[1],rotArr[2],rotArr[3]));
+            bool mooredAtPier=string.Equals(Field(preview,"resolvedPlacement"),"pier",StringComparison.Ordinal);
             var riders=new List<PlayerRecord>();
             foreach(var q in Database.Players.Values)
             {
@@ -144,7 +149,7 @@ namespace SailwindCoop.WorldServer
             // pending trade, handover, dice, native fixtures and every mooring dependency.
             var f=new AdminPlayerVesselMoveFacts{Operation=op,Selected=t.PlayerId,Vessel=v.VesselId,Boat=v.BoatIndex,Generation=v.Generation,
                 Port=(short)portId,Scene=port.Region==1?"Emerald":port.Region==2?"Aestrin":"AlAnkh",
-                Shore=shore,Berth=berth,Rotation=Quaternion.identity,Riders=riders.Select(q=>q.PlayerId).ToArray()};
+                Shore=shore,Berth=berth,Rotation=targetRot,Riders=riders.Select(q=>q.PlayerId).ToArray(),UsedPierBerth=mooredAtPier};
             f.Fingerprint=ComputeSha256Fingerprint(new Row{["world"]=Database.WorldId,["epoch"]=Database.WorldEpoch,["action"]=AdminPlayerMoveWire.Action,
                 ["selected"]=t.PlayerId.ToString("N"),["ship"]=v.VesselId.ToString("N"),["near"]=t.NearPlayerId.ToString("N"),["vesselPlan"]=Field(preview,"fingerprint"),
                 ["shore"]=new[]{shore.x,shore.y,shore.z},["producer"]=p.Producer==null?"":RosterSessionFence(p.Producer.PlayerId),["participants"]=involved.Select(q=>q.PlayerId.ToString("N")+"/"+RosterPlayerFence(q)+"/"+RosterSessionFence(q.PlayerId)).ToArray()});
@@ -155,11 +160,13 @@ namespace SailwindCoop.WorldServer
                 "\nPort "+portId+" "+RosterText(port.Name,40)+"\n"+(stays?"Selected player stays aboard.":"Selected player lands ashore.")+
                 "\nPassengers "+names.Length+": "+string.Join(", ",names.Take(2))+(names.Length>2?" (and others)":"")+
                 "\nCargo "+SimpleJson.GetInt(preview,"items",0)+", foreign "+SimpleJson.GetInt(preview,"foreign",0)+", missions "+SimpleJson.GetInt(preview,"missions",0)+
-                "\nMoorings in/out "+SimpleJson.GetInt(preview,"incomingMoorings",0)+"/"+SimpleJson.GetInt(preview,"outgoingMoorings",0)+" will detach. Ship anchored at destination."+
+                "\nMoorings in/out "+SimpleJson.GetInt(preview,"incomingMoorings",0)+"/"+SimpleJson.GetInt(preview,"outgoingMoorings",0)+" will detach. "+
+                (mooredAtPier?"Ship moored at pier.":"Ship anchored at destination.")+
                 "\nOwner, crew, damage, water and cargo unchanged.";
             p.Preview.Impact=RosterText(p.Preview.Impact,512);
             p.Reply=new Row{["world"]=Database.WorldId,["worldEpoch"]=Database.WorldEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture),["action"]="move.with.vessel",["player"]=PlayerRow(Database,this,selected,RosterSessions(selected.PlayerId).Length!=0),["vessel"]=preview["vessel"],
                 ["vesselId"]=v.VesselId.ToString("N"),["generation"]=v.Generation,["portId"]=portId,["portName"]=port.Name,
+                ["resolvedPlacement"]=Field(preview,"resolvedPlacement"),
                 ["passengers"]=names,["items"]=preview["items"],["foreign"]=preview["foreign"],["missions"]=preview["missions"],
                 ["incomingMoorings"]=preview["incomingMoorings"],["outgoingMoorings"]=preview["outgoingMoorings"],["stayAboard"]=stays,
                 ["online"]=RosterSessions(selected.PlayerId).Length!=0,["blocked"]=Array.Empty<string>(),["fingerprint"]=f.Fingerprint,["impact"]=p.Preview.Impact};

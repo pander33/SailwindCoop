@@ -780,7 +780,7 @@ namespace SailwindCoop.Sync
         {
             int ok = 0;
             ok += TryPatch(harmony, "DistanceCheck", nameof(PostDistanceCheck), postfix: true) ? 1 : 0;
-            ok += TryPatch(harmony, "UpdateKinematic", nameof(PreUpdateKinematic), postfix: false) ? 1 : 0;
+            ok += TryPatchUpdateKinematic(harmony) ? 1 : 0;
             ok += TryPatchType(harmony, typeof(NPCBoatController), "FixedUpdate", nameof(PreNpcFixedUpdate), postfix: false) ? 1 : 0;
             ok += TryPatchType(harmony, typeof(Sail), "FixedUpdate", nameof(PostSailFixedUpdate), postfix: true) ? 1 : 0;
 
@@ -797,7 +797,7 @@ namespace SailwindCoop.Sync
 
         internal static void ApplyTowableBoats(Harmony harmony)
         {
-            Runtime.PatchHealth.Report("Towable Boats", TryPatchLast(harmony, "UpdateKinematic", nameof(PostUpdateKinematic)) ? 1 : 0, 1);
+            Runtime.PatchHealth.Report("Towable Boats", _updateKinematicPostPatched ? 1 : 0, 1);
             ApplyTowableCloneGuards(harmony);
         }
 
@@ -931,21 +931,31 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
-        /// <summary>A postfix that runs after every other mod's postfix on the method.</summary>
-        private static bool TryPatchLast(Harmony harmony, string method, string handler)
+        private static bool _updateKinematicPostPatched;
+
+        /// <summary>
+        /// Patches <c>BoatHorizon.UpdateKinematic</c> with both our prefix and a last-priority postfix
+        /// in one Harmony call so HarmonyX shares <c>__state</c> between them and the postfix runs
+        /// unconditionally on stock Sailwind as well as after Towable Boats when present.
+        /// </summary>
+        private static bool TryPatchUpdateKinematic(Harmony harmony)
         {
             try
             {
-                var mi = AccessTools.Method(typeof(BoatHorizon), method);
+                var mi = AccessTools.Method(typeof(BoatHorizon), "UpdateKinematic");
                 if (mi == null) return false;
-                var hm = new HarmonyMethod(typeof(NpcBoatPatches).GetMethod(handler, BindingFlags.Static | BindingFlags.NonPublic))
+                var pre = new HarmonyMethod(typeof(NpcBoatPatches).GetMethod(
+                    nameof(PreUpdateKinematic), BindingFlags.Static | BindingFlags.NonPublic));
+                var post = new HarmonyMethod(typeof(NpcBoatPatches).GetMethod(
+                    nameof(PostUpdateKinematic), BindingFlags.Static | BindingFlags.NonPublic))
                     { priority = Priority.Last, after = new[] { TowableBoatsGuid } };
-                harmony.Patch(mi, postfix: hm);
+                harmony.Patch(mi, prefix: pre, postfix: post);
+                _updateKinematicPostPatched = true;
                 return true;
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[NpcBoatPatches] " + method + " (last postfix): " + e.Message);
+                Plugin.Logger.LogWarning("[NpcBoatPatches] UpdateKinematic: " + e.Message);
                 return false;
             }
         }
@@ -1267,7 +1277,7 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
-        private static void PostUpdateKinematic(BoatHorizon __instance)
+        private static void PostUpdateKinematic(BoatHorizon __instance, Rigidbody __state)
         {
             try
             {
@@ -1283,7 +1293,12 @@ namespace SailwindCoop.Sync
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
                     NpcBoatSync.Instance?.IsSlaved(parent) == true ||
                     BetterNpcBoatsCompat.IsSlaved(parent))
+                {
                     body.isKinematic = true;
+                    return;
+                }
+                if (__state == body && coop != null && coop.IsDedicatedPlaying)
+                    MooringSpringRebinder.RebindForBody(body);
             }
             catch (Exception e)
             {
@@ -1291,8 +1306,9 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool PreUpdateKinematic(BoatHorizon __instance)
+        private static bool PreUpdateKinematic(BoatHorizon __instance, out Rigidbody __state)
         {
+            __state = null;
             try
             {
                 if (__instance == null) return true;
@@ -1308,7 +1324,9 @@ namespace SailwindCoop.Sync
                 // Лодка игроков у клиента или в HorizonIdle/Staging/Far: её тело держит мод, кинематика — его.
                 var boats = coop.Boats;
                 if (rb != null && (VesselBodyHoldTable.Instance.IsHeld(rb) || MooringSync.HoldsDockBody(rb))) return false;
-                return boats == null || rb == null || !boats.DrivesBody(rb);
+                if (boats != null && rb != null && boats.DrivesBody(rb)) return false;
+                if (rb != null && rb.isKinematic) __state = rb;
+                return true;
             }
             catch (Exception e)
             {

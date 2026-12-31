@@ -203,8 +203,12 @@ internal static partial class Program
         Drain(passenger,token);
         var previousEpoch=leader.PlayerPoseEpoch;var previousGuestEpoch=passenger.PlayerPoseEpoch;transport.FailDecisionPeer=leader.SessionId;
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(token,true,local2,Quaternion.identity,null));Pump();
-        Assert(boat.Generation==gen+1&&boat.RealPos!=source&&boat.HullDamage==.4f&&boat.WaterLevel==.2f,
-            "exact streamed source cut commits once");
+        Assert(boat.Generation==gen+1&&boat.RealPos!=source&&boat.HullDamage==.4f&&boat.WaterLevel==.2f&&
+            boat.NeedsInitialDockMooring&&!boat.AnchorSet,
+            "exact streamed source cut commits once at pier berth");
+        Assert(wire.Sent.Any(q=>q.SessionId==passenger.SessionId&&q.Msg is VesselLifecycleStateMsg m&&
+            m.VesselId==boat.VesselId&&m.StayAboard&&m.UsedPierBerth),
+            "live pier move projection carries UsedPierBerth=true");
         Assert(captainRecord.SupportPos==local&&guestRecord.SupportPos==local2&&captainRecord.SupportVesselId==boat.VesselId&&
             guestRecord.SupportVesselId==boat.VesselId&&cargo.LocalPos==new Vector3(3,1,1)&&cargo.OwnerPlayerId==guestRecord.PlayerId,
             "local anchors and foreign cargo preserved");

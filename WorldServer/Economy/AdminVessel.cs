@@ -11,7 +11,8 @@ namespace SailwindCoop.WorldServer
     internal enum AdminVesselV2Flags : ushort
     {
         SetPos = 1 << 0, SetRot = 1 << 1, ZeroVelocity = 1 << 2, ClearMoorings = 1 << 3,
-        SetAnchor = 1 << 4, Drain = 1 << 5, Repair = 1 << 6, ClearStored = 1 << 7, ResetBubble = 1 << 8
+        SetAnchor = 1 << 4, Drain = 1 << 5, Repair = 1 << 6, ClearStored = 1 << 7, ResetBubble = 1 << 8,
+        ClearAnchor = 1 << 9, InitialDockMooring = 1 << 10
     }
 
     public sealed partial class EconomyEngine
@@ -80,6 +81,12 @@ namespace SailwindCoop.WorldServer
                     if (other.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == v.BoatIndex) > 0)
                         other.Generation++;
             }
+            if ((flags & AdminVesselV2Flags.ClearAnchor) != 0)
+            {
+                v.AnchorSet = false;
+                v.AnchorHeld = false;
+                v.AnchorLength = 0f;
+            }
             if ((flags & AdminVesselV2Flags.SetAnchor) != 0)
             {
                 v.AnchorSet = true;
@@ -99,7 +106,7 @@ namespace SailwindCoop.WorldServer
             {
                 v.SimState = VesselSimState.Parked;
                 v.AssignedBubbleId = 0;
-                v.NeedsInitialDockMooring = false;
+                v.NeedsInitialDockMooring = (flags & AdminVesselV2Flags.InitialDockMooring) != 0;
             }
             v.Generation++;
             v.AdminOperation = operation;

@@ -170,15 +170,19 @@ namespace SailwindCoop.WorldServer
         {
             var t=prepared.Target;
             int separator=prepared.Action.IndexOf('.');
-            return new Row
+            string action=prepared.Action.Substring(separator+1);
+            var row=new Row
             {
                 ["mode"]=mode, ["entity"]=prepared.Action.Substring(0,separator)=="players"?"player":"vessel",
-                ["action"]=prepared.Action.Substring(separator+1), ["id"]=t.Id.ToString("N"),
+                ["action"]=action, ["id"]=t.Id.ToString("N"),
                 ["port"]=t.Port,["targetCrewId"]=t.CrewId.ToString("N"),
                 ["targetOwnerPlayerId"]=t.OwnerId==Guid.Empty?"":t.OwnerId.ToString("N"),
                 ["note"]=t.Reason,["operationId"]=prepared.Operation.ToString("N"),
                 ["fingerprint"]=prepared.Fingerprint ?? "",["confirm"]=prepared.Confirmation ?? ""
             };
+            if (prepared.Action=="vessels.recover" || prepared.Action=="vessels.restore")
+                row["target"]=new Row { ["placement"]="pier" };
+            return row;
         }
 
         private bool PendingTradeTouchesPlayer(Guid playerId)
