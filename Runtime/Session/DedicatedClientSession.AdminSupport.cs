@@ -10,6 +10,10 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class DedicatedClientSession
     {
+        // Time without progress, not for the whole archive: a slow uplink may need minutes for 2 MB.
+        // Below the server's 60 s idle limit.
+        private const float SupportReportStallSec = 45f;
+
         private enum SupportReportPhase : byte { Idle, Collecting, SendingChunks, WaitingAck }
 
         private long _supportHelloTicket = long.MinValue;
@@ -229,7 +233,7 @@ namespace SailwindCoop.Runtime
                     _supportReportTotalChunks = SupportReportWire.ComputeChunkCount(bundle.ZipBytes.Length);
                     _supportReportPhase = SupportReportPhase.SendingChunks;
                     _supportReportStatus = "Sending client logs (0%)...";
-                    _supportReportDeadline = Time.unscaledTime + 45f;
+                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
                 }
                 else
                 {
@@ -263,6 +267,7 @@ namespace SailwindCoop.Runtime
                     }
                     _supportReportOffset += count;
                     _supportReportNextChunk++;
+                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
                 }
 
                 int pct = _supportReportTotalChunks > 0
@@ -273,7 +278,8 @@ namespace SailwindCoop.Runtime
                     _supportReportBytes = null;
                     _supportReportPhase = SupportReportPhase.WaitingAck;
                     _supportReportStatus = "Waiting for server confirmation...";
-                    _supportReportDeadline = Time.unscaledTime + 25f;
+                    // The last chunks are still in the reliable queue here.
+                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
                 }
                 else
                 {

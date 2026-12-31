@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
@@ -50,7 +51,9 @@ namespace SailwindCoop.WorldServer
         private readonly long _maxTotalBytes;
         private readonly object _gate = new object();
         private readonly Dictionary<Guid, string> _latestTicketByPlayer = new Dictionary<Guid, string>();
-        private long _cachedOpenCountUtcTicks;
+        private long _openCheckedUtcTicks;
+        private long _openScannedUtcTicks;
+        private DateTime _openScannedStamp;
         private int _cachedOpenCount;
 
         internal string DirectoryPath => _directory;
@@ -71,6 +74,10 @@ namespace SailwindCoop.WorldServer
 
             lock (_gate)
             {
+                // Until this ticket is on disk the player has none: a cancel must not reach the previous one.
+                bool hasPlayer = Guid.TryParseExact(ticket.PlayerId, "N", out Guid pid) && pid != Guid.Empty;
+                if (hasPlayer) _latestTicketByPlayer.Remove(pid);
+                string zipPath = "";
                 try
                 {
                     Directory.CreateDirectory(_directory);
@@ -83,7 +90,7 @@ namespace SailwindCoop.WorldServer
                     if (logArchiveBytes != null && logArchiveBytes.Length > 0)
                     {
                         string zipName = id + ".zip";
-                        string zipPath = Path.Combine(_directory, zipName);
+                        zipPath = Path.Combine(_directory, zipName);
                         WriteAtomicBytes(zipPath, logArchiveBytes);
                         ticket.HasLogs = true;
                         ticket.LogsFile = zipName;
@@ -101,16 +108,17 @@ namespace SailwindCoop.WorldServer
                     string jsonPath = Path.Combine(_directory, id + ".json");
                     WriteAtomicText(jsonPath, SerializeTicket(ticket));
 
-                    if (Guid.TryParseExact(ticket.PlayerId, "N", out Guid pid) && pid != Guid.Empty)
-                        _latestTicketByPlayer[pid] = id;
+                    if (hasPlayer) _latestTicketByPlayer[pid] = id;
 
                     PruneLocked();
-                    _cachedOpenCountUtcTicks = 0;
+                    _openCheckedUtcTicks = _openScannedUtcTicks = 0;
                     savedId = id;
                     return true;
                 }
                 catch (Exception ex)
                 {
+                    // Pruning works from the .json files, so an archive without one would stay forever.
+                    if (zipPath.Length > 0) TryDelete(zipPath);
                     _warn?.Invoke("[Support] Failed to save help ticket: " + ex.Message);
                     return false;
                 }
@@ -142,13 +150,21 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>Open tickets for the panel status. Runs on the server loop, so the files are read again only
+        /// when the directory changed (every write here and in the panel is a rename) or once a minute.</summary>
         internal int CountOpenTickets()
         {
             if (string.IsNullOrWhiteSpace(_directory)) return 0;
             lock (_gate)
             {
                 long nowTicks = DateTime.UtcNow.Ticks;
-                if (_cachedOpenCountUtcTicks != 0 && (nowTicks - _cachedOpenCountUtcTicks) < TimeSpan.TicksPerSecond * 5)
+                if (_openCheckedUtcTicks != 0 && (nowTicks - _openCheckedUtcTicks) < TimeSpan.TicksPerSecond * 5)
+                    return _cachedOpenCount;
+                _openCheckedUtcTicks = nowTicks;
+                DateTime stamp = default;
+                try { stamp = Directory.GetLastWriteTimeUtc(_directory); } catch { }
+                if (_openScannedUtcTicks != 0 && stamp == _openScannedStamp &&
+                    (nowTicks - _openScannedUtcTicks) < TimeSpan.TicksPerMinute)
                     return _cachedOpenCount;
                 int open = 0;
                 try
@@ -171,7 +187,8 @@ namespace SailwindCoop.WorldServer
                 }
                 catch { }
                 _cachedOpenCount = open;
-                _cachedOpenCountUtcTicks = nowTicks;
+                _openScannedStamp = stamp;
+                _openScannedUtcTicks = nowTicks;
                 return open;
             }
         }
@@ -198,8 +215,9 @@ namespace SailwindCoop.WorldServer
                     bool exceedSize = i > 0 && (totalBytes + pairBytes) > _maxTotalBytes;
                     if (exceedCount || exceedSize)
                     {
-                        TryDelete(jf.FullName);
+                        // Archive first: while the panel is sending it the pair stays and a later prune retries.
                         TryDelete(zipPath);
+                        if (!File.Exists(zipPath)) TryDelete(jf.FullName);
                     }
                     else
                     {
@@ -229,8 +247,8 @@ namespace SailwindCoop.WorldServer
             try
             {
                 File.WriteAllBytes(tmp, bytes);
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(tmp, path);
+                // Replaces in one step: a refused rename must leave the existing ticket in place.
+                AtomicSaveFile.Commit(tmp, path, preserveBackup: true);
             }
             catch
             {

@@ -360,6 +360,11 @@ internal static partial class Program
             !SupportReportWire.ValidDescription("<b>bad</b>") &&
             !SupportReportWire.ValidDescription(new string('x', SupportReportWire.MaxDescriptionChars + 1)),
             "support report description validation rejects empty, markup, and oversized text");
+        string emojiAtLimit = new string('x', SupportReportWire.MaxDescriptionChars - 1) + "\U0001F600";
+        Assert(SupportReportWire.ValidDescription(SupportReportWire.NormalizeDescription(emojiAtLimit)) &&
+            SupportReportWire.NormalizeDescription("ok\uD83D") == "ok" &&
+            SupportReportWire.NormalizeDescription("ok \U0001F600") == "ok \U0001F600",
+            "support report description never keeps half a surrogate pair");
 
         // 2. End-to-end server reception, chunk assembly, persistence, and status count
         var cfg = new ServerConfig { WorldId = "support-tickets-test", Port = 0, ShareMods = false, UseRealStarterWorld = false };
@@ -491,6 +496,74 @@ internal static partial class Program
         var ack6 = ReportFrames(84).Single(f => f.Type == SupportReportWire.Kind.Ack);
         Assert(ack6.ReportId == r6 && ack6.Status == SupportReportWire.AckCode.RateLimited, "rapid Begin spam is rate-limited");
         Assert(Directory.GetFiles(ticketDir, "*.json").Length == 2, "aborted begins do not create tickets");
+
+        // A teleport that starts mid-upload must not break the chunk sequence; a new report then gets an answer.
+        var guest4 = IdentityCrypto.GenerateIdentity();
+        uint g4Net = AuthenticateModClient(host, tx, 86, guest4, "SailorFour", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        SendModWireMsg(host, 86, AdminSupportWire.Hello());
+        var g4 = host.Sessions.ByNetId[g4Net];
+        tx.Sent.Clear();
+        g4.AdminDirectTeleportPending = true;
+        SendFileChannel(86, SupportReportWire.PackBegin(Guid.NewGuid(), "Sent during teleport", "Full", "0.20.2", false, 0, null));
+        Assert(ReportFrames(86).Single(f => f.Type == SupportReportWire.Kind.Ack).Status == SupportReportWire.AckCode.Rejected,
+            "report begun during a teleport is answered, not dropped");
+        g4.AdminDirectTeleportPending = false;
+        g4.NextAdminSupportControlAt = 0;
+        tx.Sent.Clear();
+        Guid r7 = Guid.NewGuid();
+        SendFileChannel(86, SupportReportWire.PackBegin(r7, "Teleported mid-upload", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        g4.AdminDirectTeleportPending = true;
+        off = 0;
+        for (ushort idx = 0; idx < chunks; idx++)
+        {
+            int len = Math.Min(SupportReportWire.MaxChunkBytes, largeZip.Length - off);
+            SendFileChannel(86, SupportReportWire.PackChunk(r7, idx, largeZip, off, len));
+            off += len;
+        }
+        g4.AdminDirectTeleportPending = false;
+        Assert(ReportFrames(86).Single(f => f.Type == SupportReportWire.Kind.Ack).Status == SupportReportWire.AckCode.Accepted,
+            "teleport during upload keeps the report");
+
+        // The ticket store itself: refused writes, stale cancels, and changes made by the panel process.
+        string storeDir = Path.Combine(root, "support-store");
+        var store = new SupportTicketStore(storeDir);
+        Guid pid = Guid.NewGuid();
+        SupportTicketRecord Ticket() => new SupportTicketRecord { PlayerId = pid.ToString("N"), Description = "store" };
+        Assert(store.SaveTicket(Ticket(), largeZip, out string keptId), "store saves a ticket");
+        string keptPath = Path.Combine(storeDir, keptId + ".json");
+        if (OperatingSystem.IsWindows())
+        {
+            using (new FileStream(keptPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                store.MarkPlayerCancelled(pid);
+            Assert(File.Exists(keptPath) && Directory.GetFiles(storeDir, "*.tmp").Length == 0,
+                "a ticket that another process holds open survives a refused update");
+        }
+        Assert(store.CountOpenTickets() == 1, "store counts one open ticket");
+        // Pruning goes by name order: names of the same second differ only by a random suffix.
+        var small = new SupportTicketStore(Path.Combine(root, "support-store-small"), null, maxTickets: 1);
+        var older = Ticket(); older.CreatedUtcMs = 1798700000000;
+        var newer = Ticket(); newer.CreatedUtcMs = 1798700100000;
+        small.SaveTicket(older, largeZip, out _);
+        small.SaveTicket(newer, largeZip, out string newerId);
+        Assert(Directory.GetFiles(small.DirectoryPath).Select(Path.GetFileNameWithoutExtension).Distinct().Single() == newerId,
+            "pruning removes both files of the older ticket");
+
+        // Nothing can be written: the player and the log are told the truth, and no earlier ticket is touched.
+        var guest5 = IdentityCrypto.GenerateIdentity();
+        uint g5Net = AuthenticateModClient(host, tx, 87, guest5, "SailorFive", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        SendModWireMsg(host, 87, AdminSupportWire.Hello());
+        Assert(g5Net > 1, "guest5 authenticated");
+        string blocked = Path.Combine(root, "support-store-blocked");
+        File.WriteAllText(blocked, "a file where the directory should be");
+        var goodStore = host.SupportTickets;
+        host.SupportTickets = new SupportTicketStore(blocked);
+        tx.Sent.Clear();
+        SendFileChannel(87, SupportReportWire.PackBegin(Guid.NewGuid(), "Disk is full", "Thunderstore", "0.20.2", false, 0, null));
+        host.SupportTickets = goodStore;
+        Assert(ReportFrames(87).Single(f => f.Type == SupportReportWire.Kind.Ack).Message.Contains("could not be saved"),
+            "a text-only report that was not saved is not reported as sent");
 
         // 3. Server without SupportTickets (e.g. Embedded Host) must NOT advertise SupportReportWire.Ready
         var noStoreCfg = new ServerConfig { WorldId = "support-tickets-nostore", Port = 0, ShareMods = false, UseRealStarterWorld = false };

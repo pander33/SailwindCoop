@@ -84,6 +84,14 @@ namespace SailwindCoop.Net
                 if (c == '<' || c == '>') continue;
                 if (c == '\n') { sb.Append('\n'); continue; }
                 if (c == '\t') { sb.Append(' '); continue; }
+                if (char.IsHighSurrogate(c))
+                {
+                    // Half a pair (cut by the length limit or by Backspace) is not valid UTF-8 and would refuse the report.
+                    if (i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) && sb.Length + 2 <= limit)
+                        sb.Append(c).Append(text[++i]);
+                    continue;
+                }
+                if (char.IsLowSurrogate(c)) continue;
                 if (!char.IsControl(c)) sb.Append(c);
             }
             return sb.ToString().Trim();

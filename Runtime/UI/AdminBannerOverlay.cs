@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
@@ -5,13 +6,24 @@ namespace SailwindCoop.Runtime
     /// <summary>
     /// Prominent centered HUD banner for admin messages, warnings and teleport invitations.
     /// Non-blocking (Repaint-only): never steals focus or interrupts steering/interactions.
+    /// Messages queue: one admin message holds 64 characters, so a longer one arrives in parts.
     /// </summary>
     public sealed class AdminBannerOverlay
     {
         private const float DefaultLifetimeSec = 10f;
         private const float FadeInSec = 0.2f;
         private const float FadeOutSec = 1.5f;
+        private const float MinHoldSec = 5f; // reading time before a waiting message takes over
+        private const int MaxPending = 6;
 
+        private struct Message
+        {
+            internal string Title, Body;
+            internal bool Warning;
+            internal float LifetimeSec;
+        }
+
+        private readonly Queue<Message> _pending = new Queue<Message>();
         private string _title = "";
         private string _body = "";
         private bool _isWarning;
@@ -32,17 +44,33 @@ namespace SailwindCoop.Runtime
         public void Show(string title, string body, bool isWarning = false, float lifetimeSec = DefaultLifetimeSec)
         {
             if (string.IsNullOrWhiteSpace(body)) return;
-            float now = Time.realtimeSinceStartup;
-            _title = string.IsNullOrWhiteSpace(title) ? (isWarning ? "ADMIN WARNING" : "ADMIN MESSAGE") : title.Trim();
-            _body = body.Trim();
-            _isWarning = isWarning;
+            if (_pending.Count >= MaxPending) _pending.Dequeue();
+            _pending.Enqueue(new Message
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? (isWarning ? "ADMIN WARNING" : "ADMIN MESSAGE") : title.Trim(),
+                Body = body.Trim(),
+                Warning = isWarning,
+                LifetimeSec = Mathf.Max(2f, lifetimeSec),
+            });
+            Advance(Time.realtimeSinceStartup);
+        }
+
+        private void Advance(float now)
+        {
+            if (_body.Length > 0 && now >= _expiresAt) _body = "";
+            if (_pending.Count == 0 || (_body.Length > 0 && now - _shownAt < MinHoldSec)) return;
+            Message next = _pending.Dequeue();
+            _title = next.Title;
+            _body = next.Body;
+            _isWarning = next.Warning;
             _shownAt = now;
-            _expiresAt = now + Mathf.Max(2f, lifetimeSec);
+            _expiresAt = now + next.LifetimeSec;
             try { UISoundPlayer.instance?.PlayParchmentSound(); } catch { }
         }
 
         public void Clear()
         {
+            _pending.Clear();
             _title = "";
             _body = "";
             _isWarning = false;
@@ -56,9 +84,9 @@ namespace SailwindCoop.Runtime
             if (Event.current.type == EventType.Layout)
             {
                 float now = Time.realtimeSinceStartup;
-                if (string.IsNullOrEmpty(_body) || now >= _expiresAt)
+                Advance(now);
+                if (_body.Length == 0)
                 {
-                    _body = "";
                     _drawActive = false;
                 }
                 else

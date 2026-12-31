@@ -20,6 +20,8 @@ namespace SailwindCoop.WorldServer
 
         public Dictionary<string, object> BuildPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
         {
+            // Reads ticket files: keep that disk work outside the storage lock.
+            int? openSupportTickets = SupportTickets?.CountOpenTickets();
             lock (WalTx.SyncRoot)
             {
                 if (RequiresStorageRecovery || Wal.HasOpenFrame)
@@ -29,11 +31,11 @@ namespace SailwindCoop.WorldServer
                         { "storageRecoveryRequired", RequiresStorageRecovery },
                         { "storageFailure", Wal.RecoveryFailure.ToString() },
                     };
-                return WalTx.CaptureCommitted(_ => BuildCommittedPanelStatusObject(state, boundPort, uptimeSeconds, serverVersion));
+                return WalTx.CaptureCommitted(_ => BuildCommittedPanelStatusObject(state, boundPort, uptimeSeconds, serverVersion, openSupportTickets));
             }
         }
 
-        private Dictionary<string, object> BuildCommittedPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
+        private Dictionary<string, object> BuildCommittedPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion, int? openSupportTickets)
         {
             int actualPort = boundPort;
             if (actualPort <= 0 && _transport is LiteNetLibWorldTransport liteNet)
@@ -88,8 +90,8 @@ namespace SailwindCoop.WorldServer
             payload["sleepWarpRate"] = _clockWarpMultiplier;
             payload["sleepSleepingCount"] = _clockSleepingCount;
             payload["sleepEligibleCount"] = _clockEligibleCount;
-            if (SupportTickets != null)
-                payload["openSupportTickets"] = SupportTickets.CountOpenTickets();
+            if (openSupportTickets.HasValue)
+                payload["openSupportTickets"] = openSupportTickets.Value;
 #if HEADLESS_SERVER
             AddPanelWorkbenchCapabilities(payload);
             var performance = Storage.Performance.ToStatus();

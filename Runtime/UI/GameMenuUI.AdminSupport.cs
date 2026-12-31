@@ -120,8 +120,12 @@ namespace SailwindCoop.Runtime
             {
                 if (c == '\b')
                 {
-                    if (_helpRequestDraft.Length > 0)
-                        _helpRequestDraft = _helpRequestDraft.Substring(0, _helpRequestDraft.Length - 1);
+                    int length = _helpRequestDraft.Length;
+                    if (length > 0)
+                    {
+                        bool pair = length > 1 && char.IsSurrogatePair(_helpRequestDraft[length - 2], _helpRequestDraft[length - 1]);
+                        _helpRequestDraft = _helpRequestDraft.Substring(0, length - (pair ? 2 : 1));
+                    }
                 }
                 else if (c == '\r' || c == '\n')
                 {

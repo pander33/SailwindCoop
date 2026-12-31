@@ -97,7 +97,7 @@ namespace SailwindCoop.WorldServer
         internal void HandleSupportReport(WorldClientSession s, WorldAdminEnvelopeMsg packet)
         {
             PruneSupportReports();
-            if (SupportTickets == null || !SupportPeer(s) || s.AdminBodyFlight != null || s.AdminDirectTeleportPending) return;
+            if (SupportTickets == null || !SupportPeer(s)) return;
             if (!SupportReportWire.TryRead(packet, out var frame)) return;
             long now = ClockMs;
 
@@ -105,6 +105,14 @@ namespace SailwindCoop.WorldServer
             {
                 if (now < s.NextAdminSupportControlAt) return;
                 s.NextAdminSupportControlAt = now + 350;
+
+                // Always answer: the client waits for an Ack. Only a new report is refused here;
+                // dropping a chunk of one already in progress would break its sequence.
+                if (s.AdminBodyFlight != null || s.AdminDirectTeleportPending)
+                {
+                    SendSupportReportAck(s, frame.ReportId, Ack.Rejected, "Wait until the teleport finishes, then try again.");
+                    return;
+                }
 
                 if (s.AdminSupportHelp)
                 {
@@ -243,20 +251,20 @@ namespace SailwindCoop.WorldServer
                 saved = SupportTickets.SaveTicket(record, logArchiveBytes, out savedId);
             }
 
+            // A ticket that is not on disk leaves the server log as the only copy of the message.
             string logPreview = description.Replace('\n', ' ');
-            if (logPreview.Length > 120) logPreview = logPreview.Substring(0, 120) + "...";
+            if (saved && logPreview.Length > 120) logPreview = logPreview.Substring(0, 120) + "...";
             EmitLog("[Support] Help request " + (savedId.Length > 0 ? savedId + " " : "") +
                 "from " + SupportLabel(s) +
-                (hasLogs ? (saved ? " (logs " + logArchiveBytes.Length + " B)" : " (logs failed to save)") : " (no logs)") +
+                (!saved ? " (ticket failed to save)" : hasLogs ? " (logs " + logArchiveBytes.Length + " B)" : " (no logs)") +
                 ": " + logPreview);
 
-            bool logsSaved = saved && hasLogs;
-            string helpCaption = logsSaved
-                ? "Help requested (logs attached)."
-                : (hasLogs ? "Help requested (logs failed to save)." : "Help requested.");
-            string ackText = logsSaved
-                ? "Help request and client logs sent to server admins."
-                : (hasLogs ? "Help request sent, but client logs could not be saved." : "Help request sent to server admins.");
+            string helpCaption = !saved
+                ? "Help requested, but your message was not saved."
+                : (hasLogs ? "Help requested (logs attached)." : "Help requested.");
+            string ackText = !saved
+                ? "Admins were notified, but your message could not be saved."
+                : (hasLogs ? "Help request and client logs sent to server admins." : "Help request sent to server admins.");
             SupportSend(s, K.HelpOpen, helpCaption);
             SendSupportReportAck(s, reportId, Ack.Accepted, ackText);
 
