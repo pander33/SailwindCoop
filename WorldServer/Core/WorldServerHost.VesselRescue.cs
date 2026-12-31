@@ -9,6 +9,11 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        private static int NearestPierPort(PortCatalogService ports, Vector3 from)
+            => (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasPier(ports, p.PortIndex))
+                .OrderBy(p => AdminDistance(from, new Vector3(p.X, 0, p.Z))).ThenBy(p => p.PortIndex)
+                .Select(p => p.PortIndex).DefaultIfEmpty(-1).First();
+
         // Called with the WAL writer lock, or against an offline inspection snapshot.
         private static Row VesselRescue(WorldDatabase db, WorldServerHost host, Row request,
             PortCatalogService ports, VesselCatalogService vessels, string mode)
@@ -56,9 +61,7 @@ namespace SailwindCoop.WorldServer
                 {
                     // In-place and map rescues may not specify a port. Use the nearest surveyed pier to the destination.
                     var dest = new Vector3((float)vesselPlan["targetX"], 0, (float)vesselPlan["targetZ"]);
-                    portId = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasPier(ports, p.PortIndex))
-                        .OrderBy(p => AdminDistance(dest, new Vector3(p.X, 0, p.Z))).ThenBy(p => p.PortIndex)
-                        .Select(p => p.PortIndex).DefaultIfEmpty(-1).First();
+                    portId = NearestPierPort(ports, dest);
                 }
                 if (!HasPier(ports, portId) ||
                     !(ports != null ? ports.TryGetPort(portId, out port) : WorldPortCatalog.TryGetPort(portId, out port)))

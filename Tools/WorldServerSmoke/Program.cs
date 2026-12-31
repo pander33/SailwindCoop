@@ -1039,6 +1039,11 @@ internal static partial class Program
             Test("Admin rescue thinned generation history and legacy timestamp", () => TestRescueHistory(tempRoot));
             Test("Admin rescue bundle preview, conflict, apply and idempotent replay", () => TestRescueBundle(tempRoot));
             Test("Admin rescue port bundle JSON, capacity limits and selected cargo", () => TestRescuePierBundle(tempRoot));
+            Test("Admin hide with cargo: stored together only on an explicit choice", () => TestVesselHideWithCargo(tempRoot));
+            Test("Admin hide cargo ashore: pier unload, conflict, replay", () => TestVesselHideCargoAshore(tempRoot));
+            Test("Admin hide batch cargo choice", () => TestVesselHideBatchCargo(tempRoot));
+            Test("Admin hide purge cargo choice", () => TestVesselPurgeCargoChoice(tempRoot));
+            Test("Admin hide unload uses every berth of the port", () => TestVesselUnloadUsesAllBerths(tempRoot));
             Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             Test("Panel Workbench reset-player deletes trashed Kakham, cargo and personal clone across restart", () => TestPanelResetPlayer(tempRoot));
             Test("Panel Workbench typed local RPC, previews, receipts, restart and offline refusal", () => TestPanelWorkbench(tempRoot));

@@ -4,6 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
+- **Hiding a loaded ship (server admins):** quarantine, trash and purge in the web panel now ask what to do with the items aboard: move them to the pier of the nearest port, or keep them with the ship. The panel has to be updated too.
 - Load a solo save and choose **Co-op → Host this game** to host. The **Host a world** and **From Solo...** menus have been removed. Existing world folders stay on disk. An intact, unfinished copy from the old import menu no longer blocks hosting that slot.
 - Review **Access**, **Passcode**, guest start mode and **LAN settings** before hosting or recovering an interrupted session. Session passcodes are not saved. Enter one again when you choose **Continue hosted game**.
 - **Guest start mode toggle (`Host's crew` / `Own boat & port`):** hosts can now choose in **Host this game** whether new friends start immediately in the host's crew on the host's boat (**Host's crew**, default) or choose their own starting region and starter boat (**Own boat & port**). Independent guest boats stay separate from the host's solo save on **Save and stop** and carry over into future co-op sessions.
