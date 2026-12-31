@@ -151,16 +151,26 @@ namespace SailwindCoop.Sync
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverBoat))); _patchedNativeRescueBoat = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(DayLog), "LogRecovery"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreLogFee))); patched++; }, Report);
+            PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "GetCargoLossChance"),
+                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostCargoLossChance))); patched++; }, Report);
             _boatRecovered = AccessTools.Field(typeof(Recovery), "boatRecovered");
             _mFindLastVisitedPort = AccessTools.Method(typeof(Recovery), "FindLastVisitedPort", Type.EmptyTypes);
             if (_boatRecovered != null) patched++;
             else Plugin.Logger.LogWarning("[RecoveryPatches] Recovery.boatRecovered not found: a client's recovery runs the game's boat step on its own copy");
-            PatchHealth.Report("Recovery", patched, 5, patched + "/5");
+            PatchHealth.Report("Recovery", patched, 6, patched + "/6");
         }
 
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[RecoveryPatches] " + error.Message);
 
         private static bool Client => SessionGateway.IsDedicatedPlaying;
+
+        // The game destroys part of the goods of a sinking boat by chance. A shared world keeps all of
+        // them: they stay in the boat's cache and return to its deck with everything else.
+        private static void PostCargoLossChance(ref float __result)
+        {
+            try { __result = PassOutPolicy.SunkCargoLossChance(SessionGateway.IsDedicatedActive, __result); }
+            catch (Exception error) { Report(error); }
+        }
 
         /// <summary>
         /// Ends the recovery in progress for good: what is left of the game's coroutines (the fee,

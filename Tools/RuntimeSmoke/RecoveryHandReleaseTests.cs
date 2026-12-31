@@ -285,6 +285,12 @@ public static class RecoveryHandReleaseTests
                 var fee = policy.GetMethod("ComputeOnBoatPassOutFeePercent", BindingFlags.Static | BindingFlags.NonPublic);
                 var floor = policy.GetMethod("ApplyWakeSurvivalFloor", BindingFlags.Static | BindingFlags.NonPublic);
                 Require(decide != null && fee != null && floor != null, "PassOutPolicy methods missing");
+                var loss = policy.GetMethod("SunkCargoLossChance", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(loss != null && (float)loss.Invoke(null, new object[] { true, 100f }) < 0f &&
+                        (float)loss.Invoke(null, new object[] { false, 40f }) == 40f,
+                    "a shared world must keep all sunk goods and Solo must keep the game's loss chance");
+                Require(asm.GetType("SailwindCoop.Sync.RecoveryPatches")?.GetMethod("PostCargoLossChance",
+                    BindingFlags.Static | BindingFlags.NonPublic) != null, "the sunk cargo loss patch is missing");
                 Type reasonType = decide.GetParameters()[0].ParameterType;
 
                 byte Decide(string reasonName, bool toPort, bool aboard, bool sunk) =>

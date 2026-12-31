@@ -17,6 +17,13 @@ namespace SailwindCoop.Sync
         internal const float WakeSurvivalFloorNeed = 25f;
         internal const float WakeSurvivalFloorDebt = 35f;
 
+        /// <summary>
+        /// The game draws 0..100 and destroys a sunk good when the draw is not above the chance, so
+        /// only a negative chance keeps every good. Solo keeps the game's own loss.
+        /// </summary>
+        internal static float SunkCargoLossChance(bool multiplayer, float vanillaChance)
+            => multiplayer ? -1f : vanillaChance;
+
         internal static bool IsNeedsPassOut(RecoveryReason reason)
             => reason == RecoveryReason.water
             || reason == RecoveryReason.food

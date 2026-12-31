@@ -4389,7 +4389,7 @@ internal static partial class Program
             { "ShipItemLight", new[] { "SetLight(Boolean)" } },
             { "PickupableBoatMooringRope", new[] { "ThrowRopeSequenceLocal(Vector3)" } },
             { "FloatingOriginManager", new[] { "Shift(Int32,Int32)" } },
-            { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)" } },
+            { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)", "GetCargoLossChance()" } },
             { "DayLog", new[] { "LogRecovery(Int32)" } },
             { "PurchasableBoat", new[] { "PurchaseBoat()" } },
             { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
