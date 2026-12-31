@@ -54,15 +54,7 @@ namespace SailwindCoop.WorldServer
 
             if (deletedVesselId != Guid.Empty)
             {
-                string paintKey = "vessel:" + deletedVesselId.ToString("N");
-                int colors = 0;
-                foreach (string part in new[] { " hull", " cabin", " trim" })
-                    if (_boatColors.Remove(paintKey + part)) colors++;
-                if (colors > 0)
-                {
-                    removed += colors;
-                    SaveBoatColors();
-                }
+                removed += ForgetVesselPaint(deletedVesselId);
                 if (!_petStoreBlocked && (_vesselPets.Remove(deletedVesselId) | _petScenes.Remove(deletedVesselId)))
                 {
                     removed++;

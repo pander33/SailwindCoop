@@ -269,6 +269,7 @@ internal static partial class Program
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
         Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));
+        Test("BoatColors sold clone paint is removed live and after WAL replay, retaining stored and sibling paint", () => TestSoldClonePaint(tempRoot));
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));

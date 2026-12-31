@@ -368,6 +368,17 @@ namespace SailwindCoop.WorldServer
         }
 
 
+        internal int ForgetVesselPaint(Guid vesselId)
+        {
+            if (vesselId == Guid.Empty) return 0;
+            string key = "vessel:" + vesselId.ToString("N");
+            int removed = 0;
+            foreach (string part in new[] { " hull", " cabin", " trim" })
+                if (_boatColors.Remove(key + part)) removed++;
+            if (removed > 0) SaveBoatColors();
+            return removed;
+        }
+
         private void SaveBoatColors() => WriteSidecar(SidecarBoatColors, w =>
         {
             w.Write(_boatColors.Count);
@@ -384,13 +395,23 @@ namespace SailwindCoop.WorldServer
         private void LoadBoatColors() => ReadSidecar(SidecarBoatColors, r =>
         {
             int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            bool pruned = false;
             for (int i = 0; i < count; i++)
             {
                 string key = r.ReadString();
                 float cr = r.ReadSingle(), cg = r.ReadSingle(), cb = r.ReadSingle(), ca = r.ReadSingle();
+                if (TryReadVesselKey(key, out Guid vessel) && !_db.Vessels.ContainsKey(vessel))
+                {
+                    // The coordinator hydrates after WAL replay. A sold vessel no longer has a row,
+                    // unlike a stored vessel. This also cleans old saves made before sale cleanup.
+                    pruned = true;
+                    continue;
+                }
                 if (!string.IsNullOrEmpty(key) && IsFinite(cr) && IsFinite(cg) && IsFinite(cb) && IsFinite(ca))
                     _boatColors[key] = new[] { cr, cg, cb, ca };
             }
+            // Only rewrite after reading the complete sidecar.
+            if (pruned) SaveBoatColors();
         });
 
         private void SaveSailPaint() => WriteSidecar(SidecarSailPaint, w =>

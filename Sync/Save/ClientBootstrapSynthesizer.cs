@@ -1823,7 +1823,7 @@ namespace SailwindCoop.Sync
             if (ReferenceEquals(SaveLoadManager.instance, null)) return true;
             try
             {
-                if (!DynamicBoatCloneManager.EnsureClone(vessel.BoatIndex, vessel.PrefabIndex,
+                if (!DynamicBoatCloneManager.EnsureClone(vessel.BoatIndex, vessel.PrefabIndex, vessel.VesselId,
                         vessel.RealPos, vessel.Rot, suppressDefaultSails: vessel.HasCustomRig) ||
                     !DynamicBoatCloneManager.OwnsRoot(vessel.BoatIndex, SaveLoadManager.instance.GetObject(vessel.BoatIndex)))
                     return false;

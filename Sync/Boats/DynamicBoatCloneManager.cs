@@ -25,6 +25,8 @@ namespace SailwindCoop.Sync
         {
             public int SceneIndex;
             public int PrefabIndex;
+            public Guid VesselId;
+            public bool Matches(int prefab, Guid vessel) => PrefabIndex == prefab && VesselId == vessel;
             public uint AppliedGeneration;
             public bool FromPristinePrototype;
             public GameObject Body;
@@ -525,7 +527,7 @@ namespace SailwindCoop.Sync
         private static bool HasPendingMastStartSails(SaveableObject saveable)
             => BoatCloneRigBuilder.HasPendingMastStartSails(saveable);
 
-        public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, Vector3 realPos, Quaternion rot,
+        public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, Guid vesselId, Vector3 realPos, Quaternion rot,
             bool suppressDefaultSails = false)
         {
             if (!BoatSlots.IsClone(cloneSceneIndex, templatePrefabIndex) || templatePrefabIndex <= 0)
@@ -540,7 +542,7 @@ namespace SailwindCoop.Sync
             if (current != null && OwnsRoot(cloneSceneIndex, current))
             {
                 var loaded = _clones[cloneSceneIndex];
-                if (loaded.PrefabIndex == templatePrefabIndex && loaded.Body != null) return true;
+                if (loaded.Matches(templatePrefabIndex, vesselId) && loaded.Body != null) return true;
                 // A reused slot needs a fresh hull before applying the new manifest.
                 RemoveClone(cloneSceneIndex, notifyNetwork: false);
                 current = RegisteredObject(cloneSceneIndex);
@@ -563,7 +565,7 @@ namespace SailwindCoop.Sync
             {
                 if (templateSaveable != null)
                     EnsureStockRigCaptured(templatePrefabIndex, templateSaveable);
-                return CloneFromPrototype(cloneSceneIndex, proto, templateSaveable, realPos, rot, suppressDefaultSails);
+                return CloneFromPrototype(cloneSceneIndex, vesselId, proto, templateSaveable, realPos, rot, suppressDefaultSails);
             }
 
             if (templateSaveable == null)
@@ -573,7 +575,7 @@ namespace SailwindCoop.Sync
             }
 
             EnsureStockRigCaptured(templatePrefabIndex, templateSaveable);
-            return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, templateSaveable, realPos, rot, suppressDefaultSails);
+            return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, vesselId, templateSaveable, realPos, rot, suppressDefaultSails);
         }
 
         public static bool EnsureVesselFromManifest(
@@ -585,7 +587,7 @@ namespace SailwindCoop.Sync
                 return false;
 
             _clones.TryGetValue(manifest.BoatIndex, out CloneEntry previous);
-            if (!EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.RealPos, manifest.Rot,
+            if (!EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.VesselId, manifest.RealPos, manifest.Rot,
                     suppressDefaultSails: manifest.HasCustomRig))
                 return false;
             _clones.TryGetValue(manifest.BoatIndex, out var entry);

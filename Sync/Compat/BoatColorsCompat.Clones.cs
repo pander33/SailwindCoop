@@ -156,6 +156,32 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal static void OnVesselRemoved(Guid vesselId, string reason)
+        {
+            // The ordinary successful sale has no error reason; storage and admin
+            // hides are temporary and must keep the last palette.
+            if (vesselId == System.Guid.Empty || !string.IsNullOrEmpty(reason)) return;
+            string key = VesselPrefix + vesselId.ToString("N");
+            foreach (string part in Parts)
+            {
+                _vesselPaint.Remove(key + part);
+                _pendingColors.Remove(key + part);
+                _pendingOutgoing.Remove(key + part);
+            }
+        }
+
+        // Read the native per-body defaults, not the current material colour of
+        // another hull. The binding itself remains for the next server baseline.
+        private static void RestoreCloneDefaults(string clone, IDictionary defaults, Action<string, object> apply)
+        {
+            if (defaults == null) return;
+            foreach (string part in Parts)
+            {
+                string key = clone + part;
+                if (defaults.Contains(key)) apply(key, defaults[key]);
+            }
+        }
+
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static void ResetClones()
         {
@@ -165,7 +191,15 @@ namespace SailwindCoop.Sync
             try
             {
                 foreach (var pair in CloneBodies)
+                {
                     if (pair.Value == null) (dead ?? (dead = new List<ushort>())).Add(pair.Key);
+                    else if (CloneNames.TryGetValue(pair.Key, out string name))
+                        RestoreCloneDefaults(name, _defaults?.GetValue(null) as IDictionary, (key, value) =>
+                        {
+                            var material = MaterialOf(key);
+                            if (material != null && value is Color color) material.color = color;
+                        });
+                }
                 if (dead != null)
                     for (int i = 0; i < dead.Count; i++)
                     {

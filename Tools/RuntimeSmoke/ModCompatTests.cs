@@ -267,6 +267,103 @@ internal static class ModCompatTests
             assert(resetCalls.Contains("ResetClones"), "Reset must prune cached clone bodies");
         }));
 
+        test("BoatColors reconnect reuses only the same vessel identity and restores native defaults", () => Program.WithRuntimeAssembly(dll =>
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var manager = dll.GetType("SailwindCoop.Sync.DynamicBoatCloneManager", true);
+            var entry = manager.GetNestedType("CloneEntry", BindingFlags.NonPublic);
+            var id = Guid.NewGuid();
+            var previous = Activator.CreateInstance(entry, true);
+            entry.GetField("PrefabIndex").SetValue(previous, 10);
+            var vessel = entry.GetField("VesselId");
+            var reusable = entry.GetMethod("Matches", flags);
+            assert(vessel != null && reusable != null, "same model and slot are not a persistent vessel identity");
+            vessel.SetValue(previous, id);
+            assert((bool)reusable.Invoke(previous, new object[] { 10, id }), "a retained hull for the same vessel must stay");
+            assert(!(bool)reusable.Invoke(previous, new object[] { 10, Guid.NewGuid() }), "a replacement hull with the same model cannot reuse the old ship");
+            assert(!(bool)reusable.Invoke(previous, new object[] { 40, id }), "different hull model cannot be reused");
+
+            var compat = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
+            var reset = compat.GetMethod("RestoreCloneDefaults", flags);
+            assert(reset != null, "retained clone with no server paint must restore native defaults");
+            string oldName = "BOAT dhow small (10)_CoopClone_10000", other = "BOAT dhow small (10)_CoopClone_10010";
+            var nativeDefaults = new System.Collections.Hashtable {
+                [oldName + " hull"] = "stock brown", [oldName + " trim"] = "stock blue",
+                [other + " hull"] = "stock yellow"
+            };
+            var visible = new System.Collections.Hashtable {
+                [oldName + " hull"] = "unsent red", [oldName + " trim"] = "old green",
+                [other + " hull"] = "shared orange"
+            };
+            reset.Invoke(null, new object[] { oldName, nativeDefaults, (Action<string, object>)((key, color) => visible[key] = color) });
+            assert((string)visible[oldName + " hull"] == "stock brown" && (string)visible[oldName + " trim"] == "stock blue" &&
+                (string)visible[other + " hull"] == "shared orange" && !visible.ContainsKey(oldName + " cabin"),
+                "an absent canonical color must restore only this clone's available native defaults");
+
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var cloneType = plugin.MainModule.GetType("SailwindCoop.Sync.DynamicBoatCloneManager");
+            var colorType = plugin.MainModule.GetType("SailwindCoop.Sync.BoatColorsCompat");
+            List<string> Calls(Mono.Cecil.TypeDefinition t, string method) => t.Methods.Single(m => m.Name == method)
+                .Body.Instructions.Select(i => i.Operand).OfType<Mono.Cecil.MethodReference>().Select(m => m.Name).ToList();
+            assert(Calls(cloneType, "EnsureClone").Contains("Matches") && Calls(cloneType, "EnsureClone").Contains("RemoveClone"),
+                "manifest reuse must actually check the persistent vessel identity");
+            assert(Calls(colorType, "ResetClones").Contains("RestoreCloneDefaults"), "the live reconnect path must reset unconfirmed paint without dropping materials");
+            assert(Calls(colorType, "CacheClone").Contains("ForgetMaterials") && Calls(colorType, "CacheClone").Contains("RequeueClonePaint"),
+                "a replacement or recreated stored hull must acquire new materials and reapply its own canonical palette");
+            // Exercise the real deferred palette, not a local fallback copy. Reset
+            // discards unsent/old-session paint; the new baseline may be sparse.
+            var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
+            object Paint(string key)
+            {
+                object p = Activator.CreateInstance(packet);
+                packet.GetField("Key").SetValue(p, key);
+                return p;
+            }
+            string canonicalKey = "vessel:" + id.ToString("N") + " hull";
+            string unsentKey = "vessel:" + id.ToString("N") + " trim";
+            var unsent = Paint(unsentKey);
+            compat.GetMethod("QueueColor", flags).Invoke(null, new object[] { unsent, 1f });
+            compat.GetMethod("Reset", flags).Invoke(null, null);
+            object fresh = Paint(canonicalKey);
+            compat.GetMethod("RememberVesselPaint", flags).Invoke(null, new object[] { fresh });
+            compat.GetMethod("RequeueClonePaint", flags).Invoke(null, null);
+            var pending = (System.Collections.IDictionary)compat.GetField("_pendingColors", flags).GetValue(null);
+            assert(ReferenceEquals(pending[canonicalKey], fresh) && !pending.Contains(unsentKey),
+                "fresh paint must be requeued without resurrecting an unconfirmed color missing from the server baseline");
+            compat.GetMethod("Reset", flags).Invoke(null, null);
+        }));
+
+        test("BoatColors permanent sale removes only that vessel's queued and remembered paint, not storage", () => Program.WithRuntimeAssembly(dll =>
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+            var type = dll.GetType("SailwindCoop.Sync.BoatColorsCompat", true);
+            var packet = dll.GetType("SailwindCoop.Net.BoatColorStateMsg", true);
+            var sale = type.GetMethod("OnVesselRemoved", flags);
+            assert(sale != null, "a permanently sold vessel's remembered paint otherwise remains queued");
+            var queue = type.GetMethod("QueueColor", flags);
+            var kept = (System.Collections.IDictionary)type.GetField("_vesselPaint", flags).GetValue(null);
+            var outgoing = (System.Collections.IDictionary)type.GetField("_pendingOutgoing", flags).GetValue(null);
+            var pending = (System.Collections.IDictionary)type.GetField("_pendingColors", flags).GetValue(null);
+            var sold = Guid.NewGuid();var stored = Guid.NewGuid();
+            string Key(Guid id) => "vessel:" + id.ToString("N") + " hull";
+            foreach (var id in new [] { sold, stored })
+            {
+                object msg = Activator.CreateInstance(packet);
+                packet.GetField("Key").SetValue(msg, Key(id));
+                queue.Invoke(null, new object[] { msg, 1f });
+                pending[Key(id)] = msg;
+            }
+            sale.Invoke(null, new object[] { stored, "stored" });
+            sale.Invoke(null, new object[] { sold, "" });
+            foreach (var map in new[] { kept, outgoing, pending })
+                assert(!map.Contains(Key(sold)) && map.Contains(Key(stored)), "only permanent sale may forget the persistent paint");
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var dispatch = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour").Methods.Single(m => m.Name == "HandleVesselLifecycleState");
+            assert(dispatch.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r && r.Name == "OnVesselRemoved"),
+                "ordinary lifecycle notification must drive the client cache cleanup");
+            type.GetMethod("Reset", flags).Invoke(null, null);
+        }));
+
         test("a joining client's save names the Shipyard Expansion version its boats were made with", () =>
         {
             KeyValuePair<string, bool> Ship(string rig, bool sails = true) => new KeyValuePair<string, bool>(rig, sails);

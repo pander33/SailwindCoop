@@ -434,6 +434,78 @@ internal static partial class Program
         }
     }
 
+    private static void TestSoldClonePaint(string root)
+    {
+        Guid sold = Guid.Empty, kept = Guid.Empty, stored = Guid.Empty;
+        string Prefix(Guid id) => "vessel:" + id.ToString("N");
+        string[] Parts = { " hull", " cabin", " trim" };
+        void Check(WorldServerHost host)
+        {
+            var paint = host.ModCompat.BuildBaselineMessages(ModFeatures.BoatColors)
+                .Select(x => x.Message).OfType<BoatColorStateMsg>().ToDictionary(x => x.Key);
+            Assert(!host.Database.Vessels.ContainsKey(sold) && host.Database.Vessels.ContainsKey(kept),
+                "only the sold clone should be gone");
+            Assert(host.Database.Vessels[stored].IsStored, "stored hull must not be deleted");
+            foreach (string part in Parts)
+            {
+                Assert(!paint.ContainsKey(Prefix(sold) + part), "sold clone's color survives: " + part);
+                Assert(paint[Prefix(kept) + part].G == 1, "same-model survivor must keep its own color");
+                Assert(paint[Prefix(stored) + part].B == 1, "stored hull must retain color for restoration");
+            }
+            Assert(paint["BOAT dhow small (10) hull"].R == 0.25f, "stock paint must be untouched");
+            using var sidecar = new BinaryReader(new MemoryStream(
+                host.Database.Sidecars[ServerModCompatCoordinator.SidecarBoatColors]));
+            sidecar.ReadUInt32();
+            var persisted = new HashSet<string>();
+            int count = sidecar.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                persisted.Add(sidecar.ReadString());
+                for (int c = 0; c < 4; c++) sidecar.ReadSingle();
+            }
+            Assert(persisted.SetEquals(paint.Keys), "the persisted paint sidecar must match the baseline");
+        }
+        CrashDurabilityWorld(root, "sold-clone-paint", w =>
+        {
+            var h = w.Host;
+            var seller = w.FollowerId;
+            var money = h.Economy.ResolveActiveWallet(h.Database.Players[seller], out _);
+            money[3] = 10000;
+            var port = WorldPortCatalog.Ports.First();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert(h.Economy.PurchaseCloneVessel(seller, 10, 10030, 2500, new Vector3(port.X, 0, port.Z),
+                Quaternion.identity, now, out var a, out var error), "sold clone purchase: " + error);
+            Assert(h.Economy.PurchaseCloneVessel(seller, 10, 10040, 2500, new Vector3(port.X, 0, port.Z),
+                Quaternion.identity, now, out var b, out error), "kept clone purchase: " + error);
+            sold = a.VesselId;
+            kept = b.VesselId;
+            var starter = h.Database.Vessels.Values.First(v => v.IsStarterVessel &&
+                !v.HasLeftStarterHarbour && !v.IsStored && v.OwnerCrewId != Guid.Empty);
+            stored = starter.VesselId;
+            Assert(h.Economy.StoreIdleStarterVessel(stored, now + 1, out _), "fixture store");
+            var sender = new ModCompatSenderContext { SessionId = 1, NetId = 2,
+                PlayerId = seller, IsPlaying = true, ModFeatures = ModFeatures.BoatColors };
+            void Paint(string key, float r, float g, float blue)
+            {
+                Assert(h.ModCompat.HandleModMessage(new BoatColorStateMsg { Key = key, R = r, G = g, B = blue, A = 1 },
+                    sender, null, null), "fixture paint");
+            }
+            foreach (string part in Parts)
+            {
+                Paint(Prefix(sold) + part, 1, 0, 0);
+                Paint(Prefix(kept) + part, 0, 1, 0);
+                Paint(Prefix(stored) + part, 0, 0, 1);
+            }
+            Paint("BOAT dhow small (10) hull", 0.25f, 0, 0);
+            w.Checkpoint();
+            w.Follower.Send(new CrewActionRequestMsg { Action = CrewActionKind.SellVessel,
+                TargetBoatIndex = a.BoatIndex, TargetVesselId = sold });
+            w.Wait(() => w.Follower.ReceivedLifecycles.Any(m =>
+                m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.VesselId == sold && m.Succeeded));
+            Check(h);
+        }, Check, reopen: true);
+    }
+
     private static void TestNestedSale(string root)
     {
         Guid seller = Guid.Empty;

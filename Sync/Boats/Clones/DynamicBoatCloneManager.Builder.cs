@@ -11,6 +11,7 @@ namespace SailwindCoop.Sync
     {
         private static bool CloneFromPrototype(
             int cloneSceneIndex,
+            Guid vesselId,
             HullPrototype proto,
             SaveableObject liveTemplateRef,
             Vector3 realPos,
@@ -187,6 +188,7 @@ namespace SailwindCoop.Sync
                 var entry = new CloneEntry
                 {
                     SceneIndex = cloneSceneIndex,
+                    VesselId = vesselId,
                     PrefabIndex = proto.PrefabIndex,
                     AppliedGeneration = 0u,
                     FromPristinePrototype = true,
@@ -321,6 +323,7 @@ namespace SailwindCoop.Sync
         private static bool CloneTemplateCore(
             int cloneSceneIndex,
             int templatePrefabIndex,
+            Guid vesselId,
             SaveableObject templateSaveable,
             Vector3 realPos,
             Quaternion rotation,
@@ -707,6 +710,7 @@ namespace SailwindCoop.Sync
                 var entry = new CloneEntry
                 {
                     SceneIndex = cloneSceneIndex,
+                    VesselId = vesselId,
                     PrefabIndex = templatePrefabIndex,
                     AppliedGeneration = 0u,
                     Body = clonedBody,

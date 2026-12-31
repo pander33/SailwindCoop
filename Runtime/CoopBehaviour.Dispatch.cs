@@ -574,6 +574,7 @@ namespace SailwindCoop.Runtime
 
                 case VesselLifecycleStateMsg.KindRemovedSoldVessel:
                 {
+                    BoatColorsCompat.OnVesselRemoved(msg.VesselId, msg.ErrorReason);
                     Dedicated?.Handovers?.CancelVessel(msg.BoatIndex);
                     Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
                     Dedicated?.FarBoats?.Remove(msg.BoatIndex);
