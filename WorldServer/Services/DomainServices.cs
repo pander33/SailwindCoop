@@ -197,6 +197,13 @@ namespace SailwindCoop.WorldServer
                         _host.HandleAdminSupportPeer(ctx.Session,message);
                     return;
                 }
+                if (message.SubType == SupportReportWire.Subtype)
+                {
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered &&
+                        (ctx.Channel == PeerExt.FileTransferChannel || ctx.Channel == PeerExt.InteractiveChannel))
+                        _host.HandleSupportReport(ctx.Session, message);
+                    return;
+                }
                 if (message.SubType==AdminQuarantineWire.ProjectionSubtype) return; // Server-to-client only, never raw admin.
                 if(message.SubType==AdminFreeBodyFlightWire.SupportSubtype)
                 {

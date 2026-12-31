@@ -159,7 +159,7 @@ namespace SailwindCoop.Runtime
 			return line.ToString();
 		}
 
-		private static string Build(CoopBehaviour coop)
+		internal static string Build(CoopBehaviour coop)
 		{
 			var sb = new StringBuilder(4096);
 			Put(sb, "generated.utc", DateTime.UtcNow.ToString("O"));

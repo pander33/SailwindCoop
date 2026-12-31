@@ -88,6 +88,8 @@ namespace SailwindCoop.WorldServer
             payload["sleepWarpRate"] = _clockWarpMultiplier;
             payload["sleepSleepingCount"] = _clockSleepingCount;
             payload["sleepEligibleCount"] = _clockEligibleCount;
+            if (SupportTickets != null)
+                payload["openSupportTickets"] = SupportTickets.CountOpenTickets();
 #if HEADLESS_SERVER
             AddPanelWorkbenchCapabilities(payload);
             var performance = Storage.Performance.ToStatus();

@@ -297,7 +297,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal bool Typing => _place != Place.Closed && (_typing || _adminTypingSubmit != null || (_adminScope != null && _typingEndedFrame == Time.frameCount) || _crew.Editing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
+        internal bool Typing => _place != Place.Closed && (_typing || HelpRequestTypingActive || _adminTypingSubmit != null || (_adminScope != null && _typingEndedFrame == Time.frameCount) || _crew.Editing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
 
         // The game reads Escape here and, with none of its own pages open, would open its menu again
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
@@ -589,6 +589,8 @@ namespace SailwindCoop.Runtime
 
                 if (_adminTypingSubmit != null && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
                     ReadAdminTyping();
+                else if (_helpRequestOpen && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
+                    ReadHelpRequestTyping();
                 else if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadPasscodeTyping();
                 else if (_place == Place.Title && !_typing && !_crew.Editing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
@@ -1431,6 +1433,7 @@ namespace SailwindCoop.Runtime
                 _coop.DismissHostThisGameFailurePresentation();
 #endif
             if (BackAdminTools()) return;
+            if (_helpRequestOpen) { CloseHelpRequestComposer(); return; }
             if (_helpOpen) { CloseHelpSubPage(); return; }
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crew.Open)
@@ -1830,7 +1833,9 @@ namespace SailwindCoop.Runtime
             {
                 _helpOpen = false;
                 _helpPageIndex = 0;
+                ResetHelpRequestComposer();
             }
+            SyncHelpRequestSubPage();
             if (mode != CoopMenuUI.Mode.Joined)
             {
                 _joinedPageIndex = 0;
@@ -2016,7 +2021,11 @@ namespace SailwindCoop.Runtime
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
-                if (_helpOpen)
+                if (_helpRequestOpen)
+                {
+                    body = BuildHelpRequestSubPage(rows, out primary);
+                }
+                else if (_helpOpen)
                 {
                     body = BuildHelpSubPage(rows, out primary);
                 }
@@ -2539,6 +2548,8 @@ namespace SailwindCoop.Runtime
 
         private string Hosting(List<Entry> rows, out Entry primary)
         {
+            if (_helpRequestOpen)
+                return BuildHelpRequestSubPage(rows, out primary);
             if (_helpOpen)
                 return BuildHelpSubPage(rows, out primary);
 #if EMBEDDED_HOST

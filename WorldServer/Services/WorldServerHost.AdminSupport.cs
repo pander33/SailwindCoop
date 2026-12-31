@@ -73,6 +73,7 @@ namespace SailwindCoop.WorldServer
             if(req.Payload.Length==0&&SupportLive(s)){
                 s.AdminSupportReady=true;
                 SupportSend(s,K.Ready);
+                SendSupportReportReady(s);
             }
             return true;
         }
@@ -100,7 +101,9 @@ namespace SailwindCoop.WorldServer
                 }
             } else if(frame.Type==K.CancelHelp&&frame.Token==Guid.Empty){
                 if(!s.AdminSupportHelp)return;
-                s.AdminSupportHelp=false;SupportSend(s,K.HelpClosed,"Help request closed.");
+                s.AdminSupportHelp=false;
+                SupportTickets?.MarkPlayerCancelled(s.PlayerId);
+                SupportSend(s,K.HelpClosed,"Help request closed.");
             } else if((frame.Type==K.Accept||frame.Type==K.Decline)&&frame.Token!=Guid.Empty) {
                 // A valid one-time invitation is already rate-bounded by the
                 // operator's AWB issue path. Only invalid/no-match responses are
@@ -134,6 +137,7 @@ namespace SailwindCoop.WorldServer
             RetireAdminDirectTeleport(s);
             RetireAdminDeckTeleport(s);
             RetireAdminPlayerMove(s);
+            RetireSupportReport(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);
@@ -142,6 +146,7 @@ namespace SailwindCoop.WorldServer
 
         private void SupportPrune()
         {
+            PruneSupportReports();
             foreach(var pair in _supportInvites.ToArray())
                 if(!SupportPeer(pair.Key)||!SupportOperator(pair.Value.Admin)||pair.Value.Until<=ClockMs||
                     pair.Value.WorldEpoch!=Database.WorldEpoch || pair.Value.Acl!=Identity.WorkbenchAclRevision)

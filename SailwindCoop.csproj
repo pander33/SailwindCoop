@@ -180,6 +180,7 @@
     <Compile Remove="Runtime\Session\UpdateChecker.cs" />
     <Compile Remove="Runtime\Session\UpdateVersionCheck.cs" />
     <Compile Remove="Runtime\Session\SelfUpdater.cs" />
+    <Compile Remove="Runtime\Diagnostics\SupportLogCollector.cs" />
   </ItemGroup>
 
   <ItemGroup>

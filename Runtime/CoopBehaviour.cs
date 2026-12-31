@@ -301,6 +301,9 @@ namespace SailwindCoop.Runtime
         /// </summary>
         public static string LastNotice { get; private set; } = "";
         internal void ShowToast(string text, float lifetimeSec = 5f) => _notifications?.Add(text, lifetimeSec);
+        internal void ShowAdminBanner(string title, string body, bool isWarning = false, float lifetimeSec = 10f)
+            => _adminBanner?.Show(title, body, isWarning, lifetimeSec);
+        internal void ClearAdminBanner() => _adminBanner?.Clear();
 
         /// <summary>Record a problem worth showing the player even with logging switched off.</summary>
         public static void Notice(string text)
@@ -644,6 +647,7 @@ namespace SailwindCoop.Runtime
             });
 
             _notifications = new CoopNotifications();
+            _adminBanner = new AdminBannerOverlay();
 
             // Re-broadcast our own selection to the other side whenever it changes locally.
             AvatarCatalog.OnSelectionChanged += _ =>
@@ -738,6 +742,7 @@ namespace SailwindCoop.Runtime
         }
 
         private CoopNotifications _notifications;
+        private AdminBannerOverlay _adminBanner;
         private int _avatarEscapeFrame = -1;
         private CoopLog.Repeat _menuFailures;
         private CoopLog.Repeat _gameMenuFailures;
@@ -1197,6 +1202,7 @@ namespace SailwindCoop.Runtime
                 _emoteWheel.Draw();
                 _moneyHand.Draw(_emoteWheel);
                 if (_notifications != null) _notifications.Draw();
+                if (_adminBanner != null) _adminBanner.Draw();
                 if (Plugin.Cfg.ConnectionIndicator.Value && _linkHealth.Issue != LinkIssueKind.None && !CoopMenuOpen)
                     DrawLinkWarningBanner();
                 if (_overlayVisible)

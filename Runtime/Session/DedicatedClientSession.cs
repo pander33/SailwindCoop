@@ -1155,6 +1155,12 @@ namespace SailwindCoop.Runtime
                         SupportsAdminWorkbenchV1&&HasPublishedWorldSession) ReceiveAdminSupport(support);
                     return;
                 }
+                if(msg is WorldAdminEnvelopeMsg supportReport && supportReport.SubType==SupportReportWire.Subtype)
+                {
+                    if(IsServerPeer(peer)&&reader.EndOfData&&channelNumber==PeerExt.InteractiveChannel&&deliveryMethod==DeliveryMethod.ReliableOrdered&&
+                        SupportsAdminWorkbenchV1&&HasPublishedWorldSession) ReceiveSupportReport(supportReport);
+                    return;
+                }
                 if(msg is WorldAdminEnvelopeMsg vault && vault.SubType==AdminQuarantineWire.ProjectionSubtype)
                 {
                     if(SupportsAdminQuarantine && reader.EndOfData && channelNumber==PeerExt.InteractiveChannel &&

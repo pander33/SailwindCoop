@@ -8,6 +8,249 @@ namespace SailwindCoop.Runtime
 {
     internal sealed partial class GameMenuUI
     {
+        private bool _helpRequestOpen;
+        private string _helpRequestDraft = "";
+        private string _helpRequestError = "";
+        private DedicatedClientSession _helpRequestSession;
+        private long _helpRequestJoinTicket = long.MinValue;
+        private int _helpRequestSeq = -1;
+
+        private bool HelpRequestTypingActive => _helpRequestOpen && _helpRequestSession != null && !_helpRequestSession.SupportReportBusy;
+
+        private void ResetHelpRequestComposer()
+        {
+            _helpRequestOpen = false;
+            _helpRequestDraft = "";
+            _helpRequestError = "";
+            _helpRequestSession = null;
+            _helpRequestJoinTicket = long.MinValue;
+            _helpRequestSeq = -1;
+        }
+
+        private void SyncHelpRequestSubPage()
+        {
+            if (!_helpRequestOpen) return;
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpRequestSession) || s.JoinTicket != _helpRequestJoinTicket ||
+                (s.SupportHelpOpen && !s.SupportReportBusy))
+            {
+                ResetHelpRequestComposer();
+            }
+        }
+
+        private void OpenHelpRequestComposer(DedicatedClientSession session)
+        {
+            if (session == null || !session.SupportAvailable || session.SupportReportBusy) return;
+#if EMBEDDED_HOST
+            _window?.CloseHostSetup();
+            _hostControlsOpen = false;
+#endif
+            PlayUiSound(UISounds.buttonClick);
+            _typing = false;
+            _helpOpen = false;
+            _crew.Close();
+            _steamInvites = null;
+            _helpRequestOpen = true;
+            _helpRequestDraft = "";
+            _helpRequestError = "";
+            _helpRequestSession = session;
+            _helpRequestJoinTicket = session.JoinTicket;
+            _helpRequestSeq = session.SupportReportSeq;
+            Refresh();
+        }
+
+        private void CloseHelpRequestComposer()
+        {
+            PlayUiSound(UISounds.buttonBack);
+            ResetHelpRequestComposer();
+            Refresh();
+        }
+
+        private void SubmitHelpRequestComposer()
+        {
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpRequestSession) || s.JoinTicket != _helpRequestJoinTicket)
+            {
+                ResetHelpRequestComposer();
+                Refresh();
+                return;
+            }
+            if (s.SupportReportBusy) return;
+            if (!s.BeginSupportReport(_coop, _helpRequestDraft, out string error))
+            {
+                _helpRequestError = error;
+                Refresh();
+                return;
+            }
+            _helpRequestError = "";
+            _helpRequestSeq = s.SupportReportSeq;
+            PlayUiSound(UISounds.buttonClick);
+            Refresh();
+        }
+
+        private void ReadHelpRequestTyping()
+        {
+            if (!_helpRequestOpen) return;
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpRequestSession) || s.JoinTicket != _helpRequestJoinTicket)
+            {
+                ResetHelpRequestComposer();
+                _refreshAt = 0f;
+                return;
+            }
+            if (s.SupportReportBusy) return;
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                PlayUiSound(UISounds.buttonBack);
+                ResetHelpRequestComposer();
+                _typingEndedFrame = Time.frameCount;
+                _refreshAt = 0f;
+                return;
+            }
+            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            string before = _helpRequestDraft;
+            if (control && Input.GetKeyDown(KeyCode.V))
+            {
+                int space = Math.Max(0, SupportReportWire.MaxDescriptionChars - _helpRequestDraft.Length);
+                if (space > 0)
+                    _helpRequestDraft += CleanHelpInput(GUIUtility.systemCopyBuffer, space);
+            }
+            foreach (char c in Input.inputString)
+            {
+                if (c == '\b')
+                {
+                    if (_helpRequestDraft.Length > 0)
+                        _helpRequestDraft = _helpRequestDraft.Substring(0, _helpRequestDraft.Length - 1);
+                }
+                else if (c == '\r' || c == '\n')
+                {
+                    if (shift)
+                    {
+                        if (_helpRequestDraft.Length < SupportReportWire.MaxDescriptionChars)
+                            _helpRequestDraft += '\n';
+                    }
+                    else
+                    {
+                        SubmitHelpRequestComposer();
+                        return;
+                    }
+                }
+                else if (c != '<' && c != '>' && !char.IsControl(c) &&
+                         _helpRequestDraft.Length < SupportReportWire.MaxDescriptionChars)
+                {
+                    _helpRequestDraft += c;
+                }
+            }
+            if (_helpRequestDraft != before)
+            {
+                _helpRequestError = "";
+                _refreshAt = 0f;
+            }
+        }
+
+        private static string CleanHelpInput(string value, int limit)
+        {
+            if (limit <= 0 || string.IsNullOrEmpty(value)) return "";
+            var sb = new System.Text.StringBuilder(Math.Min(value.Length, limit));
+            for (int i = 0; i < value.Length && sb.Length < limit; i++)
+            {
+                char c = value[i];
+                if (c == '\r')
+                {
+                    if (i + 1 < value.Length && value[i + 1] == '\n') i++;
+                    sb.Append('\n');
+                    continue;
+                }
+                if (c == '<' || c == '>') continue;
+                if (c == '\n') { sb.Append('\n'); continue; }
+                if (c == '\t') { sb.Append(' '); continue; }
+                if (!char.IsControl(c)) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private string BuildHelpRequestSubPage(List<Entry> rows, out Entry primary)
+        {
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpRequestSession) || s.JoinTicket != _helpRequestJoinTicket)
+            {
+                ResetHelpRequestComposer();
+                primary = default;
+                return "Session changed.";
+            }
+            if (s.SupportHelpOpen && !s.SupportReportBusy)
+            {
+                ResetHelpRequestComposer();
+                _refreshAt = 0f;
+                primary = default;
+                return s.SupportReportStatus.Length > 0 ? s.SupportReportStatus : "Help request sent.";
+            }
+            if (!s.SupportReportBusy && s.SupportReportSeq != _helpRequestSeq && !string.IsNullOrEmpty(s.SupportReportStatus))
+            {
+                _helpRequestSeq = s.SupportReportSeq;
+                _helpRequestError = s.SupportReportStatus;
+            }
+
+            _heading = "Request admin help";
+            _helpLayout = true;
+            _rowsFromTop = false;
+
+            bool busy = s.SupportReportBusy;
+            string caret = !busy && ((int)(Time.unscaledTime * 2f) % 2 == 0) ? "_" : "";
+            string shown = _helpRequestDraft;
+            // Keep the end of long drafts visible so the caret stays on the parchment.
+            const int MaxVisibleChars = 220;
+            const int MaxVisibleLines = 5;
+            bool clipped = false;
+            if (shown.Length > MaxVisibleChars)
+            {
+                shown = shown.Substring(shown.Length - MaxVisibleChars);
+                clipped = true;
+            }
+            int lineCount = 1;
+            int cutIndex = -1;
+            for (int i = shown.Length - 1; i >= 0; i--)
+            {
+                if (shown[i] == '\n')
+                {
+                    lineCount++;
+                    if (lineCount > MaxVisibleLines)
+                    {
+                        cutIndex = i + 1;
+                        break;
+                    }
+                }
+            }
+            if (cutIndex >= 0)
+            {
+                shown = shown.Substring(cutIndex);
+                clipped = true;
+            }
+            if (clipped) shown = "..." + shown;
+
+            string note =
+#if !THUNDERSTORE
+                "Client logs and diagnostics attach automatically.";
+#else
+                "Message will be sent to the server admin.";
+#endif
+
+            string statusLine = busy
+                ? s.SupportReportStatus
+                : (!string.IsNullOrEmpty(_helpRequestError) ? _helpRequestError : note);
+
+            if (!busy && _helpRequestDraft.Length > 0)
+                rows.Add(new Entry("Clear text", () => { _helpRequestDraft = ""; _helpRequestError = ""; Refresh(); }));
+
+            bool canSend = !busy && !string.IsNullOrWhiteSpace(_helpRequestDraft);
+            primary = new Entry(busy ? "Sending..." : "Send help request", SubmitHelpRequestComposer, canSend);
+
+            return "Describe your problem (" + _helpRequestDraft.Length + "/" + SupportReportWire.MaxDescriptionChars + "):\n" +
+                   (shown.Length == 0 ? "(type or Ctrl+V)" + caret : shown + caret) + "\n\n" +
+                   statusLine;
+        }
+
         // Ordinary players have only their current help request and one incoming invitation.
         // Capture the session so an old button can't send to a replacement connection.
         private void AddPlayerSupportEntries(List<Entry> rows)
@@ -26,8 +269,17 @@ namespace SailwindCoop.Runtime
                 }
                 return;
             }
-            K help=s.SupportHelpOpen?K.CancelHelp:K.Help;
-            rows.Add(new Entry(help==K.CancelHelp?"Cancel admin help":"Request admin help",()=>Send(help)));
+            if(s.SupportHelpOpen){
+                rows.Add(new Entry("Cancel admin help",()=>Send(K.CancelHelp)));
+                return;
+            }
+            if(s.SupportReportAvailable){
+                rows.Add(new Entry(s.SupportReportBusy?"Sending admin help...":"Request admin help",
+                    ()=>{if(Same()&&!s.SupportReportBusy)OpenHelpRequestComposer(s);},
+                    !s.SupportReportBusy));
+                return;
+            }
+            rows.Add(new Entry("Request admin help",()=>Send(K.Help)));
         }
         // While a consent is offered, the native caption belongs to that consent
         // alone. Connection text, unrelated notices and warnings never push it off.

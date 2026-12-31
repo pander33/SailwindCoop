@@ -2,64 +2,335 @@ using System;
 using LiteNetLib;
 using SailwindCoop.Net;
 using UnityEngine;
-using K=SailwindCoop.Net.AdminSupportWire.Kind;
+using K = SailwindCoop.Net.AdminSupportWire.Kind;
+using RK = SailwindCoop.Net.SupportReportWire.Kind;
+using Ack = SailwindCoop.Net.SupportReportWire.AckCode;
 
 namespace SailwindCoop.Runtime
 {
     public sealed partial class DedicatedClientSession
     {
-        private long _supportHelloTicket=long.MinValue;
+        private enum SupportReportPhase : byte { Idle, Collecting, SendingChunks, WaitingAck }
+
+        private long _supportHelloTicket = long.MinValue;
         private int _supportHelloAttempts;
         private float _supportHelloAt;
-        private readonly AdminSupportPresentation _supportPresentation=new AdminSupportPresentation();
-        internal bool SupportAvailable {get;private set;}
+        private readonly AdminSupportPresentation _supportPresentation = new AdminSupportPresentation();
+
+        private SupportReportPhase _supportReportPhase;
+        private Guid _supportReportId;
+        private string _supportReportDesc = "";
+        private byte[] _supportReportBytes;
+        private int _supportReportOffset;
+        private ushort _supportReportNextChunk;
+        private ushort _supportReportTotalChunks;
+        private float _supportReportDeadline;
+        private long _supportReportJoinTicket = long.MinValue;
+        private string _supportReportStatus = "";
+        private int _supportReportSeq;
+#if !THUNDERSTORE
+        private sealed class SupportCollectSlot
+        {
+            internal SupportLogCollector.BundleResult Result;
+            internal volatile bool Done;
+        }
+        private SupportCollectSlot _supportCollectSlot;
+#endif
+
+        internal bool SupportAvailable { get; private set; }
+        internal bool SupportReportAvailable { get; private set; }
         internal bool SupportHelpOpen => _supportPresentation.HelpOpen;
+        internal bool SupportReportBusy => _supportReportPhase != SupportReportPhase.Idle;
+        internal string SupportReportStatus => _supportReportStatus;
+        internal int SupportReportSeq => _supportReportSeq;
         internal Guid SupportInvite => _supportPresentation.Invitation(Time.unscaledTime);
         internal string SupportInviteText => _supportPresentation.InvitationText(Time.unscaledTime);
         internal bool SupportInviteWaiting => _supportPresentation.WaitingForChoice(Time.unscaledTime);
         internal string SupportMessage => _supportPresentation.LastMessage;
+
         private void ResetAdminSupport()
         {
-            _supportHelloTicket=long.MinValue; _supportHelloAt=0; _supportHelloAttempts=0; SupportAvailable=false;
+            _supportHelloTicket = long.MinValue;
+            _supportHelloAt = 0;
+            _supportHelloAttempts = 0;
+            SupportAvailable = false;
+            SupportReportAvailable = false;
             _supportPresentation.Reset();
+            ResetSupportReportState();
+            CoopBehaviour.Instance?.ClearAdminBanner();
         }
+
+        private void ResetSupportReportState()
+        {
+            _supportReportPhase = SupportReportPhase.Idle;
+            _supportReportId = Guid.Empty;
+            _supportReportDesc = "";
+            _supportReportBytes = null;
+            _supportReportOffset = 0;
+            _supportReportNextChunk = 0;
+            _supportReportTotalChunks = 0;
+            _supportReportDeadline = 0f;
+            _supportReportJoinTicket = long.MinValue;
+            _supportReportStatus = "";
+#if !THUNDERSTORE
+            _supportCollectSlot = null;
+#endif
+        }
+
         private void TickAdminSupport()
         {
-            if(!SupportsAdminWorkbenchV1||!HasPublishedWorldSession||!IsConnected)return;
-            if(!SupportAvailable&&_supportHelloAttempts<3&&Time.realtimeSinceStartup>=_supportHelloAt){
+            if (!SupportsAdminWorkbenchV1 || !HasPublishedWorldSession || !IsConnected) return;
+            if (!SupportAvailable && _supportHelloAttempts < 3 && Time.realtimeSinceStartup >= _supportHelloAt)
+            {
                 // Probe via existing AWB1 query. Untouched older servers deny it without seeing a new envelope subtype.
-                if(SendWorkbenchEnvelope(AdminSupportWire.Hello())){_supportHelloTicket=JoinTicket;_supportHelloAttempts++;}
-                _supportHelloAt=Time.realtimeSinceStartup+2f;
+                if (SendWorkbenchEnvelope(AdminSupportWire.Hello())) { _supportHelloTicket = JoinTicket; _supportHelloAttempts++; }
+                _supportHelloAt = Time.realtimeSinceStartup + 2f;
             }
             _supportPresentation.Expire(Time.unscaledTime);
+            TickSupportReport();
         }
-        internal bool SendSupport(K kind,Guid token=default)
+
+        internal bool SendSupport(K kind, Guid token = default)
         {
-            if(!SupportAvailable||!HasPublishedWorldSession||!IsConnected||
-                _serverPeer?.ConnectionState!=ConnectionState.Connected)return false;
-            bool choice=kind==K.Accept||kind==K.Decline;
-            if(choice){
-                if(token==Guid.Empty||token!=SupportInvite||SupportInviteWaiting)return false;
-            }else if((kind!=K.Help&&kind!=K.CancelHelp)||token!=Guid.Empty)return false;
-            var packet=AdminSupportWire.Pack(kind,token,"");
-            if(!CanSendScopedMessage(packet))return false;
-            _serverPeer.Send(Protocol.WriteShared(packet),PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
-            NetTrafficStats.RecordSend(packet.Type,packet.Payload.Length+7);
-            if(choice)_supportPresentation.MarkChoiceSent(token,Time.unscaledTime);
+            if (!SupportAvailable || !HasPublishedWorldSession || !IsConnected ||
+                _serverPeer?.ConnectionState != ConnectionState.Connected) return false;
+            bool choice = kind == K.Accept || kind == K.Decline;
+            if (choice)
+            {
+                if (token == Guid.Empty || token != SupportInvite || SupportInviteWaiting) return false;
+            }
+            else if ((kind != K.Help && kind != K.CancelHelp) || token != Guid.Empty) return false;
+            var packet = AdminSupportWire.Pack(kind, token, "");
+            if (!CanSendScopedMessage(packet)) return false;
+            _serverPeer.Send(Protocol.WriteShared(packet), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+            NetTrafficStats.RecordSend(packet.Type, packet.Payload.Length + 7);
+            if (choice) _supportPresentation.MarkChoiceSent(token, Time.unscaledTime);
             return true;
+        }
+
+        internal bool BeginSupportReport(CoopBehaviour coop, string rawDescription, out string error)
+        {
+            error = "";
+            if (!SupportAvailable || !SupportReportAvailable || !HasPublishedWorldSession || !IsConnected ||
+                _serverPeer?.ConnectionState != ConnectionState.Connected)
+            {
+                error = "Admin help is not available right now.";
+                return false;
+            }
+            if (_supportReportPhase != SupportReportPhase.Idle)
+            {
+                error = "A help request is already being sent.";
+                return false;
+            }
+            string desc = SupportReportWire.NormalizeDescription(rawDescription);
+            if (!SupportReportWire.ValidDescription(desc))
+            {
+                error = "Please enter a plain-text description of your problem.";
+                return false;
+            }
+
+            Guid id = Guid.NewGuid();
+            _supportReportId = id;
+            _supportReportDesc = desc;
+            _supportReportBytes = null;
+            _supportReportOffset = 0;
+            _supportReportNextChunk = 0;
+            _supportReportTotalChunks = 0;
+            _supportReportJoinTicket = JoinTicket;
+            _supportReportDeadline = Time.unscaledTime + 30f;
+
+#if !THUNDERSTORE
+            var slot = new SupportCollectSlot();
+            _supportCollectSlot = slot;
+            _supportReportPhase = SupportReportPhase.Collecting;
+            _supportReportStatus = "Collecting client logs...";
+            SupportLogCollector.CollectAsync(coop, result =>
+            {
+                slot.Result = result;
+                slot.Done = true;
+            });
+            return true;
+#else
+            _supportReportStatus = "Sending help request...";
+            if (!SendSupportReportPacket(SupportReportWire.PackBegin(
+                id, desc, Plugin.Edition, Plugin.Version, false, 0, null)))
+            {
+                ResetSupportReportState();
+                error = "Could not send help request.";
+                return false;
+            }
+            _supportReportPhase = SupportReportPhase.WaitingAck;
+            return true;
+#endif
+        }
+
+        private void TickSupportReport()
+        {
+            if (_supportReportPhase == SupportReportPhase.Idle) return;
+            if (!SupportAvailable || !HasPublishedWorldSession || !IsConnected ||
+                _serverPeer?.ConnectionState != ConnectionState.Connected || _supportReportJoinTicket != JoinTicket)
+            {
+                ResetSupportReportState();
+                return;
+            }
+
+            if (Time.unscaledTime >= _supportReportDeadline)
+            {
+                ResetSupportReportState();
+                _supportReportSeq++;
+                _supportReportStatus = "Help request timed out. Please try again.";
+                CoopBehaviour.Instance?.ShowToast(_supportReportStatus, 8f);
+                return;
+            }
+
+#if !THUNDERSTORE
+            if (_supportReportPhase == SupportReportPhase.Collecting)
+            {
+                var slot = _supportCollectSlot;
+                if (slot == null || !slot.Done) return;
+                _supportCollectSlot = null;
+                var bundle = slot.Result;
+
+                bool hasLogs = bundle != null && bundle.ZipBytes != null && bundle.ZipBytes.Length > 0 &&
+                    bundle.ZipBytes.Length <= SupportReportWire.MaxBundleBytes &&
+                    bundle.Sha256 != null && bundle.Sha256.Length == SupportReportWire.Sha256Bytes;
+
+                if (!hasLogs && bundle != null && !string.IsNullOrEmpty(bundle.Error))
+                    Plugin.Logger?.LogWarning("[AdminSupport] Proceeding without log archive: " + bundle.Error);
+
+                var begin = SupportReportWire.PackBegin(
+                    _supportReportId,
+                    _supportReportDesc,
+                    Plugin.Edition,
+                    Plugin.Version,
+                    hasLogs,
+                    hasLogs ? bundle.ZipBytes.Length : 0,
+                    hasLogs ? bundle.Sha256 : null);
+
+                if (!SendSupportReportPacket(begin))
+                {
+                    ResetSupportReportState();
+                    _supportReportSeq++;
+                    _supportReportStatus = "Could not send help request.";
+                    CoopBehaviour.Instance?.ShowToast(_supportReportStatus, 8f);
+                    return;
+                }
+
+                if (hasLogs)
+                {
+                    _supportReportBytes = bundle.ZipBytes;
+                    _supportReportOffset = 0;
+                    _supportReportNextChunk = 0;
+                    _supportReportTotalChunks = SupportReportWire.ComputeChunkCount(bundle.ZipBytes.Length);
+                    _supportReportPhase = SupportReportPhase.SendingChunks;
+                    _supportReportStatus = "Sending client logs (0%)...";
+                    _supportReportDeadline = Time.unscaledTime + 45f;
+                }
+                else
+                {
+                    _supportReportPhase = SupportReportPhase.WaitingAck;
+                    _supportReportStatus = "Waiting for server confirmation...";
+                }
+                return;
+            }
+#endif
+
+            if (_supportReportPhase == SupportReportPhase.SendingChunks)
+            {
+                const int ChunksPerTick = 4;
+                const int MaxReliableQueue = 24;
+                for (int sent = 0; sent < ChunksPerTick && _supportReportNextChunk < _supportReportTotalChunks; sent++)
+                {
+                    if (_serverPeer.GetPacketsCountInReliableQueue(PeerExt.FileTransferChannel, true) >= MaxReliableQueue)
+                        break;
+
+                    int remaining = _supportReportBytes.Length - _supportReportOffset;
+                    int count = Math.Min(SupportReportWire.MaxChunkBytes, remaining);
+                    var chunk = SupportReportWire.PackChunk(_supportReportId, _supportReportNextChunk,
+                        _supportReportBytes, _supportReportOffset, count);
+                    if (!SendSupportReportPacket(chunk))
+                    {
+                        ResetSupportReportState();
+                        _supportReportSeq++;
+                        _supportReportStatus = "Connection interrupted while sending logs.";
+                        CoopBehaviour.Instance?.ShowToast(_supportReportStatus, 8f);
+                        return;
+                    }
+                    _supportReportOffset += count;
+                    _supportReportNextChunk++;
+                }
+
+                int pct = _supportReportTotalChunks > 0
+                    ? Math.Min(100, (_supportReportNextChunk * 100) / _supportReportTotalChunks)
+                    : 100;
+                if (_supportReportNextChunk >= _supportReportTotalChunks)
+                {
+                    _supportReportBytes = null;
+                    _supportReportPhase = SupportReportPhase.WaitingAck;
+                    _supportReportStatus = "Waiting for server confirmation...";
+                    _supportReportDeadline = Time.unscaledTime + 25f;
+                }
+                else
+                {
+                    _supportReportStatus = "Sending client logs (" + pct + "%)...";
+                }
+            }
+        }
+
+        private bool SendSupportReportPacket(WorldAdminEnvelopeMsg packet)
+        {
+            if (_serverPeer?.ConnectionState != ConnectionState.Connected || !CanSendScopedMessage(packet))
+                return false;
+            _serverPeer.Send(Protocol.WriteShared(packet), PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered);
+            NetTrafficStats.RecordSend(packet.Type, packet.Payload.Length + 7);
+            return true;
+        }
+
+        private void ReceiveSupportReport(WorldAdminEnvelopeMsg packet)
+        {
+            if (!SupportReportWire.TryRead(packet, out var frame)) return;
+            if (frame.Type == RK.Ready)
+            {
+                if (_supportHelloTicket == JoinTicket) SupportReportAvailable = true;
+                return;
+            }
+            if (!SupportAvailable || frame.Type != RK.Ack) return;
+            if (_supportReportPhase == SupportReportPhase.Idle || frame.ReportId != _supportReportId) return;
+
+            string msg = string.IsNullOrWhiteSpace(frame.Message)
+                ? (frame.Status == Ack.Accepted ? "Help request sent to server admins." : "Help request was not accepted.")
+                : frame.Message;
+
+            ResetSupportReportState();
+            _supportReportSeq++;
+            _supportReportStatus = msg;
+            // Accepted reports are already announced by the preceding K.HelpOpen frame on InteractiveChannel;
+            // avoid showing two duplicate toasts back-to-back.
+            if (frame.Status != Ack.Accepted || !SupportHelpOpen)
+                CoopBehaviour.Instance?.ShowToast(msg, 8f);
         }
 
         private void ReceiveAdminSupport(WorldAdminEnvelopeMsg packet)
         {
-            if(!AdminSupportWire.TryRead(packet,out var frame))return;
-            if(frame.Type==K.Ready){
-                if(frame.Token==Guid.Empty&&frame.Text.Length==0&&_supportHelloTicket==JoinTicket)SupportAvailable=true;
+            if (!AdminSupportWire.TryRead(packet, out var frame)) return;
+            if (frame.Type == K.Ready)
+            {
+                if (frame.Token == Guid.Empty && frame.Text.Length == 0 && _supportHelloTicket == JoinTicket) SupportAvailable = true;
                 return;
             }
-            if(!SupportAvailable)return;
-            string toast=_supportPresentation.Observe(frame,Time.unscaledTime);
-            // Native transient toast, not an inbox or replay history.
-            if(!string.IsNullOrEmpty(toast))CoopBehaviour.Instance?.ShowToast(toast,8f);
+            if (!SupportAvailable) return;
+            string toast = _supportPresentation.Observe(frame, Time.unscaledTime);
+            // Admin notices, warnings and invitations render as a prominent center-screen banner;
+            // routine help/result acknowledgements stay in the compact top-right toast queue.
+            if (string.IsNullOrEmpty(toast)) return;
+            if (frame.Type == K.Warning)
+                CoopBehaviour.Instance?.ShowAdminBanner("ADMIN WARNING", frame.Text, isWarning: true, lifetimeSec: 12f);
+            else if (frame.Type == K.Notice)
+                CoopBehaviour.Instance?.ShowAdminBanner("ADMIN MESSAGE", frame.Text, isWarning: false, lifetimeSec: 10f);
+            else if (frame.Type == K.Invite)
+                CoopBehaviour.Instance?.ShowAdminBanner("ADMIN INVITATION", toast, isWarning: false, lifetimeSec: 12f);
+            else
+                CoopBehaviour.Instance?.ShowToast(toast, 8f);
         }
     }
 }

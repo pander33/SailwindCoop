@@ -323,7 +323,174 @@ internal static partial class Program
         Assert(fresh.AdminSupportReady&&fresh.NextAdminSupportControlAt==0,"new connection negotiated support");
         Peer(94,AdminSupportWire.Kind.Help);
         Assert(!fresh.AdminSupportHelp&&Frames(91).Length==0,"identity help cooldown survives reconnect");
+    }
 
+    private static void TestSupportReportTicketsAndLogs(string root)
+    {
+        // 1. Wire codec roundtrip and malformed validation
+        Guid rid = Guid.NewGuid();
+        byte[] sampleZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
+            {
+                var entry = zip.CreateEntry("coop-report.txt");
+                using (var sw = new StreamWriter(entry.Open()))
+                    sw.Write("test report line 1\ntest report line 2\n");
+                var logEntry = zip.CreateEntry("BepInEx-LogOutput.log");
+                using (var sw2 = new StreamWriter(logEntry.Open()))
+                    sw2.Write(new string('A', 40000));
+            }
+            sampleZip = ms.ToArray();
+        }
+        byte[] sha;
+        using (var s = System.Security.Cryptography.SHA256.Create()) sha = s.ComputeHash(sampleZip);
+
+        Assert(SupportReportWire.TryRead(SupportReportWire.Ready(), out var readyFrame) && readyFrame.Type == SupportReportWire.Kind.Ready, "support report ready roundtrip");
+        var beginPacket = SupportReportWire.PackBegin(rid, "Boat stuck near dock\nNeed help", "Full", "0.20.2", true, sampleZip.Length, sha);
+        Assert(SupportReportWire.TryRead(beginPacket, out var parsedBegin) &&
+            parsedBegin.Type == SupportReportWire.Kind.Begin &&
+            parsedBegin.ReportId == rid &&
+            parsedBegin.Description == "Boat stuck near dock\nNeed help" &&
+            parsedBegin.HasLogs &&
+            parsedBegin.TotalLogBytes == sampleZip.Length &&
+            parsedBegin.ChunkCount == SupportReportWire.ComputeChunkCount(sampleZip.Length),
+            "support report begin roundtrip");
+        Assert(!SupportReportWire.ValidDescription("") && !SupportReportWire.ValidDescription("   ") &&
+            !SupportReportWire.ValidDescription("<b>bad</b>") &&
+            !SupportReportWire.ValidDescription(new string('x', SupportReportWire.MaxDescriptionChars + 1)),
+            "support report description validation rejects empty, markup, and oversized text");
+
+        // 2. End-to-end server reception, chunk assembly, persistence, and status count
+        var cfg = new ServerConfig { WorldId = "support-tickets-test", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var adminId = IdentityCrypto.GenerateIdentity();
+        var guest1 = IdentityCrypto.GenerateIdentity();
+        var guest2 = IdentityCrypto.GenerateIdentity();
+        cfg.AdminIds.Add(adminId.PlayerId.ToString("N"));
+        string ticketDir = Path.Combine(root, cfg.WorldId + "-tickets");
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
+        host.SupportTickets = new SupportTicketStore(ticketDir);
+
+        uint aNet = AuthenticateModClient(host, tx, 81, adminId, "Admin", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        uint g1Net = AuthenticateModClient(host, tx, 82, guest1, "SailorOne", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        uint g2Net = AuthenticateModClient(host, tx, 83, guest2, "SailorTwo", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(aNet > 1 && g1Net > 1 && g2Net > 1, "support report test peers authenticated");
+
+        SupportReportWire.Frame[] ReportFrames(uint sid) => tx.Sent
+            .Where(p => p.SessionId == sid)
+            .Select(p => p.Msg)
+            .OfType<WorldAdminEnvelopeMsg>()
+            .Select(m => SupportReportWire.TryRead(m, out var f) ? f : null)
+            .Where(f => f != null)
+            .ToArray();
+
+        foreach (uint sid in new uint[] { 81, 82, 83 })
+        {
+            tx.Sent.Clear();
+            SendModWireMsg(host, sid, AdminSupportWire.Hello());
+            Assert(ReportFrames(sid).Any(f => f.Type == SupportReportWire.Kind.Ready), "support hello negotiates SupportReportWire.Ready");
+        }
+
+        void SendFileChannel(uint sid, INetMessage msg)
+        {
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            msg.Serialize(w);
+            byte[] b = w.CopyData();
+            host.OnPacketReceived(sid, PeerExt.FileTransferChannel, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                msg.Type, new ArraySegment<byte>(b, 0, b.Length));
+        }
+
+        // Guest 1: text-only report (e.g. Thunderstore)
+        tx.Sent.Clear();
+        Guid r1 = Guid.NewGuid();
+        SendFileChannel(82, SupportReportWire.PackBegin(r1, "Cannot moor at Dragon Cliffs", "Thunderstore", "0.20.2", false, 0, null));
+        var ack1 = ReportFrames(82).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(ack1.ReportId == r1 && ack1.Status == SupportReportWire.AckCode.Accepted, "text-only support report accepted");
+        Assert(host.Sessions.ByNetId[g1Net].AdminSupportHelp, "text-only report opens AdminSupportHelp");
+        Assert(host.SupportTickets.CountOpenTickets() == 1, "ticket store persists text-only ticket");
+
+        // Guest 1 cancels help: ticket stays on disk with playerCancelled=true
+        SendModWireMsg(host, 82, AdminSupportWire.Pack(AdminSupportWire.Kind.CancelHelp, Guid.Empty, ""));
+        Assert(!host.Sessions.ByNetId[g1Net].AdminSupportHelp, "cancel clears in-game help flag");
+        string firstJson = Directory.GetFiles(ticketDir, "*.json").Single();
+        var parsedFirst = SimpleJson.ParseObject(File.ReadAllText(firstJson));
+        Assert(SimpleJson.GetBool(parsedFirst, "playerCancelled", false), "cancel marks persisted ticket as playerCancelled");
+
+        // Guest 2: report with multi-chunk ZIP log archive (Full edition)
+        // Make sure payload spans at least 2 chunks (> 32 KB)
+        byte[] largeZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
+            {
+                var rng = new Random(42);
+                byte[] noise = new byte[40000];
+                rng.NextBytes(noise);
+                var entry = zip.CreateEntry("BepInEx-LogOutput.log", System.IO.Compression.CompressionLevel.NoCompression);
+                using var es = entry.Open();
+                es.Write(noise, 0, noise.Length);
+            }
+            largeZip = ms.ToArray();
+        }
+        Assert(largeZip.Length > SupportReportWire.MaxChunkBytes, "test zip spans multiple chunks");
+        byte[] largeSha;
+        using (var s = System.Security.Cryptography.SHA256.Create()) largeSha = s.ComputeHash(largeZip);
+
+        tx.Sent.Clear();
+        Guid r2 = Guid.NewGuid();
+        SendFileChannel(83, SupportReportWire.PackBegin(r2, "Inventory desync after trade", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        ushort chunks = SupportReportWire.ComputeChunkCount(largeZip.Length);
+        int off = 0;
+        for (ushort idx = 0; idx < chunks; idx++)
+        {
+            int len = Math.Min(SupportReportWire.MaxChunkBytes, largeZip.Length - off);
+            SendFileChannel(83, SupportReportWire.PackChunk(r2, idx, largeZip, off, len));
+            off += len;
+        }
+        var ack2 = ReportFrames(83).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(ack2.ReportId == r2 && ack2.Status == SupportReportWire.AckCode.Accepted, "multi-chunk log report accepted");
+        Assert(Directory.GetFiles(ticketDir, "*.zip").Length == 1, "log zip saved alongside ticket json");
+        Assert(Directory.GetFiles(ticketDir, "*.json").Length == 2, "two tickets saved");
+        var statusObj = host.BuildPanelStatusObject("running", 7777, 10, "0.20.2");
+        Assert(SimpleJson.GetInt(statusObj, "openSupportTickets", 0) == 2, "panel status reports openSupportTickets");
+
+        // Guest 2 retry while help is already open is rejected without creating a duplicate ticket
+        tx.Sent.Clear();
+        Guid r3 = Guid.NewGuid();
+        host.Sessions.ByNetId[g2Net].NextAdminSupportControlAt = 0;
+        SendFileChannel(83, SupportReportWire.PackBegin(r3, "Duplicate while open", "Full", "0.20.2", false, 0, null));
+        var ack3 = ReportFrames(83).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(ack3.Status == SupportReportWire.AckCode.Rejected, "duplicate help ticket while open is rejected");
+        Assert(Directory.GetFiles(ticketDir, "*.json").Length == 2, "duplicate open attempt does not create a third ticket");
+
+        // After cancelling help, immediate retry is still rate-limited by the 20s identity cooldown
+        SendModWireMsg(host, 83, AdminSupportWire.Pack(AdminSupportWire.Kind.CancelHelp, Guid.Empty, ""));
+        tx.Sent.Clear();
+        Guid r4 = Guid.NewGuid();
+        host.Sessions.ByNetId[g2Net].NextAdminSupportControlAt = 0;
+        SendFileChannel(83, SupportReportWire.PackBegin(r4, "Spam retry after cancel", "Full", "0.20.2", false, 0, null));
+        var ack4 = ReportFrames(83).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(ack4.Status == SupportReportWire.AckCode.RateLimited, "rapid second help ticket after cancel is rate-limited");
+
+        // Fresh guest: aborted Begin(hasLogs=true) triggers short Begin cooldown against rapid retry spam
+        var guest3 = IdentityCrypto.GenerateIdentity();
+        uint g3Net = AuthenticateModClient(host, tx, 84, guest3, "SailorThree", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(g3Net > 1, "guest3 authenticated");
+        SendModWireMsg(host, 84, AdminSupportWire.Hello());
+        tx.Sent.Clear();
+        Guid r5 = Guid.NewGuid();
+        SendFileChannel(84, SupportReportWire.PackBegin(r5, "Started but aborted", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        host.Sessions.ByNetId[g3Net].NextAdminSupportControlAt = 0;
+        Guid r6 = Guid.NewGuid();
+        SendFileChannel(84, SupportReportWire.PackBegin(r6, "Immediate second begin", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        var ack6 = ReportFrames(84).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(ack6.ReportId == r6 && ack6.Status == SupportReportWire.AckCode.RateLimited, "rapid Begin spam is rate-limited");
+        Assert(Directory.GetFiles(ticketDir, "*.json").Length == 2, "aborted begins do not create tickets");
     }
 }
 
