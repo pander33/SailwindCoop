@@ -1434,6 +1434,7 @@ namespace SailwindCoop.Runtime
 #endif
             if (BackAdminTools()) return;
             if (_helpRequestOpen) { CloseHelpRequestComposer(); return; }
+            if (BackHelpHistoryView()) return;
             if (_helpOpen) { CloseHelpSubPage(); return; }
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crew.Open)
@@ -1834,8 +1835,10 @@ namespace SailwindCoop.Runtime
                 _helpOpen = false;
                 _helpPageIndex = 0;
                 ResetHelpRequestComposer();
+                ResetHelpHistoryView();
             }
             SyncHelpRequestSubPage();
+            SyncHelpHistorySubPage();
             if (mode != CoopMenuUI.Mode.Joined)
             {
                 _joinedPageIndex = 0;
@@ -2024,6 +2027,10 @@ namespace SailwindCoop.Runtime
                 if (_helpRequestOpen)
                 {
                     body = BuildHelpRequestSubPage(rows, out primary);
+                }
+                else if (_helpHistoryOpen)
+                {
+                    body = BuildHelpHistorySubPage(rows, out primary);
                 }
                 else if (_helpOpen)
                 {
@@ -2550,6 +2557,8 @@ namespace SailwindCoop.Runtime
         {
             if (_helpRequestOpen)
                 return BuildHelpRequestSubPage(rows, out primary);
+            if (_helpHistoryOpen)
+                return BuildHelpHistorySubPage(rows, out primary);
             if (_helpOpen)
                 return BuildHelpSubPage(rows, out primary);
 #if EMBEDDED_HOST

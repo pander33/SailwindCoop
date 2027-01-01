@@ -25,6 +25,8 @@ namespace SailwindCoop.Runtime
 #endif
             PlayUiSound(UISounds.buttonClick);
             _typing = false;
+            ResetHelpRequestComposer();
+            ResetHelpHistoryView();
             _crew.Close();
             _steamInvites = null;
             _helpOpen = true;

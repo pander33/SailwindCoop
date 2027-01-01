@@ -710,5 +710,324 @@ internal static partial class Program
             .Any(m => SupportReportWire.TryRead(m, out var f) && f.Type == SupportReportWire.Kind.Ready);
         Assert(gotSupportReady && !gotReportReady, "server without SupportTickets advertises AdminSupport but not SupportReportWire.Ready");
     }
+
+    private static void TestSupportTicketAdminRepliesAndResolve(string root)
+    {
+        // 1. SplitReplyForNotice covers short, long multi-part, sanitization, and UTF-16 surrogate boundaries.
+        var shortParts = SupportTicketStore.SplitReplyForNotice("  <Fixed>\n\tyour\r\nboat!  ");
+        Assert(shortParts.Count == 1 && shortParts[0] == "Admin: Fixed your boat!" && AdminSupportWire.ValidText(shortParts[0]),
+            "short reply sanitized into one valid notice");
+
+        string longRussian = string.Join(" ", Enumerable.Repeat("Привет, перенесли шлюп в порт Fort Aestrin!", 10));
+        var longParts = SupportTicketStore.SplitReplyForNotice(longRussian);
+        Assert(longParts.Count >= 2 && longParts.Count <= SupportTicketStore.MaxReplyNoticeParts,
+            "long reply splits into bounded multi-part notices");
+        Assert(longParts[0].StartsWith("[1/" + longParts.Count + "] Admin: ", StringComparison.Ordinal),
+            "first multi-part notice carries index and Admin prefix");
+        foreach (string p in longParts)
+            Assert(AdminSupportWire.ValidText(p) && p.Length <= AdminSupportWire.MaxText, "every reply part is wire-valid");
+
+        string emojiRun = new string('a', 82) + "⛵⛵⛵⛵⛵⛵⛵⛵⛵⛵";
+        var emojiParts = SupportTicketStore.SplitReplyForNotice(emojiRun);
+        Assert(emojiParts.Count == 2 && emojiParts.All(AdminSupportWire.ValidText),
+            "splitting never breaks a UTF-16 surrogate pair");
+
+        // 2. End-to-end delivery: online reply+resolve, online resolve-only, offline login delivery, world isolation.
+        var cfg = new ServerConfig { WorldId = "support-replies-world", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var tx = new ModApiSmokeTransport();
+        string ticketDir = Path.Combine(root, "support-replies-tickets");
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg)
+        {
+            SupportTickets = new SupportTicketStore(ticketDir),
+        };
+
+        var onlinePlayer = IdentityCrypto.GenerateIdentity();
+        var offlinePlayer = IdentityCrypto.GenerateIdentity();
+        var resolveOnlyPlayer = IdentityCrypto.GenerateIdentity();
+
+        uint onlineNet = AuthenticateModClient(host, tx, 201, onlinePlayer, "OnlineCaptain", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        uint resolveNet = AuthenticateModClient(host, tx, 202, resolveOnlyPlayer, "ResolveOnly", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(onlineNet > 1 && resolveNet > 1, "online test players authenticated");
+
+        SendModWireMsg(host, 201, AdminSupportWire.Hello());
+        SendModWireMsg(host, 202, AdminSupportWire.Hello());
+
+        var sOnline = host.Sessions.ByNetId[onlineNet];
+        var sResolve = host.Sessions.ByNetId[resolveNet];
+        // Model sessions having been ready past the 2 s join fade-in delay.
+        sOnline.AdminSupportReadyAt = host.ClockMs - 5000;
+        sResolve.AdminSupportReadyAt = host.ClockMs - 5000;
+
+        // Both players open detailed tickets.
+        SendModWireMsg(host, 201, SupportReportWire.PackBegin(Guid.NewGuid(), "Stuck on reef", "Full", "0.21.0", false, 0, null));
+        SendModWireMsg(host, 202, SupportReportWire.PackBegin(Guid.NewGuid(), "Need unstuck", "Full", "0.21.0", false, 0, null));
+        Assert(sOnline.AdminSupportHelp && !string.IsNullOrEmpty(sOnline.ActiveSupportTicketId), "online ticket active");
+        Assert(sResolve.AdminSupportHelp && !string.IsNullOrEmpty(sResolve.ActiveSupportTicketId), "resolve-only ticket active");
+        string onlineTicketId = sOnline.ActiveSupportTicketId;
+        string resolveTicketId = sResolve.ActiveSupportTicketId;
+
+        // Panel resolves resolveTicketId without a reply, and replies + resolves onlineTicketId.
+        string resolveJsonPath = Path.Combine(ticketDir, resolveTicketId + ".json");
+        var resolveObj = SimpleJson.ParseObject(File.ReadAllText(resolveJsonPath));
+        resolveObj["status"] = "resolved";
+        File.WriteAllText(resolveJsonPath, SimpleJson.SerializeObject(resolveObj, false));
+
+        string onlineJsonPath = Path.Combine(ticketDir, onlineTicketId + ".json");
+        string replyId1 = Guid.NewGuid().ToString("N");
+        var onlineObj = SimpleJson.ParseObject(File.ReadAllText(onlineJsonPath));
+        onlineObj["status"] = "resolved";
+        onlineObj["replies"] = new System.Collections.Generic.List<object>
+        {
+            new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["id"] = replyId1,
+                ["text"] = "Moved your boat to Fort Aestrin pier!",
+                ["createdUtcMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            },
+        };
+        string panelWrittenJson = SimpleJson.SerializeObject(onlineObj, false);
+        File.WriteAllText(onlineJsonPath, panelWrittenJson);
+
+        // Also seed a pending reply for the offline player, plus a reply from a DIFFERENT world that must NOT deliver.
+        string offlineTicketId = "20270101-120000-off00001";
+        string offlineReplyId = Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(ticketDir, offlineTicketId + ".json"), SimpleJson.SerializeObject(
+            new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["id"] = offlineTicketId,
+                ["status"] = "resolved",
+                ["worldId"] = cfg.WorldId,
+                ["playerId"] = offlinePlayer.PlayerId.ToString("N"),
+                ["description"] = "Offline bug report",
+                ["replies"] = new System.Collections.Generic.List<object>
+                {
+                    new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        ["id"] = offlineReplyId,
+                        ["text"] = "Fixed while you were away!",
+                        ["createdUtcMs"] = 1798800000000L,
+                    },
+                },
+            }, false));
+
+        string otherWorldTicketId = "20270101-120001-oth00001";
+        string otherWorldReplyId = Guid.NewGuid().ToString("N");
+        File.WriteAllText(Path.Combine(ticketDir, otherWorldTicketId + ".json"), SimpleJson.SerializeObject(
+            new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["id"] = otherWorldTicketId,
+                ["status"] = "resolved",
+                ["worldId"] = "different-world-id",
+                ["playerId"] = offlinePlayer.PlayerId.ToString("N"),
+                ["description"] = "Other world bug",
+                ["replies"] = new System.Collections.Generic.List<object>
+                {
+                    new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        ["id"] = otherWorldReplyId,
+                        ["text"] = "Should never cross worlds",
+                        ["createdUtcMs"] = 1798800001000L,
+                    },
+                },
+            }, false));
+
+        System.Collections.Generic.List<AdminSupportWire.Frame> SupportFrames(uint sid) =>
+            tx.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Select(m => AdminSupportWire.TryRead(m, out var f) ? f : null).Where(f => f != null).ToList();
+
+        // Force tick delivery check.
+        var nextCheckField = typeof(WorldServerHost).GetField("_nextSupportDeliveryCheckAt",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var tickMethod = typeof(WorldServerHost).GetMethod("TickSupportTicketDeliveries",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        tx.Sent.Clear();
+        nextCheckField.SetValue(host, 0L);
+        tickMethod.Invoke(host, new object[] { host.ClockMs });
+
+        var onlineFrames = SupportFrames(201);
+        Assert(onlineFrames.Count == 2 &&
+            onlineFrames[0].Type == AdminSupportWire.Kind.HelpClosed && onlineFrames[0].Text == "" &&
+            onlineFrames[1].Type == AdminSupportWire.Kind.Notice && onlineFrames[1].Text == "Admin: Moved your boat to Fort Aestrin pier!",
+            "online player gets silent HelpClosed followed by admin reply banner");
+        Assert(!sOnline.AdminSupportHelp && sOnline.ActiveSupportTicketId == null, "online ticket state cleared");
+        Assert(File.ReadAllText(onlineJsonPath) == panelWrittenJson, "server ack sidecar never overwrites panel json");
+        Assert(File.Exists(Path.Combine(ticketDir, onlineTicketId + ".ack")), "server wrote .ack sidecar");
+
+        var resolveFrames = SupportFrames(202);
+        Assert(resolveFrames.Count == 1 &&
+            resolveFrames[0].Type == AdminSupportWire.Kind.HelpClosed &&
+            resolveFrames[0].Text == "Help request resolved.",
+            "resolve without reply notifies online player with HelpClosed toast");
+        Assert(!sResolve.AdminSupportHelp, "resolve-only ticket state cleared");
+
+        // Second tick must NOT re-deliver the already acknowledged reply.
+        tx.Sent.Clear();
+        nextCheckField.SetValue(host, 0L);
+        tickMethod.Invoke(host, new object[] { host.ClockMs });
+        Assert(SupportFrames(201).Count == 0 && SupportFrames(202).Count == 0, "no duplicate deliveries on repeat ticks");
+
+        // Offline player joins: nothing delivered before 2 s delay, then exact world reply delivered once.
+        uint offNet = AuthenticateModClient(host, tx, 203, offlinePlayer, "OfflineCaptain", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(offNet > 1, "offline player joined");
+        SendModWireMsg(host, 203, AdminSupportWire.Hello());
+        tx.Sent.Clear();
+        tickMethod.Invoke(host, new object[] { host.ClockMs });
+        Assert(SupportFrames(203).Count == 0, "reply waits until join delay passes");
+
+        var sOff = host.Sessions.ByNetId[offNet];
+        sOff.AdminSupportReadyAt = host.ClockMs - 3000;
+        tickMethod.Invoke(host, new object[] { host.ClockMs });
+        var offFrames = SupportFrames(203);
+        Assert(offFrames.Count == 1 && offFrames[0].Type == AdminSupportWire.Kind.Notice &&
+            offFrames[0].Text == "Admin: Fixed while you were away!",
+            "offline player receives pending reply on login and ignores other-world tickets");
+        Assert(File.Exists(Path.Combine(ticketDir, offlineTicketId + ".ack")), "offline reply ack written");
+        Assert(!File.Exists(Path.Combine(ticketDir, otherWorldTicketId + ".ack")), "other-world reply untouched");
+    }
+
+    private static void TestSupportTicketPlayerHistory(string root)
+    {
+        // 1. Wire round-trip and malformed rejection for HistoryReady / HistoryRequest / HistoryResponse.
+        var readyFrame = SupportReportWire.HistoryReady();
+        Assert(SupportReportWire.TryRead(readyFrame, out var parsedReady) &&
+            parsedReady.Type == SupportReportWire.Kind.HistoryReady, "HistoryReady round-trip");
+
+        Guid reqId = Guid.NewGuid();
+        var reqFrame = SupportReportWire.PackHistoryRequest(reqId);
+        Assert(SupportReportWire.TryRead(reqFrame, out var parsedReq) &&
+            parsedReq.Type == SupportReportWire.Kind.HistoryRequest && parsedReq.ReportId == reqId,
+            "HistoryRequest round-trip");
+
+        var sample = new[]
+        {
+            new SupportReportWire.HistoryTicket
+            {
+                Id = "20270101-120000-hist0001",
+                CreatedUtcMs = 1798800000000L,
+                ResolvedUtcMs = 1798800100000L,
+                IsResolved = true,
+                PlayerCancelled = false,
+                HasLogs = true,
+                Description = "Boat stuck on reef\nLine 2",
+                Replies = new[]
+                {
+                    new SupportReportWire.HistoryReply { CreatedUtcMs = 1798800050000L, Text = "Checking logs" },
+                    new SupportReportWire.HistoryReply { CreatedUtcMs = 1798800100000L, Text = "Moved your boat to pier!" },
+                },
+            },
+        };
+        var respFrame = SupportReportWire.PackHistoryResponse(reqId, sample);
+        Assert(SupportReportWire.TryRead(respFrame, out var parsedResp) &&
+            parsedResp.Type == SupportReportWire.Kind.HistoryResponse &&
+            parsedResp.ReportId == reqId &&
+            parsedResp.Tickets.Length == 1 &&
+            parsedResp.Tickets[0].Id == "20270101-120000-hist0001" &&
+            parsedResp.Tickets[0].IsResolved &&
+            parsedResp.Tickets[0].HasLogs &&
+            parsedResp.Tickets[0].Replies.Length == 2 &&
+            parsedResp.Tickets[0].Replies[1].Text == "Moved your boat to pier!",
+            "HistoryResponse round-trip");
+
+        // Truncation and trailing bytes must be rejected.
+        for (int i = 0; i < respFrame.Payload.Length; i++)
+            Assert(!SupportReportWire.TryRead(new WorldAdminEnvelopeMsg
+            {
+                SubType = SupportReportWire.Subtype,
+                Payload = respFrame.Payload.Take(i).ToArray(),
+            }, out _), "truncated HistoryResponse rejected at " + i);
+        Assert(!SupportReportWire.TryRead(new WorldAdminEnvelopeMsg
+        {
+            SubType = SupportReportWire.Subtype,
+            Payload = respFrame.Payload.Concat(new byte[] { 0 }).ToArray(),
+        }, out _), "trailing byte on HistoryResponse rejected");
+
+        // 2. WorldServer serves ONLY the requesting player's tickets from THIS world, newest first,
+        // never leaks another player's tickets or internal-only adminNote, and rate-limits rapid requests.
+        var cfg = new ServerConfig { WorldId = "support-history-world", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var tx = new ModApiSmokeTransport();
+        string ticketDir = Path.Combine(root, "support-history-tickets");
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg)
+        {
+            SupportTickets = new SupportTicketStore(ticketDir),
+        };
+
+        var p1 = IdentityCrypto.GenerateIdentity();
+        var p2 = IdentityCrypto.GenerateIdentity();
+        uint p1Net = AuthenticateModClient(host, tx, 211, p1, "HistPlayerOne", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        uint p2Net = AuthenticateModClient(host, tx, 212, p2, "HistPlayerTwo", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+        Assert(p1Net > 1 && p2Net > 1, "history test peers authenticated");
+
+        tx.Sent.Clear();
+        SendModWireMsg(host, 211, AdminSupportWire.Hello());
+        SendModWireMsg(host, 212, AdminSupportWire.Hello());
+        bool gotHistoryReady = tx.Sent.Where(p => p.SessionId == 211).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Any(m => SupportReportWire.TryRead(m, out var f) && f.Type == SupportReportWire.Kind.HistoryReady);
+        Assert(gotHistoryReady, "server with SupportTickets advertises HistoryReady");
+
+        Directory.CreateDirectory(ticketDir);
+        void WriteTicket(string id, string playerId, string worldId, long createdMs, string status, string desc, string adminNote, params (long ts, string text)[] replies)
+        {
+            var dict = new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["id"] = id,
+                ["createdUtcMs"] = createdMs,
+                ["status"] = status,
+                ["worldId"] = worldId,
+                ["playerId"] = playerId,
+                ["description"] = desc,
+                ["adminNote"] = adminNote ?? "",
+                ["hasLogs"] = true,
+            };
+            if (replies != null && replies.Length > 0)
+            {
+                var list = new System.Collections.Generic.List<object>();
+                foreach (var r in replies)
+                {
+                    list.Add(new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        ["id"] = Guid.NewGuid().ToString("N"),
+                        ["createdUtcMs"] = r.ts,
+                        ["text"] = r.text,
+                    });
+                }
+                dict["replies"] = list;
+            }
+            File.WriteAllText(Path.Combine(ticketDir, id + ".json"), SimpleJson.SerializeObject(dict, false));
+        }
+
+        WriteTicket("20270101-100000-p1old001", p1.PlayerId.ToString("N"), cfg.WorldId, 1798800001000L, "resolved",
+            "Older bug", "Private internal note", (1798800002000L, "Public admin reply"));
+        WriteTicket("20270101-110000-p1new002", p1.PlayerId.ToString("N"), cfg.WorldId, 1798800005000L, "open",
+            "Newer bug", "Internal note only");
+        WriteTicket("20270101-115000-p1oth003", p1.PlayerId.ToString("N"), "other-world-id", 1798800009000L, "open",
+            "Other world bug", "");
+        WriteTicket("20270101-120000-p2sec004", p2.PlayerId.ToString("N"), cfg.WorldId, 1798800010000L, "open",
+            "Player two secret bug", "", (1798800011000L, "Secret reply to p2"));
+
+        tx.Sent.Clear();
+        Guid r1 = Guid.NewGuid();
+        SendModWireMsg(host, 211, SupportReportWire.PackHistoryRequest(r1));
+        var responses = tx.Sent.Where(p => p.SessionId == 211).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Select(m => SupportReportWire.TryRead(m, out var f) ? f : null)
+            .Where(f => f != null && f.Type == SupportReportWire.Kind.HistoryResponse).ToList();
+        Assert(responses.Count == 1 && responses[0].ReportId == r1, "single HistoryResponse received");
+        var tickets = responses[0].Tickets;
+        Assert(tickets.Length == 2, "player 1 sees only own 2 tickets in this world");
+        Assert(tickets[0].Id == "20270101-110000-p1new002" && tickets[0].Replies.Length == 0,
+            "newest ticket first and internal-only adminNote is never exposed as a reply");
+        Assert(tickets[1].Id == "20270101-100000-p1old001" && tickets[1].IsResolved &&
+            tickets[1].Replies.Length == 1 && tickets[1].Replies[0].Text == "Public admin reply",
+            "older ticket includes explicit admin reply");
+
+        // Immediate second request within 1s cooldown is ignored.
+        tx.Sent.Clear();
+        SendModWireMsg(host, 211, SupportReportWire.PackHistoryRequest(Guid.NewGuid()));
+        Assert(!tx.Sent.Any(p => p.SessionId == 211), "rapid history request is rate-limited");
+    }
 }
 

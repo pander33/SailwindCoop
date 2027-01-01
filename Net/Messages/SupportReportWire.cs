@@ -18,6 +18,10 @@ namespace SailwindCoop.Net
         internal const int MaxChunkBytes = 32 * 1024;
         internal const int MaxChunks = (MaxBundleBytes + MaxChunkBytes - 1) / MaxChunkBytes;
         internal const int Sha256Bytes = 32;
+        internal const int MaxHistoryTickets = 15;
+        internal const int MaxHistoryRepliesPerTicket = 10;
+        internal const int MaxHistoryIdChars = 80;
+        internal const int MaxHistoryPayloadBytes = 64 * 1024;
 
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -27,6 +31,27 @@ namespace SailwindCoop.Net
             Begin = 2,
             Chunk = 3,
             Ack = 4,
+            HistoryReady = 5,
+            HistoryRequest = 6,
+            HistoryResponse = 7,
+        }
+
+        internal sealed class HistoryReply
+        {
+            internal long CreatedUtcMs;
+            internal string Text = "";
+        }
+
+        internal sealed class HistoryTicket
+        {
+            internal string Id = "";
+            internal long CreatedUtcMs;
+            internal long ResolvedUtcMs;
+            internal bool IsResolved;
+            internal bool PlayerCancelled;
+            internal bool HasLogs;
+            internal string Description = "";
+            internal HistoryReply[] Replies = Array.Empty<HistoryReply>();
         }
 
         internal enum AckCode : byte
@@ -53,6 +78,7 @@ namespace SailwindCoop.Net
             internal byte[] Data = Array.Empty<byte>();
             internal AckCode Status;
             internal string Message = "";
+            internal HistoryTicket[] Tickets = Array.Empty<HistoryTicket>();
         }
 
         internal static bool ValidDescription(string text)
@@ -131,6 +157,93 @@ namespace SailwindCoop.Net
         internal static WorldAdminEnvelopeMsg Ready()
         {
             return new WorldAdminEnvelopeMsg { SubType = Subtype, Payload = new[] { (byte)Kind.Ready } };
+        }
+
+        internal static WorldAdminEnvelopeMsg HistoryReady()
+        {
+            return new WorldAdminEnvelopeMsg { SubType = Subtype, Payload = new[] { (byte)Kind.HistoryReady } };
+        }
+
+        internal static WorldAdminEnvelopeMsg PackHistoryRequest(Guid requestId)
+        {
+            if (requestId == Guid.Empty) throw new ArgumentException("RequestId required.", nameof(requestId));
+            using (var ms = new MemoryStream(17))
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write((byte)Kind.HistoryRequest);
+                w.Write(requestId.ToByteArray());
+                return new WorldAdminEnvelopeMsg { SubType = Subtype, Payload = ms.ToArray() };
+            }
+        }
+
+        internal static WorldAdminEnvelopeMsg PackHistoryResponse(Guid requestId, System.Collections.Generic.IList<HistoryTicket> tickets)
+        {
+            if (requestId == Guid.Empty) throw new ArgumentException("RequestId required.", nameof(requestId));
+            var encoded = new System.Collections.Generic.List<byte[]>();
+            int totalBytes = 1 + 16 + 1;
+            int maxCount = tickets != null ? Math.Min(tickets.Count, MaxHistoryTickets) : 0;
+
+            for (int i = 0; i < maxCount; i++)
+            {
+                HistoryTicket t = tickets[i];
+                if (t == null) continue;
+                string id = SanitizeShortText(t.Id, MaxHistoryIdChars);
+                string desc = NormalizeDescription(t.Description, MaxDescriptionChars);
+                if (id.Length == 0 || desc.Length == 0) continue;
+
+                byte flags = 0;
+                if (t.IsResolved) flags |= 1;
+                if (t.PlayerCancelled) flags |= 2;
+                if (t.HasLogs) flags |= 4;
+
+                var validReplies = new System.Collections.Generic.List<HistoryReply>();
+                if (t.Replies != null)
+                {
+                    for (int r = 0; r < t.Replies.Length && validReplies.Count < MaxHistoryRepliesPerTicket; r++)
+                    {
+                        HistoryReply rep = t.Replies[r];
+                        if (rep == null) continue;
+                        string rText = NormalizeDescription(rep.Text, MaxDescriptionChars);
+                        if (rText.Length == 0) continue;
+                        validReplies.Add(new HistoryReply { CreatedUtcMs = rep.CreatedUtcMs, Text = rText });
+                    }
+                }
+
+                byte[] rowBytes;
+                using (var rms = new MemoryStream())
+                using (var rw = new BinaryWriter(rms))
+                {
+                    PutUtf8(rw, id, MaxHistoryIdChars);
+                    rw.Write(t.CreatedUtcMs);
+                    rw.Write(t.ResolvedUtcMs);
+                    rw.Write(flags);
+                    PutUtf8(rw, desc, MaxDescriptionChars);
+                    rw.Write((byte)validReplies.Count);
+                    for (int r = 0; r < validReplies.Count; r++)
+                    {
+                        rw.Write(validReplies[r].CreatedUtcMs);
+                        PutUtf8(rw, validReplies[r].Text, MaxDescriptionChars);
+                    }
+                    rowBytes = rms.ToArray();
+                }
+
+                if (totalBytes + rowBytes.Length > MaxHistoryPayloadBytes)
+                    break;
+
+                encoded.Add(rowBytes);
+                totalBytes += rowBytes.Length;
+            }
+
+            using (var ms = new MemoryStream(totalBytes))
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write((byte)Kind.HistoryResponse);
+                w.Write(requestId.ToByteArray());
+                w.Write((byte)encoded.Count);
+                for (int i = 0; i < encoded.Count; i++)
+                    w.Write(encoded[i]);
+                return new WorldAdminEnvelopeMsg { SubType = Subtype, Payload = ms.ToArray() };
+            }
         }
 
         internal static WorldAdminEnvelopeMsg PackBegin(
@@ -229,6 +342,69 @@ namespace SailwindCoop.Net
                             if (ms.Position != ms.Length) return false;
                             frame = new Frame { Type = Kind.Ready };
                             return true;
+
+                        case Kind.HistoryReady:
+                            if (ms.Position != ms.Length) return false;
+                            frame = new Frame { Type = Kind.HistoryReady };
+                            return true;
+
+                        case Kind.HistoryRequest:
+                        {
+                            Guid reqId = ReadGuid(r);
+                            if (reqId == Guid.Empty || ms.Position != ms.Length) return false;
+                            frame = new Frame { Type = Kind.HistoryRequest, ReportId = reqId };
+                            return true;
+                        }
+
+                        case Kind.HistoryResponse:
+                        {
+                            if (packet.Payload.Length > MaxHistoryPayloadBytes) return false;
+                            Guid reqId = ReadGuid(r);
+                            if (reqId == Guid.Empty) return false;
+                            byte count = r.ReadByte();
+                            if (count > MaxHistoryTickets) return false;
+                            var tickets = new HistoryTicket[count];
+                            for (int i = 0; i < count; i++)
+                            {
+                                string id = GetUtf8(r, MaxHistoryIdChars);
+                                if (string.IsNullOrEmpty(id) || !ValidShortText(id, MaxHistoryIdChars)) return false;
+                                long created = r.ReadInt64();
+                                long resolved = r.ReadInt64();
+                                byte flags = r.ReadByte();
+                                if ((flags & ~7) != 0) return false;
+                                string desc = GetUtf8(r, MaxDescriptionChars);
+                                if (!ValidDescription(desc)) return false;
+                                byte replyCount = r.ReadByte();
+                                if (replyCount > MaxHistoryRepliesPerTicket) return false;
+                                var replies = new HistoryReply[replyCount];
+                                for (int j = 0; j < replyCount; j++)
+                                {
+                                    long rCreated = r.ReadInt64();
+                                    string rText = GetUtf8(r, MaxDescriptionChars);
+                                    if (!ValidDescription(rText)) return false;
+                                    replies[j] = new HistoryReply { CreatedUtcMs = rCreated, Text = rText };
+                                }
+                                tickets[i] = new HistoryTicket
+                                {
+                                    Id = id,
+                                    CreatedUtcMs = created,
+                                    ResolvedUtcMs = resolved,
+                                    IsResolved = (flags & 1) != 0,
+                                    PlayerCancelled = (flags & 2) != 0,
+                                    HasLogs = (flags & 4) != 0,
+                                    Description = desc,
+                                    Replies = replies,
+                                };
+                            }
+                            if (ms.Position != ms.Length) return false;
+                            frame = new Frame
+                            {
+                                Type = Kind.HistoryResponse,
+                                ReportId = reqId,
+                                Tickets = tickets,
+                            };
+                            return true;
+                        }
 
                         case Kind.Begin:
                         {

@@ -32,6 +32,10 @@ namespace SailwindCoop.Runtime
         private long _supportReportJoinTicket = long.MinValue;
         private string _supportReportStatus = "";
         private int _supportReportSeq;
+        private Guid _supportHistoryRequestId;
+        private float _supportHistoryDeadline;
+        private float _supportHistoryCooldownUntil;
+        private long _supportHistoryJoinTicket = long.MinValue;
 #if !THUNDERSTORE
         private sealed class SupportCollectSlot
         {
@@ -43,6 +47,14 @@ namespace SailwindCoop.Runtime
 
         internal bool SupportAvailable { get; private set; }
         internal bool SupportReportAvailable { get; private set; }
+        internal bool SupportHistoryAvailable { get; private set; }
+        internal bool SupportHasUnreadReply { get; private set; }
+        internal bool SupportHistoryLoading { get; private set; }
+        internal bool SupportHistoryLoaded { get; private set; }
+        internal string SupportHistoryError { get; private set; } = "";
+        internal SupportReportWire.HistoryTicket[] SupportHistoryTickets { get; private set; } = Array.Empty<SupportReportWire.HistoryTicket>();
+        internal int SupportHistorySeq { get; private set; }
+        internal int SupportReplyArrivalSeq { get; private set; }
         internal bool SupportHelpOpen => _supportPresentation.HelpOpen;
         internal bool SupportReportBusy => _supportReportPhase != SupportReportPhase.Idle;
         internal string SupportReportStatus => _supportReportStatus;
@@ -59,9 +71,63 @@ namespace SailwindCoop.Runtime
             _supportHelloAttempts = 0;
             SupportAvailable = false;
             SupportReportAvailable = false;
+            SupportHistoryAvailable = false;
+            SupportHasUnreadReply = false;
             _supportPresentation.Reset();
             ResetSupportReportState();
+            ResetSupportHistoryState();
             CoopBehaviour.Instance?.ClearAdminBanner();
+        }
+
+        private void ResetSupportHistoryState()
+        {
+            _supportHistoryRequestId = Guid.Empty;
+            _supportHistoryDeadline = 0f;
+            _supportHistoryCooldownUntil = 0f;
+            _supportHistoryJoinTicket = long.MinValue;
+            SupportHistoryLoading = false;
+            SupportHistoryLoaded = false;
+            SupportHistoryError = "";
+            SupportHistoryTickets = Array.Empty<SupportReportWire.HistoryTicket>();
+        }
+
+        internal void MarkSupportRepliesRead() => SupportHasUnreadReply = false;
+
+        internal bool RequestSupportHistory(bool bypassCooldown = false)
+        {
+            if (!SupportAvailable || !SupportHistoryAvailable || !HasPublishedWorldSession || !IsConnected ||
+                _serverPeer?.ConnectionState != ConnectionState.Connected)
+            {
+                SupportHistoryLoading = false;
+                SupportHistoryError = "Help history is not available right now.";
+                SupportHistorySeq++;
+                return false;
+            }
+            float now = Time.unscaledTime;
+            if (SupportHistoryLoading && _supportHistoryRequestId != Guid.Empty && now < _supportHistoryDeadline)
+                return true;
+            if (!bypassCooldown && SupportHistoryLoaded && now < _supportHistoryCooldownUntil)
+                return true;
+
+            Guid reqId = Guid.NewGuid();
+            var packet = SupportReportWire.PackHistoryRequest(reqId);
+            if (!CanSendScopedMessage(packet))
+            {
+                SupportHistoryLoading = false;
+                SupportHistoryError = "Could not request help history.";
+                SupportHistorySeq++;
+                return false;
+            }
+            _serverPeer.Send(Protocol.WriteShared(packet), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+            NetTrafficStats.RecordSend(packet.Type, packet.Payload.Length + 7);
+            _supportHistoryRequestId = reqId;
+            _supportHistoryJoinTicket = JoinTicket;
+            _supportHistoryDeadline = now + 10f;
+            _supportHistoryCooldownUntil = now + 1.2f;
+            SupportHistoryLoading = true;
+            SupportHistoryError = "";
+            SupportHistorySeq++;
+            return true;
         }
 
         private void ResetSupportReportState()
@@ -93,6 +159,13 @@ namespace SailwindCoop.Runtime
             float now = Time.unscaledTime;
             _supportPresentation.Expire(now);
             TickSupportReport(now);
+            if (SupportHistoryLoading && (now >= _supportHistoryDeadline || _supportHistoryJoinTicket != JoinTicket))
+            {
+                SupportHistoryLoading = false;
+                _supportHistoryRequestId = Guid.Empty;
+                SupportHistoryError = "Help history request timed out. Try Refresh.";
+                SupportHistorySeq++;
+            }
         }
 
         internal bool SendSupport(K kind, Guid token = default)
@@ -312,6 +385,23 @@ namespace SailwindCoop.Runtime
                 if (_supportHelloTicket == JoinTicket) SupportReportAvailable = true;
                 return;
             }
+            if (frame.Type == RK.HistoryReady)
+            {
+                if (_supportHelloTicket == JoinTicket) SupportHistoryAvailable = true;
+                return;
+            }
+            if (frame.Type == RK.HistoryResponse)
+            {
+                if (!SupportAvailable || frame.ReportId == Guid.Empty || frame.ReportId != _supportHistoryRequestId)
+                    return;
+                SupportHistoryLoading = false;
+                SupportHistoryLoaded = true;
+                _supportHistoryRequestId = Guid.Empty;
+                SupportHistoryError = "";
+                SupportHistoryTickets = frame.Tickets ?? Array.Empty<SupportReportWire.HistoryTicket>();
+                SupportHistorySeq++;
+                return;
+            }
             if (!SupportAvailable || frame.Type != RK.Ack) return;
             if (_supportReportPhase == SupportReportPhase.Idle || frame.ReportId != _supportReportId) return;
 
@@ -344,7 +434,16 @@ namespace SailwindCoop.Runtime
             if (frame.Type == K.Warning)
                 CoopBehaviour.Instance?.ShowAdminBanner("ADMIN WARNING", frame.Text, isWarning: true, lifetimeSec: 12f);
             else if (frame.Type == K.Notice)
+            {
+                if (SupportHistoryAvailable && !string.IsNullOrEmpty(frame.Text) &&
+                    (frame.Text.StartsWith("Admin: ", StringComparison.Ordinal) ||
+                     frame.Text.StartsWith("[1/", StringComparison.Ordinal)))
+                {
+                    SupportHasUnreadReply = true;
+                    SupportReplyArrivalSeq++;
+                }
                 CoopBehaviour.Instance?.ShowAdminBanner("ADMIN MESSAGE", frame.Text, isWarning: false, lifetimeSec: 10f);
+            }
             else if (frame.Type == K.Invite)
                 CoopBehaviour.Instance?.ShowAdminBanner("ADMIN INVITATION", toast, isWarning: false, lifetimeSec: 12f);
             else

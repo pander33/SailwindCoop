@@ -15,6 +15,17 @@ namespace SailwindCoop.Runtime
         private long _helpRequestJoinTicket = long.MinValue;
         private int _helpRequestSeq = -1;
 
+        private bool _helpHistoryOpen;
+        private DedicatedClientSession _helpHistorySession;
+        private long _helpHistoryJoinTicket = long.MinValue;
+        private int _helpHistoryListPage;
+        private string _helpHistorySelectedId = "";
+        private int _helpHistoryDetailPage;
+        private int _helpHistorySeenSeq = -1;
+        private int _helpHistorySeenReplySeq = -1;
+        private bool _helpHistoryReturnToComposer;
+        private string _helpHistorySavedDraft = "";
+
         private bool HelpRequestTypingActive => _helpRequestOpen && _helpRequestSession != null && !_helpRequestSession.SupportReportBusy;
 
         private void ResetHelpRequestComposer()
@@ -25,6 +36,106 @@ namespace SailwindCoop.Runtime
             _helpRequestSession = null;
             _helpRequestJoinTicket = long.MinValue;
             _helpRequestSeq = -1;
+        }
+
+        private void ResetHelpHistoryView()
+        {
+            _helpHistoryOpen = false;
+            _helpHistorySession = null;
+            _helpHistoryJoinTicket = long.MinValue;
+            _helpHistoryListPage = 0;
+            _helpHistorySelectedId = "";
+            _helpHistoryDetailPage = 0;
+            _helpHistorySeenSeq = -1;
+            _helpHistorySeenReplySeq = -1;
+            _helpHistoryReturnToComposer = false;
+            _helpHistorySavedDraft = "";
+        }
+
+        private void SyncHelpHistorySubPage()
+        {
+            if (!_helpHistoryOpen) return;
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpHistorySession) || s.JoinTicket != _helpHistoryJoinTicket ||
+                !s.SupportHistoryAvailable)
+            {
+                ResetHelpHistoryView();
+                return;
+            }
+            if (s.SupportReplyArrivalSeq != _helpHistorySeenReplySeq)
+            {
+                _helpHistorySeenReplySeq = s.SupportReplyArrivalSeq;
+                s.RequestSupportHistory(bypassCooldown: true);
+            }
+            if (s.SupportHistorySeq != _helpHistorySeenSeq)
+            {
+                _helpHistorySeenSeq = s.SupportHistorySeq;
+                _refreshAt = 0f;
+            }
+        }
+
+        private void OpenHelpHistoryView(DedicatedClientSession session, bool fromComposer = false)
+        {
+            if (session == null || !session.SupportAvailable || !session.SupportHistoryAvailable) return;
+#if EMBEDDED_HOST
+            _window?.CloseHostSetup();
+            _hostControlsOpen = false;
+#endif
+            PlayUiSound(UISounds.buttonClick);
+            string preservedDraft = fromComposer ? (_helpRequestDraft ?? "") : "";
+            _typing = false;
+            _helpOpen = false;
+            ResetHelpRequestComposer();
+            _crew.Close();
+            _steamInvites = null;
+            _helpHistoryOpen = true;
+            _helpHistorySession = session;
+            _helpHistoryJoinTicket = session.JoinTicket;
+            _helpHistoryListPage = 0;
+            _helpHistorySelectedId = "";
+            _helpHistoryDetailPage = 0;
+            _helpHistoryReturnToComposer = fromComposer;
+            _helpHistorySavedDraft = preservedDraft;
+            session.MarkSupportRepliesRead();
+            session.RequestSupportHistory();
+            _helpHistorySeenSeq = session.SupportHistorySeq;
+            _helpHistorySeenReplySeq = session.SupportReplyArrivalSeq;
+            Refresh();
+        }
+
+        private bool BackHelpHistoryView()
+        {
+            if (!_helpHistoryOpen) return false;
+            if (!string.IsNullOrEmpty(_helpHistorySelectedId))
+            {
+                PlayUiSound(UISounds.buttonBack);
+                _helpHistorySelectedId = "";
+                _helpHistoryDetailPage = 0;
+                Refresh();
+                return true;
+            }
+            var session = _helpHistorySession;
+            long joinTicket = _helpHistoryJoinTicket;
+            bool returnToComposer = _helpHistoryReturnToComposer;
+            string savedDraft = _helpHistorySavedDraft;
+            ResetHelpHistoryView();
+            if (returnToComposer && session != null && ReferenceEquals(session, AdminWorldSession()) &&
+                session.JoinTicket == joinTicket && session.SupportAvailable && session.SupportReportAvailable &&
+                !session.SupportHelpOpen && !session.SupportReportBusy)
+            {
+                PlayUiSound(UISounds.buttonBack);
+                _helpRequestOpen = true;
+                _helpRequestDraft = savedDraft ?? "";
+                _helpRequestError = "";
+                _helpRequestSession = session;
+                _helpRequestJoinTicket = session.JoinTicket;
+                _helpRequestSeq = session.SupportReportSeq;
+                Refresh();
+                return true;
+            }
+            PlayUiSound(UISounds.buttonBack);
+            Refresh();
+            return true;
         }
 
         private void SyncHelpRequestSubPage()
@@ -48,6 +159,7 @@ namespace SailwindCoop.Runtime
             PlayUiSound(UISounds.buttonClick);
             _typing = false;
             _helpOpen = false;
+            ResetHelpHistoryView();
             _crew.Close();
             _steamInvites = null;
             _helpRequestOpen = true;
@@ -246,6 +358,16 @@ namespace SailwindCoop.Runtime
 
             if (!busy && _helpRequestDraft.Length > 0)
                 rows.Add(new Entry("Clear text", () => { _helpRequestDraft = ""; _helpRequestError = ""; Refresh(); }));
+            if (!busy && s.SupportHistoryAvailable)
+            {
+                long join = s.JoinTicket;
+                string historyLabel = s.SupportHasUnreadReply ? "My help requests (new reply)" : "My help requests";
+                rows.Add(new Entry(historyLabel, () =>
+                {
+                    if (ReferenceEquals(s, AdminWorldSession()) && join == s.JoinTicket)
+                        OpenHelpHistoryView(s, fromComposer: true);
+                }));
+            }
 
             bool canSend = !busy && !string.IsNullOrWhiteSpace(_helpRequestDraft);
             primary = new Entry(busy ? "Sending..." : "Send help request", SubmitHelpRequestComposer, canSend);
@@ -253,6 +375,229 @@ namespace SailwindCoop.Runtime
             return "Describe your problem (" + _helpRequestDraft.Length + "/" + SupportReportWire.MaxDescriptionChars + "):\n" +
                    (shown.Length == 0 ? "(type or Ctrl+V)" + caret : shown + caret) + "\n\n" +
                    statusLine;
+        }
+
+        private string BuildHelpHistorySubPage(List<Entry> rows, out Entry primary)
+        {
+            var s = AdminWorldSession();
+            if (s == null || !ReferenceEquals(s, _helpHistorySession) || s.JoinTicket != _helpHistoryJoinTicket ||
+                !s.SupportHistoryAvailable)
+            {
+                ResetHelpHistoryView();
+                primary = default;
+                return "Session changed.";
+            }
+
+            s.MarkSupportRepliesRead();
+            var tickets = s.SupportHistoryTickets ?? Array.Empty<SupportReportWire.HistoryTicket>();
+            long join = s.JoinTicket;
+            bool Same() => ReferenceEquals(s, AdminWorldSession()) && join == s.JoinTicket;
+
+            if (!string.IsNullOrEmpty(_helpHistorySelectedId))
+            {
+                SupportReportWire.HistoryTicket selected = null;
+                for (int i = 0; i < tickets.Length; i++)
+                {
+                    if (tickets[i] != null && string.Equals(tickets[i].Id, _helpHistorySelectedId, StringComparison.Ordinal))
+                    {
+                        selected = tickets[i];
+                        break;
+                    }
+                }
+                if (selected != null)
+                    return BuildHelpHistoryDetailSubPage(s, selected, Same, out primary);
+                _helpHistorySelectedId = "";
+                _helpHistoryDetailPage = 0;
+            }
+
+            _heading = "My help requests";
+            _helpLayout = false;
+            _rowsFromTop = true;
+
+            if (s.SupportHistoryLoading && !s.SupportHistoryLoaded)
+            {
+                primary = new Entry("Loading...", () => { }, false);
+                return "Loading your help requests...";
+            }
+
+            var entries = new List<Entry>(tickets.Length);
+            for (int i = 0; i < tickets.Length; i++)
+            {
+                var ticket = tickets[i];
+                if (ticket == null) continue;
+                string tid = ticket.Id;
+                entries.Add(new Entry(FormatHelpHistoryRow(ticket), () =>
+                {
+                    if (!Same()) return;
+                    PlayUiSound(UISounds.buttonClick);
+                    _helpHistorySelectedId = tid;
+                    _helpHistoryDetailPage = 0;
+                    Refresh();
+                }));
+            }
+
+            if (entries.Count > 0)
+                PaginateEntries(entries, rows, ref _helpHistoryListPage, delta => { _helpHistoryListPage += delta; Refresh(); });
+
+            primary = new Entry(s.SupportHistoryLoading ? "Refreshing..." : "Refresh", () =>
+            {
+                if (!Same() || s.SupportHistoryLoading) return;
+                PlayUiSound(UISounds.buttonClick);
+                s.RequestSupportHistory();
+                _helpHistorySeenSeq = s.SupportHistorySeq;
+                Refresh();
+            }, !s.SupportHistoryLoading);
+
+            if (!string.IsNullOrEmpty(s.SupportHistoryError))
+                return s.SupportHistoryError;
+            if (entries.Count == 0)
+                return "You have not sent any help requests in this world yet.";
+            return "Select a request to read your message and admin replies.";
+        }
+
+        private string BuildHelpHistoryDetailSubPage(
+            DedicatedClientSession s,
+            SupportReportWire.HistoryTicket ticket,
+            Func<bool> sameSession,
+            out Entry primary)
+        {
+            _heading = "Help request";
+            _helpLayout = true;
+            _rowsFromTop = false;
+
+            string status = ticket.IsResolved ? "Resolved" : (ticket.PlayerCancelled ? "Cancelled" : "Open");
+            string created = FormatSupportUtcTimestamp(ticket.CreatedUtcMs, includeUtcSuffix: false);
+            string header = status + (created.Length > 0 ? " | " + created : "") + (ticket.HasLogs ? " | logs" : "");
+
+            var contentLines = BuildHelpHistoryDetailLines(ticket, BodyWidth);
+            const int LinesPerPage = HelpBodyLines - 1; // Reserve line 1 for the short status header + "(page X/Y)".
+            int pageCount = Math.Max(1, (contentLines.Count + LinesPerPage - 1) / LinesPerPage);
+            _helpHistoryDetailPage = Math.Max(0, Math.Min(_helpHistoryDetailPage, pageCount - 1));
+
+            if (pageCount > 1)
+            {
+                SetPager(_helpHistoryDetailPage, pageCount, delta =>
+                {
+                    _helpHistoryDetailPage = Math.Max(0, Math.Min(_helpHistoryDetailPage + delta, pageCount - 1));
+                    Refresh();
+                });
+            }
+
+            primary = new Entry(s.SupportHistoryLoading ? "Refreshing..." : "Refresh", () =>
+            {
+                if (!sameSession() || s.SupportHistoryLoading) return;
+                PlayUiSound(UISounds.buttonClick);
+                s.RequestSupportHistory();
+                _helpHistorySeenSeq = s.SupportHistorySeq;
+                Refresh();
+            }, !s.SupportHistoryLoading);
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append(header);
+            int start = _helpHistoryDetailPage * LinesPerPage;
+            int end = Math.Min(contentLines.Count, start + LinesPerPage);
+            for (int i = start; i < end; i++)
+                sb.Append('\n').Append(contentLines[i]);
+            return sb.ToString();
+        }
+
+        private static string FormatHelpHistoryRow(SupportReportWire.HistoryTicket ticket)
+        {
+            string status = ticket.IsResolved ? "Resolved" : (ticket.PlayerCancelled ? "Cancelled" : "Open");
+            int replyCount = ticket.Replies?.Length ?? 0;
+            string badge = replyCount == 0
+                ? "[" + status + "] "
+                : "[" + status + ", " + replyCount + (replyCount == 1 ? " reply] " : " replies] ");
+            string desc = (ticket.Description ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            int avail = Math.Max(4, RowWidth - badge.Length);
+            if (desc.Length > avail)
+                desc = avail > 3 ? desc.Substring(0, avail - 3).TrimEnd() + "..." : desc.Substring(0, avail);
+            return badge + desc;
+        }
+
+        private static List<string> BuildHelpHistoryDetailLines(SupportReportWire.HistoryTicket ticket, int width)
+        {
+            var lines = new List<string>();
+            lines.Add("Your message:");
+            AppendWrappedBlock(lines, ticket.Description ?? "", width);
+            lines.Add("");
+
+            var replies = ticket.Replies ?? Array.Empty<SupportReportWire.HistoryReply>();
+            if (replies.Length == 0)
+            {
+                lines.Add("Admin replies: None yet.");
+            }
+            else
+            {
+                for (int i = 0; i < replies.Length; i++)
+                {
+                    var rep = replies[i];
+                    if (rep == null || string.IsNullOrWhiteSpace(rep.Text)) continue;
+                    string ts = FormatSupportUtcTimestamp(rep.CreatedUtcMs);
+                    lines.Add(ts.Length > 0 ? "Admin reply (" + ts + "):" : "Admin reply:");
+                    AppendWrappedBlock(lines, rep.Text, width);
+                    if (i + 1 < replies.Length) lines.Add("");
+                }
+            }
+            return lines;
+        }
+
+        private static void AppendWrappedBlock(List<string> lines, string text, int width)
+        {
+            foreach (string paragraph in (text ?? "").Split('\n'))
+            {
+                string trimmed = paragraph.Trim();
+                if (trimmed.Length == 0)
+                {
+                    lines.Add("");
+                    continue;
+                }
+                var line = new System.Text.StringBuilder();
+                foreach (string word in trimmed.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (word.Length > width)
+                    {
+                        if (line.Length > 0)
+                        {
+                            lines.Add(line.ToString());
+                            line.Length = 0;
+                        }
+                        int pos = 0;
+                        while (pos < word.Length)
+                        {
+                            int len = Math.Min(width, word.Length - pos);
+                            if (pos + len < word.Length && len > 1 && char.IsHighSurrogate(word[pos + len - 1]))
+                                len--;
+                            lines.Add(word.Substring(pos, len));
+                            pos += len;
+                        }
+                        continue;
+                    }
+                    if (line.Length > 0 && line.Length + 1 + word.Length > width)
+                    {
+                        lines.Add(line.ToString());
+                        line.Length = 0;
+                    }
+                    if (line.Length > 0) line.Append(' ');
+                    line.Append(word);
+                }
+                if (line.Length > 0) lines.Add(line.ToString());
+            }
+        }
+
+        private static string FormatSupportUtcTimestamp(long utcMs, bool includeUtcSuffix = true)
+        {
+            if (utcMs <= 0) return "";
+            try
+            {
+                string stamp = DateTimeOffset.FromUnixTimeMilliseconds(utcMs).UtcDateTime
+                    .ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+                return includeUtcSuffix ? stamp + " UTC" : stamp;
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         // Ordinary players have only their current help request and one incoming invitation.
@@ -275,10 +620,17 @@ namespace SailwindCoop.Runtime
             }
             if(s.SupportHelpOpen){
                 rows.Add(new Entry("Cancel admin help",()=>Send(K.CancelHelp)));
+                if(s.SupportHistoryAvailable){
+                    string historyLabel=s.SupportHasUnreadReply?"My help requests (new reply)":"My help requests";
+                    rows.Add(new Entry(historyLabel,()=>{if(Same())OpenHelpHistoryView(s);}));
+                }
                 return;
             }
             if(s.SupportReportAvailable){
-                rows.Add(new Entry(s.SupportReportBusy?"Sending admin help...":"Request admin help",
+                string label=s.SupportReportBusy
+                    ?"Sending admin help..."
+                    :(s.SupportHistoryAvailable&&s.SupportHasUnreadReply?"Request admin help (new reply)":"Request admin help");
+                rows.Add(new Entry(label,
                     ()=>{if(Same()&&!s.SupportReportBusy)OpenHelpRequestComposer(s);},
                     !s.SupportReportBusy));
                 return;

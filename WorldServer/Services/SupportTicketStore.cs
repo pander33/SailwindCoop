@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
@@ -36,6 +37,22 @@ namespace SailwindCoop.WorldServer
         public string LogsSha256 = "";
     }
 
+    internal sealed class SupportTicketPendingReply
+    {
+        internal string TicketId = "";
+        internal string ReplyId = "";
+        internal string PlayerId = "";
+        internal string WorldId = "";
+        internal string Text = "";
+        internal long CreatedUtcMs;
+    }
+
+    internal sealed class SupportTicketDeliverySnapshot
+    {
+        internal List<SupportTicketPendingReply> PendingReplies = new List<SupportTicketPendingReply>();
+        internal HashSet<string> ResolvedTicketIds = new HashSet<string>(StringComparer.Ordinal);
+    }
+
     /// <summary>
     /// Durable store for player-submitted admin help tickets and optional client diagnostic archives.
     /// Written by the dedicated server into <c>logs/support-tickets/</c> and read by the web panel.
@@ -44,6 +61,8 @@ namespace SailwindCoop.WorldServer
     {
         internal const int DefaultMaxTickets = 100;
         internal const long DefaultMaxTotalBytes = 150L * 1024L * 1024L;
+        internal const int MaxReplyChars = 500;
+        internal const int MaxReplyNoticeParts = 6;
 
         private readonly string _directory;
         private readonly Action<string> _warn;
@@ -54,6 +73,9 @@ namespace SailwindCoop.WorldServer
         private long _openScannedUtcTicks;
         private DateTime _openScannedStamp;
         private int _cachedOpenCount;
+        private long _deliveryScannedUtcTicks;
+        private DateTime _deliveryScannedStamp;
+        private SupportTicketDeliverySnapshot _cachedDelivery = new SupportTicketDeliverySnapshot();
 
         internal string DirectoryPath => _directory;
 
@@ -106,6 +128,7 @@ namespace SailwindCoop.WorldServer
 
                     PruneLocked();
                     _openCheckedUtcTicks = _openScannedUtcTicks = 0;
+                    _deliveryScannedUtcTicks = 0;
                     savedId = id;
                     return true;
                 }
@@ -189,6 +212,431 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>
+        /// Reads recent tickets submitted by one exact player in one world, newest first,
+        /// including explicit admin replies sent to the player.
+        /// </summary>
+        internal List<SupportReportWire.HistoryTicket> ReadPlayerHistory(
+            Guid playerId, string worldId, int maxTickets = SupportReportWire.MaxHistoryTickets)
+        {
+            var result = new List<SupportReportWire.HistoryTicket>();
+            if (playerId == Guid.Empty || string.IsNullOrWhiteSpace(_directory) || maxTickets <= 0)
+                return result;
+
+            string pidHex = playerId.ToString("N");
+            int limit = Math.Min(maxTickets, SupportReportWire.MaxHistoryTickets);
+
+            lock (_gate)
+            {
+                try
+                {
+                    if (!Directory.Exists(_directory)) return result;
+                    string[] files = Directory.GetFiles(_directory, "*.json");
+                    Array.Sort(files, StringComparer.Ordinal);
+
+                    for (int i = files.Length - 1; i >= 0; i--)
+                    {
+                        string file = files[i];
+                        try
+                        {
+                            string ticketId = Path.GetFileNameWithoutExtension(file);
+                            if (string.IsNullOrEmpty(ticketId) || !IsSafeTicketFileStem(ticketId)) continue;
+                            var obj = SimpleJson.ParseObject(ReadAllTextShared(file));
+                            if (obj == null) continue;
+
+                            string filePid = SimpleJson.GetString(obj, "playerId", "");
+                            if (!string.Equals(filePid, pidHex, StringComparison.OrdinalIgnoreCase)) continue;
+
+                            string fileWorld = SimpleJson.GetString(obj, "worldId", "");
+                            if (!string.IsNullOrEmpty(fileWorld) && !string.IsNullOrEmpty(worldId) &&
+                                !string.Equals(fileWorld, worldId, StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            string desc = SimpleJson.GetString(obj, "description", "");
+                            if (string.IsNullOrWhiteSpace(desc)) continue;
+
+                            string status = SimpleJson.GetString(obj, "status", "open");
+                            var replyList = new List<SupportReportWire.HistoryReply>();
+                            var rawReplies = SimpleJson.GetObjectList(obj, "replies");
+                            if (rawReplies != null)
+                            {
+                                for (int r = 0; r < rawReplies.Count; r++)
+                                {
+                                    var rep = rawReplies[r];
+                                    if (rep == null) continue;
+                                    string rText = SimpleJson.GetString(rep, "text", "");
+                                    if (string.IsNullOrWhiteSpace(rText)) continue;
+                                    replyList.Add(new SupportReportWire.HistoryReply
+                                    {
+                                        CreatedUtcMs = SimpleJson.GetLong(rep, "createdUtcMs", 0L),
+                                        Text = rText,
+                                    });
+                                }
+                            }
+                            if (replyList.Count > SupportReportWire.MaxHistoryRepliesPerTicket)
+                                replyList.RemoveRange(0, replyList.Count - SupportReportWire.MaxHistoryRepliesPerTicket);
+
+                            result.Add(new SupportReportWire.HistoryTicket
+                            {
+                                Id = ticketId,
+                                CreatedUtcMs = SimpleJson.GetLong(obj, "createdUtcMs", 0L),
+                                ResolvedUtcMs = SimpleJson.GetLong(obj, "resolvedUtcMs", 0L),
+                                IsResolved = string.Equals(status, "resolved", StringComparison.OrdinalIgnoreCase),
+                                PlayerCancelled = SimpleJson.GetBool(obj, "playerCancelled", false),
+                                HasLogs = SimpleJson.GetBool(obj, "hasLogs", false),
+                                Description = desc,
+                                Replies = replyList.ToArray(),
+                            });
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            result.Sort((a, b) =>
+            {
+                int cmp = b.CreatedUtcMs.CompareTo(a.CreatedUtcMs);
+                return cmp != 0 ? cmp : string.CompareOrdinal(b.Id, a.Id);
+            });
+            if (result.Count > limit)
+                result.RemoveRange(limit, result.Count - limit);
+            return result;
+        }
+
+        /// <summary>
+        /// Reads pending admin replies and resolved ticket IDs written by the web panel.
+        /// Uses the directory write timestamp so idle ticks do zero file reads.
+        /// </summary>
+        internal SupportTicketDeliverySnapshot ReadDeliverySnapshot(bool forceScan = false)
+        {
+            if (string.IsNullOrWhiteSpace(_directory))
+                return new SupportTicketDeliverySnapshot();
+
+            lock (_gate)
+            {
+                long nowTicks = DateTime.UtcNow.Ticks;
+                DateTime stamp = default;
+                try { stamp = Directory.GetLastWriteTimeUtc(_directory); } catch { }
+
+                if (!forceScan && _deliveryScannedUtcTicks != 0 && stamp == _deliveryScannedStamp &&
+                    (nowTicks - _deliveryScannedUtcTicks) < TimeSpan.TicksPerSecond * 15)
+                {
+                    return _cachedDelivery;
+                }
+
+                var snap = new SupportTicketDeliverySnapshot();
+                bool complete = true;
+                try
+                {
+                    if (Directory.Exists(_directory))
+                    {
+                        foreach (string file in Directory.GetFiles(_directory, "*.json"))
+                        {
+                            try
+                            {
+                                string ticketId = Path.GetFileNameWithoutExtension(file);
+                                if (string.IsNullOrEmpty(ticketId)) continue;
+                                var obj = SimpleJson.ParseObject(ReadAllTextShared(file));
+                                if (obj == null) continue;
+
+                                string status = SimpleJson.GetString(obj, "status", "open");
+                                if (string.Equals(status, "resolved", StringComparison.OrdinalIgnoreCase))
+                                    snap.ResolvedTicketIds.Add(ticketId);
+
+                                var replies = SimpleJson.GetObjectList(obj, "replies");
+                                if (replies == null || replies.Count == 0) continue;
+
+                                string playerId = SimpleJson.GetString(obj, "playerId", "");
+                                if (string.IsNullOrEmpty(playerId)) continue;
+                                string worldId = SimpleJson.GetString(obj, "worldId", "");
+
+                                if (!TryReadAckMapLocked(ticketId, out Dictionary<string, long> delivered))
+                                {
+                                    complete = false;
+                                    continue;
+                                }
+                                for (int i = 0; i < replies.Count; i++)
+                                {
+                                    var r = replies[i];
+                                    if (r == null) continue;
+                                    string replyId = SimpleJson.GetString(r, "id", "");
+                                    string text = SimpleJson.GetString(r, "text", "");
+                                    if (string.IsNullOrEmpty(replyId) || string.IsNullOrWhiteSpace(text)) continue;
+                                    if (delivered.ContainsKey(replyId)) continue;
+
+                                    snap.PendingReplies.Add(new SupportTicketPendingReply
+                                    {
+                                        TicketId = ticketId,
+                                        ReplyId = replyId,
+                                        PlayerId = playerId,
+                                        WorldId = worldId,
+                                        Text = text,
+                                        CreatedUtcMs = SimpleJson.GetLong(r, "createdUtcMs", 0L),
+                                    });
+                                }
+                            }
+                            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { complete = false; }
+                            catch { } // ignore malformed/foreign json
+                        }
+                    }
+                }
+                catch { complete = false; }
+
+                snap.PendingReplies.Sort((a, b) =>
+                {
+                    int cmp = a.CreatedUtcMs.CompareTo(b.CreatedUtcMs);
+                    if (cmp != 0) return cmp;
+                    cmp = string.CompareOrdinal(a.TicketId, b.TicketId);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.ReplyId, b.ReplyId);
+                });
+
+                _cachedDelivery = snap;
+                _deliveryScannedStamp = stamp;
+                _deliveryScannedUtcTicks = complete ? nowTicks : 0;
+                return snap;
+            }
+        }
+
+        /// <summary>
+        /// Records delivery of an admin reply in a server-owned <c>.ack</c> sidecar so the server never
+        /// races with the web panel writing <c>.json</c>. Returns <c>true</c> only on the first durable mark.
+        /// </summary>
+        internal bool MarkReplyDelivered(string ticketId, string replyId, long deliveredUtcMs)
+        {
+            if (string.IsNullOrWhiteSpace(_directory) || string.IsNullOrWhiteSpace(ticketId) ||
+                string.IsNullOrWhiteSpace(replyId) || !IsSafeTicketFileStem(ticketId))
+                return false;
+
+            lock (_gate)
+            {
+                string jsonPath = Path.Combine(_directory, ticketId + ".json");
+                if (!File.Exists(jsonPath)) return false;
+
+                try
+                {
+                    if (!TryReadAckMapLocked(ticketId, out Dictionary<string, long> delivered))
+                        return false;
+                    if (delivered.ContainsKey(replyId)) return false;
+
+                    delivered[replyId] = deliveredUtcMs;
+
+                    var deliveredObj = new Dictionary<string, object>(StringComparer.Ordinal);
+                    foreach (var pair in delivered)
+                        deliveredObj[pair.Key] = pair.Value;
+
+                    var root = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        ["delivered"] = deliveredObj,
+                    };
+
+                    string ackPath = Path.Combine(_directory, ticketId + ".ack");
+                    WriteAtomicText(ackPath, SimpleJson.SerializeObject(root, false));
+
+                    // Remove from in-memory cache immediately so consecutive deliveries stay consistent.
+                    if (_cachedDelivery?.PendingReplies != null)
+                    {
+                        _cachedDelivery.PendingReplies.RemoveAll(r =>
+                            string.Equals(r.TicketId, ticketId, StringComparison.Ordinal) &&
+                            string.Equals(r.ReplyId, replyId, StringComparison.Ordinal));
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    _warn?.Invoke("[Support] Failed to record reply delivery: " + ex.Message);
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sanitizes an admin reply and splits it into valid <see cref="AdminSupportWire"/> Notice parts
+        /// (each at most <see cref="AdminSupportWire.MaxText"/> chars, up to <see cref="MaxReplyNoticeParts"/> parts).
+        /// </summary>
+        internal static List<string> SplitReplyForNotice(string rawText)
+        {
+            var result = new List<string>();
+            string clean = SanitizeReplyText(rawText, MaxReplyChars);
+            if (clean.Length == 0) return result;
+
+            const string SinglePrefix = "Admin: ";
+            if (SinglePrefix.Length + clean.Length <= AdminSupportWire.MaxText)
+            {
+                string one = SinglePrefix + clean;
+                if (AdminSupportWire.ValidText(one))
+                    result.Add(one);
+                return result;
+            }
+
+            // Multi-part: "[1/N] Admin: " (13 chars) on part 1, "[k/N] " (6 chars) on parts 2..N.
+            const int FirstBudget = AdminSupportWire.MaxText - 13;
+            const int NextBudget = AdminSupportWire.MaxText - 6;
+
+            var bodies = new List<string>(MaxReplyNoticeParts);
+            int pos = 0;
+            while (pos < clean.Length && bodies.Count < MaxReplyNoticeParts)
+            {
+                int budget = bodies.Count == 0 ? FirstBudget : NextBudget;
+                bool isLastSlot = bodies.Count == MaxReplyNoticeParts - 1;
+                int remaining = clean.Length - pos;
+
+                if (remaining <= budget)
+                {
+                    bodies.Add(clean.Substring(pos).Trim());
+                    pos = clean.Length;
+                    break;
+                }
+
+                if (isLastSlot)
+                {
+                    int take = Math.Max(1, budget - 3);
+                    int end = ClampEndOutsideSurrogate(clean, pos, take);
+                    int space = FindSplitSpace(clean, pos, end);
+                    if (space > pos) end = space;
+                    bodies.Add(clean.Substring(pos, end - pos).TrimEnd() + "...");
+                    pos = clean.Length;
+                    break;
+                }
+
+                int splitEnd = ClampEndOutsideSurrogate(clean, pos, budget);
+                int wordSpace = FindSplitSpace(clean, pos, splitEnd);
+                if (wordSpace > pos)
+                {
+                    bodies.Add(clean.Substring(pos, wordSpace - pos).TrimEnd());
+                    pos = wordSpace + 1;
+                    while (pos < clean.Length && clean[pos] == ' ') pos++;
+                }
+                else
+                {
+                    bodies.Add(clean.Substring(pos, splitEnd - pos));
+                    pos = splitEnd;
+                }
+            }
+
+            int total = bodies.Count;
+            if (total == 1)
+            {
+                string one = SinglePrefix + bodies[0];
+                if (AdminSupportWire.ValidText(one)) result.Add(one);
+                return result;
+            }
+
+            for (int i = 0; i < total; i++)
+            {
+                string prefix = i == 0
+                    ? "[" + (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + total.ToString(CultureInfo.InvariantCulture) + "] Admin: "
+                    : "[" + (i + 1).ToString(CultureInfo.InvariantCulture) + "/" + total.ToString(CultureInfo.InvariantCulture) + "] ";
+                string part = prefix + bodies[i];
+                if (AdminSupportWire.ValidText(part))
+                    result.Add(part);
+            }
+            return result;
+        }
+
+        private static string SanitizeReplyText(string raw, int maxChars)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || maxChars <= 0) return "";
+            var sb = new StringBuilder(Math.Min(raw.Length, maxChars));
+            bool lastSpace = false;
+            for (int i = 0; i < raw.Length && sb.Length < maxChars; i++)
+            {
+                char c = raw[i];
+                if (c == '<' || c == '>') continue;
+                if (c == '\r' || c == '\n' || c == '\t' || char.IsWhiteSpace(c))
+                {
+                    if (sb.Length > 0 && !lastSpace)
+                    {
+                        sb.Append(' ');
+                        lastSpace = true;
+                    }
+                    continue;
+                }
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 < raw.Length && char.IsLowSurrogate(raw[i + 1]) && sb.Length + 2 <= maxChars)
+                    {
+                        sb.Append(c).Append(raw[++i]);
+                        lastSpace = false;
+                    }
+                    continue;
+                }
+                if (char.IsLowSurrogate(c) || char.IsControl(c)) continue;
+                sb.Append(c);
+                lastSpace = false;
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static int ClampEndOutsideSurrogate(string text, int start, int maxLen)
+        {
+            int end = Math.Min(text.Length, start + maxLen);
+            if (end > start + 1 && end < text.Length && char.IsHighSurrogate(text[end - 1]))
+                end--;
+            return end;
+        }
+
+        private static int FindSplitSpace(string text, int start, int end)
+        {
+            int minSpace = start + Math.Max(1, (end - start) / 2);
+            for (int i = end; i >= minSpace; i--)
+            {
+                if (i < text.Length && text[i] == ' ')
+                    return i;
+            }
+            return -1;
+        }
+
+        private static bool IsSafeTicketFileStem(string stem)
+        {
+            if (string.IsNullOrEmpty(stem) || stem.Length > 80) return false;
+            for (int i = 0; i < stem.Length; i++)
+            {
+                char c = stem[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private bool TryReadAckMapLocked(string ticketId, out Dictionary<string, long> map)
+        {
+            map = new Dictionary<string, long>(StringComparer.Ordinal);
+            string ackPath = Path.Combine(_directory, ticketId + ".ack");
+            if (!File.Exists(ackPath)) return true;
+            try
+            {
+                var obj = SimpleJson.ParseObject(ReadAllTextShared(ackPath));
+                if (obj != null && obj.TryGetValue("delivered", out object raw) &&
+                    raw is Dictionary<string, object> del)
+                {
+                    foreach (var pair in del)
+                    {
+                        if (string.IsNullOrEmpty(pair.Key)) continue;
+                        long ts = SimpleJson.GetLong(del, pair.Key, 0L);
+                        map[pair.Key] = ts;
+                    }
+                }
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static string ReadAllTextShared(string path)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
         private void PruneLocked()
         {
             try
@@ -205,6 +653,7 @@ namespace SailwindCoop.WorldServer
                     FileInfo jf = jsonFiles[i];
                     string stem = Path.GetFileNameWithoutExtension(jf.Name);
                     string zipPath = Path.Combine(_directory, stem + ".zip");
+                    string ackPath = Path.Combine(_directory, stem + ".ack");
                     long pairBytes = jf.Length + (File.Exists(zipPath) ? new FileInfo(zipPath).Length : 0L);
 
                     bool exceedCount = i >= _maxTickets;
@@ -213,7 +662,11 @@ namespace SailwindCoop.WorldServer
                     {
                         // Archive first: while the panel is sending it the pair stays and a later prune retries.
                         TryDelete(zipPath);
-                        if (!File.Exists(zipPath)) TryDelete(jf.FullName);
+                        if (!File.Exists(zipPath))
+                        {
+                            TryDelete(ackPath);
+                            TryDelete(jf.FullName);
+                        }
                     }
                     else
                     {

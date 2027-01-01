@@ -73,6 +73,8 @@ namespace SailwindCoop.WorldServer
             if(req.RunId!=AdminSupportWire.Family||req.Phase!=AdminWorkbenchPhase.Query||req.ActionId!=AdminSupportWire.Peer)return false;
             if(req.Payload.Length==0&&SupportLive(s)){
                 s.AdminSupportReady=true;
+                s.AdminSupportReadyAt=ClockMs;
+                s.SupportRepliesChecked=false;
                 SupportSend(s,K.Ready);
                 SendSupportReportReady(s);
             }
@@ -143,6 +145,9 @@ namespace SailwindCoop.WorldServer
             RetireAdminPlayerMove(s);
             RetireSupportReport(s);
             s.AdminSupportReady=s.AdminSupportHelp=false;
+            s.AdminSupportReadyAt=0;
+            s.SupportRepliesChecked=false;
+            s.NextSupportHistoryAt=0;
             _supportReturn.Remove(s);
             _supportInvites.Remove(s);
             foreach(var pair in _supportInvites.Where(p=>p.Value.Admin==s).ToArray())_supportInvites.Remove(pair.Key);

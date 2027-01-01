@@ -1064,6 +1064,8 @@ internal static partial class Program
             Test("Admin support detailed tickets and chunked log bundles", () => TestSupportReportTicketsAndLogs(tempRoot));
             Test("Admin support correlated receipt within the control window", () => TestSupportReportControlWindow(tempRoot));
             Test("Admin support basic cancellation preserves an earlier report", () => TestBasicHelpCancellationKeepsPriorReport(tempRoot));
+            Test("Admin support ticket replies and resolve delivery", () => TestSupportTicketAdminRepliesAndResolve(tempRoot));
+            Test("Admin support player ticket history wire and isolation", () => TestSupportTicketPlayerHistory(tempRoot));
             Test("Admin direct player teleport exact signed current target", () => TestAdminDirectTeleport(tempRoot));
             Test("Admin vessel teleport by ID without passengers", () => TestAdminDeckTeleport(tempRoot, selectVessel:true));
             Test("Admin deck teleport scoped native arrival and run receipt", () => TestAdminDeckTeleport(tempRoot));

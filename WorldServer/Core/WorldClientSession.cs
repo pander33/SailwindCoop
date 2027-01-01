@@ -32,6 +32,8 @@ namespace SailwindCoop.WorldServer
         internal long AdminWorkbenchBudgetAtMs;
         internal int AdminWorkbenchBudgetCount;
         internal bool AdminSupportReady, AdminSupportHelp, AdminDirectTeleportPending;
+        internal long AdminSupportReadyAt;
+        internal bool SupportRepliesChecked;
         internal bool AdminPlayerMoveReady, AdminPlayerMoveLanding;
         internal Guid AdminPlayerMoveToken,AdminPlayerMoveDecisionToken;
         internal long AdminPlayerMoveDecisionUntil;
@@ -40,7 +42,7 @@ namespace SailwindCoop.WorldServer
         internal ushort AdminPlayerMoveLandingBoat;
         internal uint AdminPlayerMoveLandingGeneration;
         internal Vector3 AdminPlayerMoveLandingPos;
-        internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
+        internal long NextAdminSupportConsentAt, NextAdminSupportControlAt, NextSupportHistoryAt;
         // Only a detailed request saved on this connection has a cancellable panel ticket.
         internal string ActiveSupportTicketId;
         // Last terminal acceptance for this connection only. Never retain report text or logs.

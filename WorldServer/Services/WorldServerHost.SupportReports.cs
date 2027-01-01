@@ -16,6 +16,11 @@ namespace SailwindCoop.WorldServer
         private const int MaxPendingSupportReports = 8;
         private const long SupportReportIdleTimeoutMs = 60000;
         private const long SupportReportBeginCooldownMs = 5000;
+        private const long SupportHistoryCooldownMs = 500;
+        private const long SupportDeliveryPollIntervalMs = 1500;
+        private const long SupportReplyJoinDelayMs = 2000;
+
+        private long _nextSupportDeliveryCheckAt;
 
         private sealed class PendingSupportReport
         {
@@ -60,6 +65,8 @@ namespace SailwindCoop.WorldServer
             if (SupportTickets == null || !SupportPeer(s)) return;
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 SupportReportWire.Ready());
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                SupportReportWire.HistoryReady());
         }
 
         private void SendSupportReportAck(WorldClientSession s, Guid reportId, Ack code, string message)
@@ -106,14 +113,93 @@ namespace SailwindCoop.WorldServer
 
         private void TickSupportReportReplies(long now)
         {
-            if (_deferredSupportReplies.Count == 0) return;
-            foreach (var pair in _deferredSupportReplies.ToArray())
+            if (_deferredSupportReplies.Count > 0)
             {
-                if (now < pair.Value.DueMs) continue;
-                _deferredSupportReplies.Remove(pair.Key);
-                // SendSupportReportAck also rechecks the exact current authenticated session.
-                if (SupportTickets != null && !TryReplyToAcceptedReport(pair.Key, pair.Value.ReportId))
-                    SendSupportReportAck(pair.Key, pair.Value.ReportId, Ack.RateLimited, "Wait before requesting admin help again.");
+                foreach (var pair in _deferredSupportReplies.ToArray())
+                {
+                    if (now < pair.Value.DueMs) continue;
+                    _deferredSupportReplies.Remove(pair.Key);
+                    // SendSupportReportAck also rechecks the exact current authenticated session.
+                    if (SupportTickets != null && !TryReplyToAcceptedReport(pair.Key, pair.Value.ReportId))
+                        SendSupportReportAck(pair.Key, pair.Value.ReportId, Ack.RateLimited, "Wait before requesting admin help again.");
+                }
+            }
+
+            TickSupportTicketDeliveries(now);
+        }
+
+        private void TickSupportTicketDeliveries(long now)
+        {
+            if (SupportTickets == null || _sessionsById.Count == 0) return;
+
+            bool hasUncheckedSession = false;
+            bool hasEligibleSession = false;
+            foreach (var session in _sessionsById.Values)
+            {
+                if (!SupportPeer(session)) continue;
+                if (now < session.AdminSupportReadyAt + SupportReplyJoinDelayMs) continue;
+                hasEligibleSession = true;
+                if (!session.SupportRepliesChecked)
+                {
+                    hasUncheckedSession = true;
+                    break;
+                }
+            }
+
+            if (!hasEligibleSession) return;
+            if (!hasUncheckedSession && now < _nextSupportDeliveryCheckAt) return;
+            _nextSupportDeliveryCheckAt = now + SupportDeliveryPollIntervalMs;
+
+            SupportTicketDeliverySnapshot snap = SupportTickets.ReadDeliverySnapshot(forceScan: hasUncheckedSession);
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string worldId = Database?.WorldId ?? "";
+
+            foreach (var s in _sessionsById.Values.ToArray())
+            {
+                if (!SupportPeer(s) || now < s.AdminSupportReadyAt + SupportReplyJoinDelayMs) continue;
+                s.SupportRepliesChecked = true;
+
+                string playerIdHex = s.PlayerId.ToString("N");
+                List<SupportTicketPendingReply> due = null;
+                for (int i = 0; i < snap.PendingReplies.Count; i++)
+                {
+                    var r = snap.PendingReplies[i];
+                    if (!string.Equals(r.PlayerId, playerIdHex, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrEmpty(r.WorldId) && !string.IsNullOrEmpty(worldId) &&
+                        !string.Equals(r.WorldId, worldId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (due == null) due = new List<SupportTicketPendingReply>();
+                    due.Add(r);
+                }
+
+                // Close the in-game HelpOpen state before sending reply banners so the reply stays visible
+                // as the player's latest support message rather than being overwritten by HelpClosed.
+                if (s.AdminSupportHelp && !string.IsNullOrEmpty(s.ActiveSupportTicketId) &&
+                    snap.ResolvedTicketIds.Contains(s.ActiveSupportTicketId))
+                {
+                    s.AdminSupportHelp = false;
+                    s.ActiveSupportTicketId = null;
+                    SupportSend(s, K.HelpClosed, due != null && due.Count > 0 ? "" : "Help request resolved.");
+                }
+
+                if (due == null) continue;
+                for (int i = 0; i < due.Count; i++)
+                {
+                    var reply = due[i];
+                    List<string> parts = SupportTicketStore.SplitReplyForNotice(reply.Text);
+                    if (parts.Count == 0)
+                    {
+                        SupportTickets.MarkReplyDelivered(reply.TicketId, reply.ReplyId, nowUtcMs);
+                        continue;
+                    }
+                    // Mark durably before transmitting so a busy disk can never cause duplicate banner spam.
+                    if (!SupportTickets.MarkReplyDelivered(reply.TicketId, reply.ReplyId, nowUtcMs))
+                        continue;
+                    for (int p = 0; p < parts.Count; p++)
+                        SupportSend(s, K.Notice, parts[p]);
+                    EmitLog("[Support] Delivered admin reply for ticket " + reply.TicketId + " to " +
+                        SupportLabel(s) + " (" + parts.Count + " part" + (parts.Count == 1 ? "" : "s") + ").");
+                }
             }
         }
 
@@ -144,6 +230,16 @@ namespace SailwindCoop.WorldServer
             if (SupportTickets == null || !SupportPeer(s)) return;
             if (!SupportReportWire.TryRead(packet, out var frame)) return;
             long now = ClockMs;
+
+            if (frame.Type == RK.HistoryRequest)
+            {
+                if (now < s.NextSupportHistoryAt) return;
+                s.NextSupportHistoryAt = now + SupportHistoryCooldownMs;
+                var history = SupportTickets.ReadPlayerHistory(s.PlayerId, Database?.WorldId ?? "");
+                _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    SupportReportWire.PackHistoryResponse(frame.ReportId, history));
+                return;
+            }
 
             if (frame.Type == RK.Begin)
             {
