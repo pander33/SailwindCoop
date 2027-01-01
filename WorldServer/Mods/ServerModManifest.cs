@@ -465,8 +465,9 @@ namespace SailwindCoop.WorldServer
                     return null;
 
                 var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                // BepInEx serializes an empty section as []. Ignore lines before the first header.
-                string currentSection = null;
+                // As in BepInEx ConfigFile.Reload: lines before the first header belong to the
+                // empty section, which it writes as []. The client reads the same file that way.
+                string currentSection = "";
                 foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
                 {
                     if (string.IsNullOrWhiteSpace(rawLine))
@@ -480,7 +481,7 @@ namespace SailwindCoop.WorldServer
                         continue;
                     }
                     int eq = line.IndexOf('=');
-                    if (eq <= 0 || currentSection == null)
+                    if (eq <= 0)
                         continue;
                     string key = line.Substring(0, eq).Trim();
                     string val = line.Substring(eq + 1).Trim();

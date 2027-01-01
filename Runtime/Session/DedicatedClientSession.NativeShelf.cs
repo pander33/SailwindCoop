@@ -121,7 +121,7 @@ namespace SailwindCoop.Runtime
         {
             var msg = click.Request;
             var item = click.Item;
-            return Stopwatch.GetTimestamp() - click.Start < 3L * Stopwatch.Frequency &&
+            return ShelfClickInTime(click) &&
                 State == DedicatedClientState.Playing && IsConnected && _authority.HasBubbleAssignment &&
                 _authority.ActiveBubbleId == msg.ShelfBubble && _authority.ActiveBubbleEpoch == msg.ShelfEpoch &&
                 _authority.LeaderNetId == msg.ShelfLeader && item != null && !item.sold &&
@@ -145,10 +145,15 @@ namespace SailwindCoop.Runtime
         // Both R and a panel click validate the original panel selection on reply. Only
         // defer third-party auto-close until that validation. Manual cancellation still
         // works, and a submitted purchase is already protected by the persistent journal.
+        // A reply that is too late to buy must not hold the panel open either.
         internal bool AwaitingShelfSelection(ShipItem selected) => selected != null &&
-            (ReferenceEquals(_pendingShelf?.ActivePanelItem, selected) ||
+            (ReferenceEquals(_pendingShelf?.ActivePanelItem, selected) && ShelfClickInTime(_pendingShelf) ||
              ReferenceEquals(_approvedShelf?.ActivePanelItem, selected) ||
-             ReferenceEquals(_nativeShelfQuote?.PanelItem, selected));
+             ReferenceEquals(_nativeShelfQuote?.PanelItem, selected) &&
+                Time.realtimeSinceStartup < _nativeShelfQuote.ExpiresAt);
+
+        private static bool ShelfClickInTime(ShelfClick click) =>
+            Stopwatch.GetTimestamp() - click.Start < 3L * Stopwatch.Frequency;
 
         internal void CancelShelfPanel()
         {

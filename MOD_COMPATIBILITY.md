@@ -127,7 +127,7 @@ Install the same NANDFixes package in each game's `BepInEx/plugins`. Embedded ho
 For optional distribution, put the package in `client_mods/` and enable `ShareMods`. `AutoRequireSharedClientMods` can require the shared version.
 <!--/full-->
 
-To check settings on Dedicated, copy the matching `com.nandbrew.nandfixes.cfg` into `client_configs/` and keep its `[]` header. Clients compare settings available on both sides. Enable `EnforceSimulationConfigs` to stop the join on a mismatch. Otherwise the Mods menu lists differences. Match boat, crane, mast and mushroom colliders, item placement, map, recovery, trade and anchor fixes, plus the 1.4.4 albacore or 1.5.0 mooring fix. Camera and display options can differ.
+To check settings on Dedicated, copy the matching `com.nandbrew.nandfixes.cfg` into `client_configs/`. Clients compare settings available on both sides. Enable `EnforceSimulationConfigs` to stop the join on a mismatch. Otherwise the Mods menu lists differences. Match boat, crane, mast and mushroom colliders, item placement, map, recovery, trade and anchor fixes, plus the 1.4.4 albacore or 1.5.0 mooring fix. Camera and display options can differ.
 
 ## 2. Compatible Out of the Box
 

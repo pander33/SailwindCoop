@@ -39,6 +39,58 @@ internal static partial class Program
         }
     }
 
+    private static readonly System.Collections.Generic.List<MethodInfo[]> NandGuards =
+        new System.Collections.Generic.List<MethodInfo[]>();
+
+    private static bool RecordNandGuard(MethodBase original, HarmonyMethod prefix, HarmonyMethod finalizer, ref MethodInfo __result)
+    {
+        if (prefix != null) NandGuards.Add(new[] { (MethodInfo)original, prefix.method });
+        if (finalizer != null) NandGuards.Add(new[] { (MethodInfo)original, finalizer.method });
+        __result = null;
+        return false;
+    }
+
+    // Unity's native calls cannot be compiled on the desktop CLR, so record what the adapter
+    // patches in a released plugin and apply HarmonyX's rules for injected parameters here.
+    private static void CheckNandRelease(Type adapter, Type main)
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        string version = (string)main.GetField("PLUGIN_VERSION").GetRawConstantValue();
+        var recorder = new Harmony("sailwind.smoke.nandfixes.release");
+        object hooks;
+        NandGuards.Clear();
+        foreach (var patch in typeof(Harmony).GetMethods().Where(m => m.Name == "Patch" && !m.IsStatic))
+            recorder.Patch(patch, prefix: new HarmonyMethod(typeof(Program).GetMethod(nameof(RecordNandGuard), flags)));
+        try { hooks = adapter.GetMethod("InstallHooks", flags).Invoke(null, new object[] { new Harmony("unused"), main }); }
+        finally { foreach (var patch in Harmony.GetAllPatchedMethods().Where(m => m.DeclaringType == typeof(Harmony)).ToArray())
+            new PatchProcessor(recorder, patch).Unpatch(HarmonyPatchType.All, recorder.Id); }
+        object Hook(string name) => hooks.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hooks);
+        Assert(Equals(Hook("Ready"), Hook("Total")) && (int)Hook("Installed") == NandGuards.Select(g => g[0]).Distinct().Count() &&
+            NandGuards.Count > 20, "NANDFixes " + version + " guards: " + Hook("Detail"));
+        foreach (string name in new[] { "_oldBoat", "_crate", "_shipItem", "_effect" })
+            Assert(adapter.GetField(name, flags).GetValue(null) != null, "NANDFixes " + version + " lacks " + name);
+        foreach (var pair in NandGuards)
+        foreach (var parameter in pair[1].GetParameters())
+        {
+            MethodInfo target = pair[0], guard = pair[1];
+            string where = version + ": " + target.DeclaringType.Name + "." + target.Name + " -> " + guard.Name + "(" + parameter.Name + ")";
+            var wanted = parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType() : parameter.ParameterType;
+            Type found;
+            if (parameter.Name == "__state") continue;
+            if (parameter.Name == "__instance") found = target.IsStatic ? null : target.DeclaringType;
+            else if (parameter.Name == "__result") found = target.ReturnType;
+            else if (parameter.Name.StartsWith("___", StringComparison.Ordinal))
+                found = AccessTools.Field(target.DeclaringType, parameter.Name.Substring(3))?.FieldType;
+            else if (parameter.Name.StartsWith("__", StringComparison.Ordinal) && int.TryParse(parameter.Name.Substring(2), out int index))
+                found = index < target.GetParameters().Length ? target.GetParameters()[index].ParameterType : null;
+            else found = target.GetParameters().SingleOrDefault(p => p.Name == parameter.Name)?.ParameterType;
+            if (found != null && found.IsByRef) found = found.GetElementType();
+            Assert(found != null && found != typeof(void) && (parameter.ParameterType.IsByRef ? wanted == found : wanted.IsAssignableFrom(found)),
+                "NANDFixes " + where + " does not bind");
+        }
+        Console.WriteLine("    NANDFixes " + version + ": " + Hook("Detail"));
+    }
+
     private static void VerifyNandFixes() => WithRuntimeAssembly(asm =>
     {
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
@@ -136,6 +188,11 @@ internal static partial class Program
             instance.SetValue(null, old);
             harmony.UnpatchSelf();
         }
+
+        // Semicolon-separated paths of released NANDFixes DLLs. Nothing here runs without them.
+        foreach (string file in (Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_NANDFIXES_DLLS") ?? "")
+            .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            CheckNandRelease(adapter, Assembly.Load(File.ReadAllBytes(file)).GetType("NANDFixes.Plugin", true));
 
         var fish = ModCatalog.FindRule(ModCatalog.NandFixesGuid, "", "Rotten albacore fix");
         var rope = ModCatalog.FindRule(ModCatalog.NandFixesGuid, "", "Mooring Rope Fix");

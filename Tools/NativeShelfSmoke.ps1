@@ -10,6 +10,7 @@ $hooks = $shop.Substring($start, $end - $start)
 $stub = @'
 namespace UnityEngine {
  public struct Vector3 {}
+ public static class Time { public static float realtimeSinceStartup; }
  public class GameObject { public bool activeInHierarchy=true; }
 }
 namespace HarmonyLib {
@@ -106,7 +107,7 @@ namespace SailwindCoop.Runtime {
  public sealed partial class DedicatedClientSession {
   // This fixture drives the negotiated ReserveShelf route. Atomic checkout has its own contract.
   public bool SupportsNativeShelfCheckout => false;
-  private sealed class NativeShelfClick { public ShipItem PanelItem; }
+  private sealed class NativeShelfClick { public ShipItem PanelItem; public float ExpiresAt; }
   private NativeShelfClick _nativeShelfQuote;
   private void ResetNativeShelfCheckout() { _nativeShelfQuote=null; }
   public void RequestNativeShelfCheckout(Shopkeeper keeper, ShipItem item) => throw new InvalidOperationException("unexpected atomic checkout");
@@ -138,12 +139,18 @@ namespace SailwindCoop.Runtime {
    item.OnAltActivate(keeper);keeper.price++;session.Reply(6);
    Check(!item.sold && session.last==ShopKind.ReleaseShelf);
    var panel=BuyItemUI.instance;panel.activeItem=item;panel.activeShopkeeper=keeper;item.pointedAtBy=null;
-   session._nativeShelfQuote=new NativeShelfClick {PanelItem=item};
+   session._nativeShelfQuote=new NativeShelfClick {PanelItem=item,ExpiresAt=4};
    Check(session.AwaitingShelfSelection(item) && !session.AwaitingShelfSelection(new ShipItem()));
+   Time.realtimeSinceStartup=4;
+   Check(!session.AwaitingShelfSelection(item));
+   Time.realtimeSinceStartup=0;
    session.ResetNativeShelfCheckout();
    Check(!session.AwaitingShelfSelection(item));
    panel.ClickBuyOrSell();
    Check(session.AwaitingShelfSelection(item) && !session.AwaitingShelfSelection(new ShipItem()));
+   long clicked=session._pendingShelf.Start;session._pendingShelf.Start-=4*Stopwatch.Frequency;
+   Check(!session.AwaitingShelfSelection(item));
+   session._pendingShelf.Start=clicked;
    session.CancelShelfPanel();session.Reply(7);
    Check(!session.AwaitingShelfSelection(item));
    Check(!item.sold && session.last==ShopKind.ReleaseShelf);
