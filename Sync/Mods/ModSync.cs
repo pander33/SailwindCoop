@@ -108,7 +108,6 @@ namespace SailwindCoop.Sync
         private string _message = "";
         private string _clientSimulationProblem;
         private bool _simulationChecked;
-        private bool _pendingReleaseSeaLifeFromRE;
 
         /// <summary>Client: true when the mod check finished with identical non-excluded mod assemblies on host and guest.</summary>
         internal bool VerifiedIdenticalMods =>
@@ -206,7 +205,6 @@ namespace SailwindCoop.Sync
             _dedicatedHostLabel = "";
             _dedicatedIsConnected = null;
             _dedicatedSendResult = null;
-            _pendingReleaseSeaLifeFromRE = false;
 #if !THUNDERSTORE
             _dedicatedSendFileRequest = null;
 #endif
@@ -339,13 +337,10 @@ namespace SailwindCoop.Sync
                 // A server without a mod list of its own says nothing about the other mods.
                 _otherLocalOnly = rawMods.Length == 0 ? new List<string>() : ModCatalog.LocalOnly(mods, local, named);
                 var localSettings = ReadSettings("Client");
-                bool seaLifeInstalled = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(SeaLifeCompat.Guid);
-                ModCatalog.PreviewRuntimeServerSettings(
-                    _remoteSettings,
-                    localSettings,
-                    seaLifeInstalled,
-                    SeaLifeCompat.CanReleaseFromRandomEncounters(),
-                    out _pendingReleaseSeaLifeFromRE);
+                bool seaLifeInstalled = local.Exists(p => string.Equals(p.Guid, SeaLifeCompat.Guid, StringComparison.OrdinalIgnoreCase));
+                string seaLifeProblem = ModCatalog.PreviewRuntimeServerSettings(_remoteSettings, localSettings, seaLifeInstalled);
+                if (_clientSimulationProblem == null && seaLifeProblem != null)
+                    _clientSimulationProblem = seaLifeProblem;
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, localSettings);
 #if !THUNDERSTORE
                 foreach (var diff in _settingDiffs) _serverCatalogGuids.Add(diff.Rule.Guid);
@@ -516,16 +511,6 @@ namespace SailwindCoop.Sync
         private bool SendResult(ModSyncDecision decision)
         {
             if (!_dedicatedClientActive) return false;
-            if (decision == ModSyncDecision.Proceed && _pendingReleaseSeaLifeFromRE)
-            {
-                _pendingReleaseSeaLifeFromRE = false;
-                if (!SeaLifeCompat.TryReleaseFromRandomEncounters())
-                {
-                    _clientSimulationProblem = "Could not release Sea Life from RandomEncounters automatically. Set Control SeaLifeMod spawns = false and restart.";
-                    Plugin.Logger.LogWarning("[Mods] role=Client failed to release SeaLifeMod from RandomEncounters; refusing proceed.");
-                    return false;
-                }
-            }
             Count(out int missing, out int different);
             try
             {
@@ -1092,11 +1077,6 @@ namespace SailwindCoop.Sync
                         continue;
                     }
                     string value = config[key].GetSerializedValue() ?? "";
-                    if (SeaLifeCompat.ReleasedFromRandomEncounters &&
-                        rule.Guid == ModCatalog.EncounterGuid &&
-                        rule.Section == "Encounter Types" &&
-                        rule.Key == "Control SeaLifeMod spawns")
-                        value = "false";
                     list.Add(new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = value });
                 }
                 catch (Exception e)

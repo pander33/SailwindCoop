@@ -15,6 +15,9 @@ internal static partial class Program
                 "Manifest and required-mod capabilities currently read separate inventories; a disabled Unity component can disappear only in the second one");
             Assert(reader.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "BehaviourEnabled"),
                 "The common inventory reader must record component enabled state separately, rather than filtering the plugin row");
+            var manifestHandler = module.MainModule.GetType("SailwindCoop.Sync.ModSync").Methods.Single(m => m.Name == "OnDedicatedManifest");
+            Assert(!manifestHandler.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "get_PluginInfos"),
+                "Optional Sea Life settings must use the same loaded rows as the manifest, not query Chainloader again");
         }
         WithRuntimeAssembly(asm =>
         {

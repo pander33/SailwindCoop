@@ -458,7 +458,7 @@ internal static class ModSharingTests
             Assert(ModCatalog.CompareSettings(new[] { Row("true") }, new[] { Row("True") }).Count == 0, "equal settings");
         });
 
-        test("Compat rules: server Control SeaLifeMod spawns = false auto-releases live on join", () => {
+        test("Compat rules: Sea Life mismatch must not auto-release or forge rule digest", () => {
             List<ModSetting> BuildReSettings(string controlSeaLife) => new List<ModSetting>
             {
                 new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Generation Settings", Key = "Chance an encounter occurs", Value = "60" },
@@ -484,33 +484,72 @@ internal static class ModSharingTests
             };
             var offer = offerList.ToArray();
 
-            // 1) Stock client (true) + SeaLife installed & releasable -> preview marks deferred release and matches server digest.
+            // 1) Installed vendor with opposite ownership cannot be changed during admission.
             var local1 = BuildReSettings("true");
-            ModCatalog.PreviewRuntimeServerSettings(offer, local1, seaLifeInstalled: true, canReleaseSeaLife: true, out bool needsRelease1);
-            Assert(needsRelease1, "expected deferred SeaLife release");
-            Assert(ModCatalog.CompareSettings(offer, local1).Count == 0, "expected zero diffs after preview");
-            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local1) == serverDigest, "expected matching rule digest after preview");
+            string problem1 = ModCatalog.PreviewRuntimeServerSettings(offer, local1, seaLifeInstalled: true);
+            Assert(problem1 != null && problem1.Contains("Control SeaLifeMod spawns = false") && problem1.Contains("restart"),
+                "must request explicit config/restart, not schedule live Sea Life release during admission");
+            Assert(ModCatalog.CompareSettings(offer, local1).Count == 1, "mismatch remains visible");
+            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local1) != serverDigest, "digest must not claim ownership has been switched");
+            Assert(ModCatalog.SettingValue(local1.ToArray(), ModCatalog.EncounterGuid, "Encounter Types", "Control SeaLifeMod spawns") == "true",
+                "the installed mod's actual setting remains true");
 
-            // 2) Stock client (true) without optional SeaLife installed -> matches server false with no release needed.
+            // 2) Stock client (true) without optional Sea Life installed -> harmless preview matches false.
             var local2 = BuildReSettings("true");
-            ModCatalog.PreviewRuntimeServerSettings(offer, local2, seaLifeInstalled: false, canReleaseSeaLife: false, out bool needsRelease2);
-            Assert(!needsRelease2, "no live release needed when SeaLife is absent");
-            Assert(ModCatalog.CompareSettings(offer, local2).Count == 0, "expected zero diffs when SeaLife is absent");
-            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local2) == serverDigest, "expected matching rule digest when SeaLife is absent");
+            Assert(ModCatalog.PreviewRuntimeServerSettings(offer, local2, seaLifeInstalled: false) == null,
+                "no configuration change needed when Sea Life is absent");
+            Assert(ModCatalog.CompareSettings(offer, local2).Count == 0, "expected zero diffs when Sea Life is absent");
+            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local2) == serverDigest, "expected matching rule digest when Sea Life is absent");
 
-            // 3) SeaLife installed but adapter cannot release -> must NOT forge rule digest.
-            var local3 = BuildReSettings("true");
-            ModCatalog.PreviewRuntimeServerSettings(offer, local3, seaLifeInstalled: true, canReleaseSeaLife: false, out bool needsRelease3);
-            Assert(!needsRelease3, "must not schedule release when adapter cannot release");
-            Assert(ModCatalog.CompareSettings(offer, local3).Count == 1, "mismatch must remain visible");
-            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local3) != serverDigest, "rule digest must stay mismatched when SeaLife cannot be released");
+            // 3) Matching false remains transparent on subsequent joins.
+            var local3 = BuildReSettings("false");
+            Assert(ModCatalog.PreviewRuntimeServerSettings(offer, local3, seaLifeInstalled: true) == null &&
+                ModCatalog.CompareSettings(offer, local3).Count == 0 && ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local3) == serverDigest,
+                "matching ownership needs no action");
 
-            // 4) Server wants true -> leave client untouched.
+            // 4) The opposite mismatch requires restart too; matching true is unaffected.
             var serverTrue = BuildReSettings("true").ToArray();
-            var local4 = BuildReSettings("true");
-            ModCatalog.PreviewRuntimeServerSettings(serverTrue, local4, seaLifeInstalled: true, canReleaseSeaLife: true, out bool needsRelease4);
-            Assert(!needsRelease4 && ModCatalog.CompareSettings(serverTrue, local4).Count == 0, "server=true must leave client untouched");
+            var local4 = BuildReSettings("false");
+            string problem4 = ModCatalog.PreviewRuntimeServerSettings(serverTrue, local4, seaLifeInstalled: true);
+            Assert(problem4 != null && problem4.Contains("Control SeaLifeMod spawns = true") && problem4.Contains("restart") &&
+                ModCatalog.CompareSettings(serverTrue, local4).Count == 1, "opposite mismatch remains visible with explicit restart");
+            var absent4 = BuildReSettings("false");
+            Assert(ModCatalog.PreviewRuntimeServerSettings(serverTrue, absent4, seaLifeInstalled: false) == null &&
+                ModCatalog.CompareSettings(serverTrue, absent4).Count == 0 &&
+                ModCatalog.RuleDigest(ModCatalog.EncounterGuid, absent4) == ModCatalog.RuleDigest(ModCatalog.EncounterGuid, serverTrue),
+                "the control setting is also a no-op when Sea Life is absent and server wants true");
+            var local5 = BuildReSettings("true");
+            Assert(ModCatalog.PreviewRuntimeServerSettings(serverTrue, local5, seaLifeInstalled: true) == null &&
+                ModCatalog.CompareSettings(serverTrue, local5).Count == 0, "server=true and matching client are unaffected");
+
+            // 5) An older/no-config offer must not invent an ownership change.
+            var local6 = BuildReSettings("true");
+            Assert(ModCatalog.PreviewRuntimeServerSettings(Array.Empty<ModSetting>(), local6, seaLifeInstalled: true) == null &&
+                ModCatalog.SettingValue(local6.ToArray(), ModCatalog.EncounterGuid, "Encounter Types", "Control SeaLifeMod spawns") == "true",
+                "missing remote setting leaves local ownership alone");
         });
+
+        test("Sea Life prompt fits the actual two-line mod check scroll", () => Program.WithRuntimeAssembly(dll => {
+            var sync = dll.GetType("SailwindCoop.Sync.ModSync", true);
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var format = sync.GetMethod("FormatRequiredProblemForScroll", Hidden);
+            var wrap = sync.GetMethod("AppendWrappedScrollLines", Hidden);
+            foreach (bool wanted in new[] { false, true })
+            {
+                string goal = wanted ? "true" : "false";
+                string setting = "Control SeaLifeMod spawns";
+                var remote = new[] { new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = setting, Value = goal } };
+                var local = new List<ModSetting> { new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = setting, Value = wanted ? "false" : "true" } };
+                string message = ModCatalog.PreviewRuntimeServerSettings(remote, local, seaLifeInstalled: true);
+                var lines = new List<string>();
+                string formatted = (string)format.Invoke(null, new object[] { message });
+                wrap.Invoke(null, new object[] { lines, formatted, 47, 2 });
+                string visible = string.Join(" ", lines);
+                Assert(lines.Count == 2 && lines.All(line => line.Length <= 47 && !line.EndsWith("...")) &&
+                    visible.Contains(setting + " = " + goal) && visible.Contains("restart game"),
+                    "the complete setting and restart instruction must be visible: " + visible);
+            }
+        }));
 
         test("Sea Life requires fixed SeaLifeMod/assets bundle path", () => WithDirs((host, client, staging) => {
             const string guid = "com.yourname.sailwind.sealifeplugin", folder = "SeaLifeMod", asset = "assets";
