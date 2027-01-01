@@ -171,6 +171,11 @@ namespace SailwindCoop.Server.Contracts
             out uint newRevision);
     }
 
+    /// <summary>
+    /// Registers commands on the server thread. Primary names and aliases are case-insensitive
+    /// and trimmed. The whole registration fails if any name belongs to another plugin;
+    /// the same owner may update its names. Registration is unavailable once that owner stops.
+    /// </summary>
     public interface ICommandRegistry
     {
         void RegisterCommand(
@@ -181,6 +186,11 @@ namespace SailwindCoop.Server.Contracts
             params string[] aliases);
     }
 
+    /// <summary>
+    /// Registers panel extensions on the server thread. RPC action names are case-insensitive
+    /// and trimmed; another owner's action cannot be replaced. The same owner may update its action.
+    /// Status and RPC callbacks are not dispatched once their registration starts stopping.
+    /// </summary>
     public interface IPanelExtensionContract
     {
         void RegisterStatusContributor(string sectionKey, Func<Dictionary<string, object>> buildSection);

@@ -16,6 +16,7 @@ namespace SailwindCoop.WorldServer
         public string OwnerKey = "";
         public Func<string, string, string> Execute;
         public Action<Exception> FaultHandler;
+        internal Func<bool> OwnerActive;
     }
 
     public sealed class PanelStatusContributorRegistration
@@ -24,6 +25,7 @@ namespace SailwindCoop.WorldServer
         public string Key = "";
         public Func<Dictionary<string, object>> BuildSection;
         public Action<Exception> FaultHandler;
+        internal Func<bool> OwnerActive;
     }
 
     public sealed class PanelRpcRegistration
@@ -32,6 +34,7 @@ namespace SailwindCoop.WorldServer
         public string ActionName = "";
         public Func<Dictionary<string, object>, Dictionary<string, object>> Handler;
         public Action<Exception> FaultHandler;
+        internal Func<bool> OwnerActive;
     }
 
     /// <summary>
@@ -54,17 +57,25 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrWhiteSpace(registration.Name)) throw new ArgumentException("Command name is required.", nameof(registration));
             if (registration.Execute == null) throw new ArgumentNullException(nameof(registration.Execute));
 
-            string primary = registration.Name.Trim();
-            _byName[primary] = registration;
+            // Validate the entire primary/alias group before changing any route. Otherwise
+            // a single colliding alias can leave a partly installed registration on failure.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { registration.Name.Trim() };
             if (registration.Aliases != null)
             {
                 for (int i = 0; i < registration.Aliases.Length; i++)
                 {
                     string alias = registration.Aliases[i];
                     if (!string.IsNullOrWhiteSpace(alias))
-                        _byName[alias.Trim()] = registration;
+                        names.Add(alias.Trim());
                 }
             }
+            foreach (string name in names)
+                if (_byName.TryGetValue(name, out var existing) &&
+                    !string.Equals(existing.OwnerKey ?? "", registration.OwnerKey ?? "", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Command name already registered by another owner: " + name);
+
+            foreach (string name in names)
+                _byName[name] = registration;
         }
 
         public void UnregisterOwner(string ownerKey)
@@ -84,7 +95,8 @@ namespace SailwindCoop.WorldServer
         {
             reply = "";
             if (string.IsNullOrWhiteSpace(command)) return false;
-            if (!_byName.TryGetValue(command.Trim(), out AdminCommandRegistration reg))
+            if (!_byName.TryGetValue(command.Trim(), out AdminCommandRegistration reg) ||
+                reg.OwnerActive?.Invoke() == false)
                 return false;
 
             try
@@ -109,7 +121,7 @@ namespace SailwindCoop.WorldServer
             var list = new List<AdminCommandRegistration>();
             foreach (AdminCommandRegistration reg in _byName.Values)
             {
-                if (seen.Add(reg))
+                if (reg.OwnerActive?.Invoke() != false && seen.Add(reg))
                     list.Add(reg);
             }
             return list;
@@ -163,9 +175,16 @@ namespace SailwindCoop.WorldServer
             string action = registration.ActionName.Trim();
             if (ReservedPanelRpcActions.Contains(action))
                 throw new InvalidOperationException("Cannot override reserved built-in panel RPC action: " + action);
+            if (_rpcHandlers.TryGetValue(action, out var existing) &&
+                !string.Equals(existing.PluginGuid ?? "", registration.PluginGuid ?? "", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Panel RPC action already registered by another owner: " + action);
+
             _rpcHandlers[action] = registration;
             _host.RegisterPanelRpcHandler(action, req =>
             {
+                if (!_rpcHandlers.TryGetValue(action, out var current) || !ReferenceEquals(current, registration) ||
+                    registration.OwnerActive?.Invoke() == false)
+                    return WorldServerHost.AdminError("plugin_unavailable");
                 try
                 {
                     return registration.Handler(req) ?? new Dictionary<string, object>(StringComparer.Ordinal) { ["ok"] = true };
@@ -206,16 +225,18 @@ namespace SailwindCoop.WorldServer
         {
             if (_statusContributors.Count == 0)
                 return null;
-            var result = new Dictionary<string, object>(StringComparer.Ordinal);
-            for (int i = 0; i < _statusContributors.Count; i++)
+
+            // A callback or its fault handler can synchronously unregister an entire
+            // dependency chain. Iterate a stable snapshot, but never call retired entries.
+            var sections = new List<KeyValuePair<PanelStatusContributorRegistration, Dictionary<string, object>>>();
+            foreach (PanelStatusContributorRegistration c in _statusContributors.ToArray())
             {
-                PanelStatusContributorRegistration c = _statusContributors[i];
+                if (!IsCurrentContributor(c)) continue;
                 try
                 {
                     Dictionary<string, object> section = c.BuildSection();
-                    if (section == null) continue;
-                    string key = string.IsNullOrWhiteSpace(c.Key) ? c.PluginGuid : (c.PluginGuid + ":" + c.Key);
-                    result[key] = section;
+                    if (section != null && IsCurrentContributor(c))
+                        sections.Add(new KeyValuePair<PanelStatusContributorRegistration, Dictionary<string, object>>(c, section));
                 }
                 catch (Exception ex)
                 {
@@ -225,7 +246,20 @@ namespace SailwindCoop.WorldServer
                     }
                 }
             }
+
+            // A later contributor may invalidate an earlier successful section as well.
+            var result = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (var section in sections)
+            {
+                PanelStatusContributorRegistration c = section.Key;
+                if (!IsCurrentContributor(c)) continue;
+                string key = string.IsNullOrWhiteSpace(c.Key) ? c.PluginGuid : (c.PluginGuid + ":" + c.Key);
+                result[key] = section.Value;
+            }
             return result.Count > 0 ? result : null;
         }
+
+        private bool IsCurrentContributor(PanelStatusContributorRegistration contributor) =>
+            _statusContributors.Contains(contributor) && contributor.OwnerActive?.Invoke() != false;
     }
 }

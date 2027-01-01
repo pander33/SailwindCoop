@@ -26,6 +26,7 @@ namespace SailwindCoop.WorldServer
             // Monotonic for this registration. Scheduler.EnqueueMainThread also reads it on worker threads.
             public volatile bool Stopping;
             public bool Stopped;
+            public bool CanDispatchCallbacks => !Stopping && !Stopped && !FaultGuard.Suspended;
         }
 
         private sealed class LegacyBridgeShim : ISailwindServerPlugin
@@ -414,7 +415,7 @@ namespace SailwindCoop.WorldServer
                 return _host.Events.Subscribe(
                     (TEvent evt) =>
                     {
-                        if (!_entry.Stopping && !_entry.Stopped && !_entry.FaultGuard.Suspended)
+                        if (_entry.CanDispatchCallbacks)
                             handler(evt);
                     },
                     (ServerEventPriority)(byte)priority,
@@ -1685,6 +1686,8 @@ namespace SailwindCoop.WorldServer
                 params string[] aliases)
             {
                 _ctx.Require(PluginPermission.CustomCommands, nameof(RegisterCommand));
+                _host.Scheduler.AssertServerThread(nameof(RegisterCommand));
+                if (!_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 _host.AdminCommands.RegisterCommand(new AdminCommandRegistration
                 {
                     Name = name,
@@ -1694,6 +1697,7 @@ namespace SailwindCoop.WorldServer
                     OwnerKey = _entry.Metadata.Guid,
                     Execute = execute,
                     FaultHandler = ex => _host.HandleV4PluginFault(_entry, "Command:" + name, ex),
+                    OwnerActive = () => _entry.CanDispatchCallbacks,
                 });
             }
         }
@@ -1714,24 +1718,30 @@ namespace SailwindCoop.WorldServer
             public void RegisterStatusContributor(string sectionKey, Func<Dictionary<string, object>> buildSection)
             {
                 _ctx.Require(PluginPermission.PanelRpc, nameof(RegisterStatusContributor));
+                _host.Scheduler.AssertServerThread(nameof(RegisterStatusContributor));
+                if (!_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 _host.PanelExtensions.RegisterStatusContributor(new PanelStatusContributorRegistration
                 {
                     PluginGuid = _entry.Metadata.Guid,
                     Key = sectionKey ?? "",
                     BuildSection = buildSection,
                     FaultHandler = ex => _host.HandleV4PluginFault(_entry, "PanelStatus:" + sectionKey, ex),
+                    OwnerActive = () => _entry.CanDispatchCallbacks,
                 });
             }
 
             public void RegisterRpcAction(string actionName, Func<Dictionary<string, object>, Dictionary<string, object>> handler)
             {
                 _ctx.Require(PluginPermission.PanelRpc, nameof(RegisterRpcAction));
+                _host.Scheduler.AssertServerThread(nameof(RegisterRpcAction));
+                if (!_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 _host.PanelExtensions.RegisterRpcHandler(new PanelRpcRegistration
                 {
                     PluginGuid = _entry.Metadata.Guid,
                     ActionName = actionName,
                     Handler = handler,
                     FaultHandler = ex => _host.HandleV4PluginFault(_entry, "PanelRpc:" + actionName, ex),
+                    OwnerActive = () => _entry.CanDispatchCallbacks,
                 });
             }
         }
