@@ -935,6 +935,7 @@ namespace SailwindCoop.Sync
                 if (e != null)
                 {
                     e.PendingInteraction = null;
+                    e.ConfirmedLocalHand = false;
                     e.UnownedPoseResyncAt = 0f;
                 }
         }
@@ -965,6 +966,8 @@ namespace SailwindCoop.Sync
                 if (heldNow != null && !InPersonalInventory(heldNow) &&
                     (heldNow.currentActualBoat == boat || LocalPlayerBoat() == boat))
                 {
+                    if (_byItem.TryGetValue(heldNow, out var heldEntry))
+                        heldEntry.ConfirmedLocalHand = false;
                     _localHeld[heldNow] = myNetId;
                     _pendingPickupReassert[heldNow] = tr.BoatIndex;
                 }

@@ -28,6 +28,12 @@ namespace SailwindCoop.Sync
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
         private static bool _syncEnabled;
+        // Optional 1.3.x vendor actions. They use the existing item amount scalar;
+        // the older rack/incense adapter stays independent if these types are absent.
+        private static Type _cubeType;
+        private static FieldInfo _fJarItem, _fCubePointer;
+        private static MethodInfo _mJarCatch, _mJarRelease, _mAdornoAlt;
+        private static bool _jarScalarReady, _cubeScalarReady;
 
         private static Type _espaderoType, _soporteType, _soporteLamparaType, _adornoType, _incensoType, _mjolnirType, _pluginType;
         private static FieldInfo _fPuestas, _fDesdeEsp, _fTodos;
@@ -101,6 +107,8 @@ namespace SailwindCoop.Sync
         {
             IsInstalled = false;
             _syncEnabled = false;
+            _jarScalarReady = _cubeScalarReady = false;
+            _cubeType = null; _fJarItem = _fCubePointer = null; _mJarCatch = _mJarRelease = _mAdornoAlt = null;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -117,6 +125,7 @@ namespace SailwindCoop.Sync
                 _incensoType = asm.GetType("AdornosMod.IncensoItem");
                 _mjolnirType = asm.GetType("AdornosMod.MjolnirItem");
                 _pluginType = asm.GetType("AdornosMod.Plugin");
+                BindHeldScalarActions(asm);
 
                 if (_espaderoType != null)
                 {
@@ -227,12 +236,176 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_mLlamarTormenta,
                         prefix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PreLlamarTormenta)),
                         postfix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PostLlamarTormenta)));
+                PatchHeldScalarActions(harmony);
             }
             catch (Exception e)
             {
                 _syncEnabled = false;
                 Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Patching threw: " + e.Message);
             }
+        }
+
+        private static MethodInfo ExactNoArgVoid(Type type, string name)
+        {
+            var method = type?.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic |
+                BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+            return method?.ReturnType == typeof(void) ? method : null;
+        }
+
+        private static void BindHeldScalarActions(Assembly asm)
+        {
+            var jar = asm.GetType("AdornosMod.LuciernagasTarro");
+            if (jar != null && typeof(Component).IsAssignableFrom(jar))
+            {
+                _fJarItem = jar.GetField("item", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                _mJarCatch = ExactNoArgVoid(jar, "Atrapar");
+                _mJarRelease = ExactNoArgVoid(jar, "Soltar");
+                if (_fJarItem?.FieldType != typeof(ShipItem) || _mJarCatch == null || _mJarRelease == null)
+                {
+                    _fJarItem = null; _mJarCatch = _mJarRelease = null;
+                    Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Firefly jar action contract unavailable.");
+                }
+            }
+            _cubeType = asm.GetType("AdornosMod.CuboFlotante");
+            if (_cubeType != null && typeof(Component).IsAssignableFrom(_cubeType))
+            {
+                _mAdornoAlt = ExactNoArgVoid(_adornoType, "OnAltActivate");
+                // The native shop path already uses this exact field to witness the current ray.
+                _fCubePointer = AccessTools.Field(typeof(ShipItem), "pointedAtBy");
+                if (_fCubePointer?.FieldType != typeof(GoPointer)) _fCubePointer = null;
+            }
+        }
+
+        private static void PatchHeldScalarActions(Harmony harmony)
+        {
+            var after = new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(AfterHeldScalarAction));
+            if (_mJarCatch != null && _mJarRelease != null && _fJarItem != null)
+            {
+                try
+                {
+                    var before = new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(BeforeJarHeldAction));
+                    harmony.Patch(_mJarCatch, prefix: before, postfix: after);
+                    harmony.Patch(_mJarRelease, prefix: before, postfix: after);
+                    _jarScalarReady = true;
+                }
+                catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Firefly jar action patches: " + e.Message); }
+            }
+            if (_mAdornoAlt != null && _cubeType != null)
+            {
+                try
+                {
+                    harmony.Patch(_mAdornoAlt, prefix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(BeforeCubeHeldAction)), postfix: after);
+                    _cubeScalarReady = true;
+                }
+                catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Cube colour action patch: " + e.Message); }
+            }
+        }
+
+        private struct HeldScalarBefore
+        {
+            internal ShipItem Item;
+            internal float Amount;
+            internal bool Captured;
+            internal GoPointer PointedBy;
+        }
+
+        internal static bool ShouldAllowHeldScalarAction(bool session, bool actualHand, bool suppressed)
+            => !session || (actualHand && !suppressed);
+
+        internal static bool ShouldAllowCubeScalarAction(bool sold, bool session, bool actualHand, bool pointedInput, bool suppressed)
+            => !sold || ShouldAllowHeldScalarAction(session, actualHand || pointedInput, suppressed);
+
+        internal static bool ShouldPublishHeldScalarAction(bool captured, bool actualHand, float before, float after)
+            => captured && actualHand && !before.Equals(after) && !float.IsNaN(after) && !float.IsInfinity(after);
+
+        private static GoPointer ExactPointedCubeInput(ShipItem item, ItemSync sync)
+        {
+            if (!InteractionContext.HasInput || InteractionContext.Suppressed || item == null || !item.sold ||
+                item.held != null || item.GetCurrentInventorySlot() >= 0 || sync == null || sync.HeldByRemotePlayer(item)) return null;
+            var pointer = _fCubePointer?.GetValue(item) as GoPointer;
+            return pointer != null && pointer.GetHeldItem() == null && ReferenceEquals(pointer.GetPointedAtItem(), item)
+                ? pointer : null;
+        }
+
+        private static bool BeforeHeldScalarAction(ShipItem item, out HeldScalarBefore state, bool allowPointedCube = false)
+        {
+            state = default;
+            var sync = ItemSync.Instance;
+            bool session = SyncEnabled && sync?.IsSessionActive == true;
+            if (!session) return true;
+            // A network puppet or synthetic host pointer can have PickupableItem.held set,
+            // without being the local player's live hand. The vendor R key tests held alone.
+            bool actual = item != null && ReferenceEquals(sync.LocalHeldItem, item) &&
+                item.held != null && ReferenceEquals(item.held.GetHeldItem(), item);
+            // Sold loose cubes can also be toggled by the actual local ray. Never
+            // infer this from synthetic held pointers or from a remotely carried cube.
+            var pointed = allowPointedCube && !actual ? ExactPointedCubeInput(item, sync) : null;
+            bool permitted = allowPointedCube
+                ? ShouldAllowCubeScalarAction(item != null && item.sold, session, actual, pointed != null, InteractionContext.Suppressed)
+                : ShouldAllowHeldScalarAction(session, actual, InteractionContext.Suppressed);
+            if (!permitted || item == null) return false;
+            state = new HeldScalarBefore { Item = item, Amount = item.amount, Captured = true, PointedBy = pointed };
+            return true;
+        }
+
+        internal static bool IsQualifiedJar(ShipItem item)
+            => _jarScalarReady && _fJarItem != null && item != null && item.GetComponent(_fJarItem.DeclaringType) != null;
+
+        private static bool BeforeJarHeldAction(Component __instance, out HeldScalarBefore __state)
+        {
+            __state = default;
+            if (!_jarScalarReady || !SyncEnabled) return true;
+            try
+            {
+                if (!BeforeHeldScalarAction(_fJarItem.GetValue(__instance) as ShipItem, out __state)) return false;
+                if (!__state.Captured || ItemSync.Instance?.HasConfirmedKeepsakeHand(__state.Item) == true) return true;
+                // Release creates a locally catchable swarm; do not produce it from a
+                // shared jar whose optimistic pickup may still be refused by the leader.
+                // A confirmed hand can continue catching/releasing while its scalar reports travel.
+                __state = default;
+                NotificationUi.instance?.ShowNotification("Wait for the pickup to be confirmed.");
+                return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Firefly jar held action: " + e.Message);
+                return ItemSync.Instance?.IsSessionActive != true;
+            }
+        }
+
+        private static bool BeforeCubeHeldAction(ShipItem __instance, out HeldScalarBefore __state)
+        {
+            __state = default;
+            // AdornoItem checks sold before the colour branch. Unsold items must
+            // reach ShipItem.OnAltActivate and the native shop purchase unchanged.
+            if (!_cubeScalarReady || !SyncEnabled || __instance == null || !__instance.sold) return true;
+            try
+            {
+                // AdornoItem.OnAltActivate also delegates jar capture, which is already
+                // handled by BeforeJarHeldAction. Other adornments retain native behavior.
+                if (__instance.GetComponentInChildren(_cubeType, true) == null) return true;
+                return BeforeHeldScalarAction(__instance, out __state, allowPointedCube: true);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Cube held action: " + e.Message); return true; }
+        }
+
+        private static void AfterHeldScalarAction(HeldScalarBefore __state)
+        {
+            if (!__state.Captured) return;
+            try
+            {
+                var sync = ItemSync.Instance;
+                var item = __state.Item;
+                bool actual = SyncEnabled && sync?.IsSessionActive == true && item != null && !InteractionContext.Suppressed &&
+                    (ReferenceEquals(sync.LocalHeldItem, item) && item.held != null && ReferenceEquals(item.held.GetHeldItem(), item) ||
+                     __state.PointedBy != null && ReferenceEquals(ExactPointedCubeInput(item, sync), __state.PointedBy));
+                if (item != null && ShouldPublishHeldScalarAction(__state.Captured, actual, __state.Amount, item.amount))
+                    // The existing reliable State request records a pending revision gate.
+                    // Old host echoes cannot erase input; the latest authoritative reply (even
+                    // a refusal) still reconciles. Do not blanket-ignore canonical scalar state.
+                    sync.NotifyItemStateChanged(item, "keepsake held amount");
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Held amount publication: " + e.Message); }
         }
 
         public static void Reset()

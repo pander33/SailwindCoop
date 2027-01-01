@@ -19,6 +19,7 @@ internal static class ModCompatTests
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
         CustomPaintingsCacheTests.Run(test, assert);
+        Program.RunKeepsakesHeldScalarTests(test, assert);
         ItemSync.TestGalleyHandScope(test, assert);
         test("Galley hand scope: shipped soup flush publishes custody, confirms the exact recipe, then submits consumption", () =>
         {

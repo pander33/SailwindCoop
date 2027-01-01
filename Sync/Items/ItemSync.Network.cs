@@ -64,6 +64,7 @@ namespace SailwindCoop.Sync
             _solidCargo.Remove(item); // the hand's proxy is the probe's now; ApplyRemote re-adds it once free
             SetPuppet(item, true);    // client-held items are visual only; no collision/boat push
             uint myNetId = SessionGateway.LocalNetId();
+            e.ConfirmedLocalHand = false; // every local pickup starts a new custody attempt
             SetHolder(e, myNetId);
             ResetItemPose(e);
             _localHeld[item] = myNetId;
@@ -1293,6 +1294,7 @@ namespace SailwindCoop.Sync
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);
+            e.ConfirmedLocalHand = msg.HolderNetId == myNetId && msg.InventorySlot < 0 && locallyHeld && !locallyBelted;
             ForgetAcknowledgedInteraction(e, msg, myNetId);
             if (acceptLeaderHandSnapshot && !locallyHeld)
                 StartLeaderHandPlayback(e, msg);

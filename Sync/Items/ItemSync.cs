@@ -28,6 +28,25 @@ namespace SailwindCoop.Sync
                     (actor == 0 || entry.HolderNetId == actor)) ||
                  (actor == 0 && SessionGateway.IsDedicatedActive && entry.InventorySlot >= 0 && !InPersonalInventory(item)));
 
+        internal static bool KeepsakeJarCustodyAccepted(bool follower, bool shared, bool tracked, bool confirmed, bool localHolder)
+            => !follower || !shared || (tracked && confirmed && localHolder);
+
+        internal bool HasConfirmedKeepsakeHand(ShipItem item)
+        {
+            if (item == null || !LocalHand(item)) return false;
+            int id = InstanceIdOf(item);
+            bool shared = _hostIds.Contains(id) && !_localClaimed.Contains(id);
+            if (shared && DeckAuthorityHeld(item)) return false;
+            if (!IsClientSession) return IsHostSession && !HeldByRemotePlayer(item);
+            // A private local-native item has no competing shared custody. For a shared
+            // jar, require the applied leader state, not the optimistic pickup or a pending
+            // request number (ordinary chained State reports must not interrupt this hand).
+            // A withdrawn local belt item awaiting authoring is also private.
+            bool tracked = _byItem.TryGetValue(item, out var entry) && IsCurrentItemEntry(entry);
+            return KeepsakeJarCustodyAccepted(true, shared, tracked,
+                tracked && entry.ConfirmedLocalHand, tracked && entry.HolderNetId == SessionGateway.LocalNetId());
+        }
+
         internal bool IsPotentialDeckChart(ShipItem item) => item!=null && item.held==null && item.GetCurrentInventorySlot()<0 && item.currentActualBoat!=null;
 
         internal bool TryPublicDeckChart(ShipItem item,int id,out ushort boat)
@@ -163,6 +182,9 @@ namespace SailwindCoop.Sync
             public float DropBlendRemaining;
             public bool PendingDropHandover;
             public Vector3 PendingDropHandoverWorld;
+            // Current applied authority evidence for native held actions with local side effects.
+            // Optimistic Pickup assigns HolderNetId before the leader has confirmed it.
+            public bool ConfirmedLocalHand;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
             public ItemRequestMsg PendingInteraction;
             public uint RequestBubble, RequestEpoch, RequestGeneration;
@@ -367,6 +389,7 @@ namespace SailwindCoop.Sync
             bool holderChanged = e.HolderNetId != holderNetId;
             if (holderChanged)
             {
+                e.ConfirmedLocalHand = false;
                 InvalidateLooseCache();
                 if (e.Item is ShipItemScroll) ForgetPublicScrollPresentation(e.InstanceId, preserveCurrentFreeReply: holderNetId == 0);
             }
@@ -530,6 +553,19 @@ namespace SailwindCoop.Sync
             return best;
         }
 
+        // A follower may retain its role while the server changes its bubble route.
+        internal void OnKeepsakeHandRouteChanged()
+        {
+            for (int i = 0; i < _items.Count; i++)
+                if (_items[i] != null) _items[i].ConfirmedLocalHand = false;
+            if (!SessionGateway.IsBubbleMember()) return;
+            var held = HeldItem() as ShipItem;
+            if (held == null || !LocalHand(held) || InPersonalInventory(held) || !SailorsKeepsakesCompat.IsQualifiedJar(held)) return;
+            int id = InstanceIdOf(held);
+            if (!_hostIds.Contains(id) || _localClaimed.Contains(id)) return;
+            _pendingPickupReassert[held] = BoatLocator.IndexOf(LocalPlayerBoat() ?? held.currentActualBoat);
+        }
+
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
             ClearPendingCrateRequests();
@@ -539,7 +575,10 @@ namespace SailwindCoop.Sync
             ClearRemoteBroomStates();
             for (int i = 0; i < _items.Count; i++)
             {
-                var item = _items[i]?.Item;
+                var entry = _items[i];
+                // The old publisher's confirmation cannot survive into a new authority scope.
+                if (entry != null) entry.ConfirmedLocalHand = false;
+                var item = entry?.Item;
                 if (item is ShipItemBroom && !LocalHand(item))
                     item.held = null;
             }

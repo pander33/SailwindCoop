@@ -215,7 +215,10 @@ namespace SailwindCoop.Runtime
                 bool authorityRouteChanged = !hadAssignment || oldBubble != authority.ActiveBubbleId ||
                     oldEpoch != authority.ActiveBubbleEpoch || oldLeader != authority.LeaderNetId;
                 if (authorityRouteChanged)
+                {
                     _session.WaveSlewer.Clear();
+                    CoopBehaviour.Instance?.Items?.OnKeepsakeHandRouteChanged();
+                }
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
                 CoopBehaviour.Instance?.Items?.ObserveShoreDropRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
