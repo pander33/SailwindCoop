@@ -18,7 +18,16 @@ namespace SailwindCoop.Sync
         private float _receivedStamp = float.NegativeInfinity;
         private uint _pauseRevision;
         private long _snapshotTick = long.MinValue;
-        internal void OnDedicatedProducerChanged() => _snapshotTick = long.MinValue;
+        internal void OnDedicatedProducerChanged()
+        {
+            _snapshotTick = long.MinValue;
+            // Preserve the currently applied wind until a valid new producer snapshot arrives.
+            // In particular, do not finish interpolating toward the departed group's target.
+            // Clearing the target also makes the first valid new sample snap, rather than
+            // interpolate with stale values from that group.
+            _haveWindTarget = false;
+            _windT = 1f;
+        }
         private bool _windDisabled;     // client: did we turn off the local Wind sim?
         private bool _wavesDisabled;    // client: did we turn off the local WavesInertia sim?
         private WavesInertia _waves;    // cached; no singleton on the engine type

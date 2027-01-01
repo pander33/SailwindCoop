@@ -191,6 +191,27 @@ namespace SailwindCoop.RuntimeSmoke
                     "a second orphaned slot must be recoverable immediately after the first");
             });
 
+            test("Wind route handoff stops the previous producer interpolation", () => Program.WithRuntimeAssembly(asm =>
+            {
+                const System.Reflection.BindingFlags Instance = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic;
+                var envType = asm.GetType("SailwindCoop.Sync.EnvironmentSync", true);
+                var env = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(envType);
+                void Set(string name, object value) => envType.GetField(name, Instance).SetValue(env, value);
+                object Get(string name) => envType.GetField(name, Instance).GetValue(env);
+                Set("_snapshotTick", 123L);
+                Set("_pauseRevision", 7u);
+                Set("_haveWindTarget", true);
+                Set("_windT", 0.25f);
+                Set("_windDisabled", true);
+                envType.GetMethod("OnDedicatedProducerChanged", Instance).Invoke(env, null);
+                assert((long)Get("_snapshotTick") == long.MinValue, "new producer may start with a lower tick");
+                assert(!(bool)Get("_haveWindTarget") && (float)Get("_windT") == 1f,
+                    "stop advancing the old producer wind; first valid new sample must snap");
+                assert((bool)Get("_windDisabled") && (uint)Get("_pauseRevision") == 7u,
+                    "route changes do not resume native Wind or reset the server-global pause fence");
+            }));
+
             test("Ambient sound guards are wired across WindSoundPatches, CoopBehaviour, EnvironmentSync, and boat clones", () =>
             {
                 using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
