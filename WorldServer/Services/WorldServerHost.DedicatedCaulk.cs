@@ -76,7 +76,7 @@ namespace SailwindCoop.WorldServer
             fence.Receipt.OperationId == receipt.OperationId && fence.Receipt.CaulkLease == receipt.CaulkLease &&
             fence.Receipt.CaulkTarget.Equals(receipt.CaulkTarget);
 
-        private bool TryGetCaulkVessel(ActiveBubble bubble, CaulkIntent target,
+        private bool TryGetCaulkVesselRoute(ActiveBubble bubble, CaulkIntent target,
             WorldClientSession authority, out VesselRecord vessel)
         {
             vessel = null;
@@ -86,8 +86,44 @@ namespace SailwindCoop.WorldServer
                 authority.Routing.BubbleId == target.Bubble && authority.Routing.BubbleEpoch == target.Epoch &&
                 bubble.SimulatedBoatIndices.Contains(target.Boat) &&
                 Database.TryGetVesselByBoatIndex(target.Boat, out vessel) && !vessel.IsStored &&
-                vessel.AssignedBubbleId == target.Bubble && vessel.Generation == target.Generation &&
-                !IsDeckAuthorityPending(target.Boat, (uint)target.Item) && CanPublishScopedVessel(authority, target.Boat);
+                vessel.AssignedBubbleId == target.Bubble && vessel.Generation == target.Generation;
+        }
+
+        private bool TryGetCaulkVessel(ActiveBubble bubble, CaulkIntent target,
+            WorldClientSession authority, out VesselRecord vessel) =>
+            TryGetCaulkVesselRoute(bubble, target, authority, out vessel) &&
+            !IsDeckAuthorityPending(target.Boat, (uint)target.Item) && CanPublishScopedVessel(authority, target.Boat);
+
+        // A proposal belongs to one exact actor route and vessel grant, not merely to
+        // a connected actor or the latest requested boat. The pending marker also
+        // fences several admin operations, so retire it even if no reply ever arrives.
+        // Do not infer failure from time, paused gameplay or temporary item fences.
+        private bool CaulkAdmissionRouteStillCurrent(WorldClientSession actor)
+        {
+            var target = actor.PendingCaulkTarget;
+            return actor.SupportsDedicatedCaulk && actor.Stage == PeerJoinStage.Playing &&
+                actor.Routing.BubbleId == target.Bubble && actor.Routing.BubbleEpoch == target.Epoch &&
+                Clusterer.CurrentBubbles.TryGetValue(target.Bubble, out var bubble) && bubble.MemberNetIds.Contains(actor.NetId) &&
+                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) &&
+                actor.PendingCaulkLeader == leader.SessionId &&
+                TryGetCaulkVesselRoute(bubble, target, leader, out var vessel) &&
+                (RequiresScopedAuthorityV1
+                    ? actor.ScopedGrantSent && ScopedLeaseStillOwns(vessel, bubble) &&
+                        _scopedLeases[target.Boat].Transfer == actor.PendingCaulkTransfer
+                    : actor.PendingCaulkTransfer == 0);
+        }
+
+        private void RetireInvalidCaulkAdmission(WorldClientSession actor)
+        {
+            if (actor.PendingCaulkOperation != 0 && !CaulkAdmissionRouteStillCurrent(actor))
+                actor.PendingCaulkOperation = 0; // keep LastCaulkOperation; old operation IDs never become reusable.
+        }
+
+        private void RetireInvalidCaulkAdmissions(ushort? boat = null)
+        {
+            foreach (var actor in _sessionsById.Values)
+                if (actor.PendingCaulkOperation != 0 && (!boat.HasValue || actor.PendingCaulkTarget.Boat == boat.Value))
+                    RetireInvalidCaulkAdmission(actor);
         }
 
         private bool TryGetCaulkSource(WorldClientSession actor, ActiveBubble bubble, CaulkIntent target, out ItemRecord source)
@@ -133,9 +169,8 @@ namespace SailwindCoop.WorldServer
             if (_caulkProjection.TryGetValue(target.Boat, out var fenced) && !fenced.Echoed && fenced.Session == leader.SessionId &&
                 fenced.Receipt.CaulkLease == transfer && fenced.Receipt.CaulkTarget.InScope(Database.WorldEpoch, target.Bubble, target.Epoch))
             { Reject(); return; }
-            if (actor.PendingCaulkOperation != 0 && actor.PendingCaulkTarget.InScope(Database.WorldEpoch,
-                target.Bubble, target.Epoch) && actor.PendingCaulkLeader == leader.SessionId &&
-                actor.PendingCaulkTransfer == transfer)
+            RetireInvalidCaulkAdmission(actor);
+            if (actor.PendingCaulkOperation != 0)
             { Reject(); return; } // do not reserve or spend material for an unacknowledged second press
 
             actor.PendingCaulkOperation = request.OperationId;

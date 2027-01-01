@@ -105,7 +105,7 @@ namespace SailwindCoop.WorldServer
                     // that old basis if re-used after this advancing checkpoint.
                     if (!host.Handovers.CommitScoped(sender.NetId, route))
                         throw new InvalidOperationException("Paid candidate changed within the checkpoint writer.");
-                    host._scopedLeases[route.Boat] = route;
+                    host.InstallScopedLease(route);
                     // Do not reset the producer head: this checkpoint is its
                     // first accepted sample. Replay must not advance it twice.
                     host.AwaitScopedBeltPose(route, pending, bubble, vessel);

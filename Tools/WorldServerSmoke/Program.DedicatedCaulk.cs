@@ -16,6 +16,8 @@ internal static partial class Program
             () => TestDedicatedCaulkRoute(root));
         Test("Dedicated leader uses the same server-stamped pair; disconnect before commit writes neither half",
             () => TestDedicatedCaulkRoute(root, self: true));
+        foreach (string scenario in new[] { "different-hulls", "leader-disconnect", "actor-leaves", "paid-generation", "same-epoch-transfer", "self-transfer" })
+            Test("Scoped caulk admission lifecycle: " + scenario, () => TestScopedCaulkLeaseLifecycle(root, scenario));
     }
 
     private static void TestCaulkConservation()
@@ -341,8 +343,10 @@ internal static partial class Program
         var late = Simulate(stale, oakum1, first.NetId);
         Join(observerSid, "Legacy observer", enabled: false, expectCaulk: false);
         host.Tick(host.ClockMs + 2000L);
-        Assert(Bubble().BubbleEpoch == stale.CaulkTarget.Epoch, "changing live membership keeps the current bubble lease");
+        Assert(Bubble().BubbleEpoch == stale.CaulkTarget.Epoch && first.PendingCaulkOperation == stale.OperationId,
+            "changing live membership keeps the exact current caulk grant");
         ForceSameLeaderNewRoute(host, host.Sessions.ById[leaderSid]);
+        Assert(first.PendingCaulkOperation == 0, "route retirement releases caulk admission before any late reply or new intent");
         Assert(Bubble().BubbleEpoch != stale.CaulkTarget.Epoch, "a real route change produces a new bubble lease");
         tx.Sent.Clear();
         SendModWireMsg(host, leaderSid, late);
@@ -350,10 +354,261 @@ internal static partial class Program
         var current = Intent(109, oakum1);
         SendModWireMsg(host, actorSid, current);
         Assert(Requests().Length == 1, "old pending state cannot hold the new lease");
+        SendModWireMsg(host, leaderSid, late);
+        Assert(first.PendingCaulkOperation == current.OperationId && oakum1.Amount == 8f && vessel.Oakum == 8f,
+            "late previous-route reply cannot clear the newly admitted operation");
         SendModWireMsg(host, leaderSid, Simulate(current, oakum1, first.NetId));
         Assert(oakum1.Amount == 6f && vessel.Oakum == 10f &&
             tx.Sent.Any(p => p.SessionId == observerSid && p.Msg is ItemOperationResultMsg r && !r.HasCaulk &&
                 r.Changed.Single().Amount == 6f && r.Hull.Single().Oakum == 10f),
             "the legacy observer receives absolute compatible state, not the new wire trailer");
+    }
+
+    private static void TestScopedCaulkLeaseLifecycle(string root, string scenario)
+    {
+        var cfg = new ServerConfig
+        {
+            WorldId = "scoped-caulk-lifetime-" + scenario, Port = 0, UseRealStarterWorld = false,
+            RequireScopedAuthorityV1 = true, AtomicNativeShipyard = true, CrewMode = ServerConfig.CrewModeSoloTeams,
+        };
+        var wire = new CapturingTransport { CaptureEnvelopePayload = true };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        host.Tick(50);
+        Assert(WorldPortCatalog.TryGetPort(0, out var port), "native shipyard port");
+        var pier = new Vector3(port.X, 0, port.Z);
+        var ship = host.Database.AddStarterVessel(20, pier);
+        var other = host.Database.AddStarterVessel(21, pier + new Vector3(5, 0, 0));
+        ship.HullDamage = other.HullDamage = 0.25f;
+        ship.Oakum = other.Oakum = 2f;
+
+        CrewRecord crew = null;
+        WorldClientSession Join(uint sid)
+        {
+            var key = ScopedBegin(host, cfg, wire, sid, pier, prepare: profile =>
+            {
+                if (crew == null)
+                {
+                    crew = host.Database.Crews[profile.CrewId];
+                    foreach (var boat in new[] { ship, other })
+                    {
+                        boat.OwnerCrewId = crew.CrewId;
+                        boat.OriginalOwnerPlayerId = profile.PlayerId;
+                        boat.PrivateControls = false;
+                        crew.OwnedVesselIds.Add(boat.VesselId);
+                    }
+                }
+                else
+                {
+                    profile.CrewId = crew.CrewId;
+                    crew.MemberPlayerIds.Add(profile.PlayerId);
+                }
+                profile.Currencies[0] = 4000;
+            }, extraFeatures: HelloExtClientFeatures.DedicatedCaulkV1, workbench: true);
+            ScopedSceneReady(host, key);
+            ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
+            var session = host.Sessions.ById[sid];
+            Assert(session.Stage == PeerJoinStage.Playing && session.SupportsDedicatedCaulk,
+                "signed current caulk capability negotiated");
+            return session;
+        }
+
+        var a = Join(100);
+        var b = Join(101);
+        host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+        var holder = a.Routing.IsBubbleLeader ? a : b;
+        var actor = ReferenceEquals(holder, a) ? b : a;
+        Assert(holder.Routing.BubbleId == actor.Routing.BubbleId && holder.Routing.IsBubbleLeader && !actor.Routing.IsBubbleLeader,
+            "two actors have the same live leader");
+
+        long poseTick = 100000L;
+        void Pose(WorldClientSession owner, ScopedLease lease, VesselRecord vessel) =>
+            ScopedSend(host, owner.SessionId, new BoatStateMsg
+            { BoatIndex = lease.Boat, Tick = ++poseTick, RealPos = vessel.RealPos, Rot = Quaternion.identity },
+            stamps: new[] { new ScopedPoseStamp(lease) });
+        ScopedLease Grant(WorldClientSession owner, VesselRecord vessel)
+        {
+            host.Tick(host.ClockMs + 100);
+            var offer = ScopedSent(wire, owner.SessionId, ScopedAuthorityOp.LeasePrepare).Last(e =>
+                ScopedAuthorityWire.TryLease(e, out var offered) && offered.Boat == vessel.BoatIndex);
+            Assert(ScopedAuthorityWire.TryLease(offer, out var lease), "exact lease prepared");
+            ScopedSend(host, owner.SessionId, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+            Assert(host.CanPublishScopedVessel(owner, vessel.BoatIndex), "exact lease granted");
+            Pose(owner, lease, vessel);
+            return lease;
+        }
+        var original = Grant(holder, ship);
+        var independent = Grant(holder, other);
+
+        ItemRecord Own(WorldClientSession player, uint item) => host.Database.Items[item] = new ItemRecord
+        {
+            ItemId = item, PrefabIndex = NativeCaulkCatalog.OakumPrefab, Amount = 10f, HolderPlayerId = player.PlayerId,
+            Placement = ItemPlacementKind.PlayerHand, IsSold = true,
+        };
+        var primary = scenario == "self-transfer" ? holder : actor;
+        var secondary = ReferenceEquals(primary, holder) ? actor : holder;
+        var held = Own(primary, 1001);
+        var secondaryHeld = Own(secondary, 1002);
+
+        ItemOperationRequestMsg Intent(WorldClientSession player, ItemRecord source, VesselRecord vessel, uint id)
+            => new ItemOperationRequestMsg
+        {
+            WorldEffects = ItemOperationBody.Caulk, OperationId = id, CaulkAmount = 2,
+            CaulkTarget = new CaulkIntent(host.Database.WorldEpoch, player.Routing.BubbleId, player.Routing.BubbleEpoch,
+                vessel.BoatIndex, vessel.Generation, 1345, (int)source.ItemId, source.PrefabIndex),
+        };
+        ItemOperationRequestMsg Admit(WorldClientSession player, ItemRecord source, VesselRecord vessel, uint id)
+        {
+            wire.Sent.Clear();
+            ScopedSend(host, player.SessionId, Intent(player, source, vessel, id));
+            var envelope = wire.Sent.Where(p => p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemOperationRequest)
+                .Select(p => (RelayStampedEnvelopeMsg)p.Msg).Single();
+            Assert(envelope.TrueSenderNetId == player.NetId && player.PendingCaulkOperation == id, "wire grant and server pending agree");
+            return (ItemOperationRequestMsg)Protocol.ReadBody(MsgType.ItemOperationRequest, new NetDataReader(envelope.InnerPayload));
+        }
+        ItemOperationResultMsg Proposal(ItemOperationRequestMsg intent, ItemRecord source, VesselRecord vessel, WorldClientSession player)
+        {
+            Assert(CaulkMath.TrySpend(vessel.HullDamage, 40f, vessel.Oakum, source.Amount, intent.CaulkAmount,
+                out var filled, out var remaining, out var spent), "valid proposed pair");
+            return new ItemOperationResultMsg
+            {
+                Actor = player.NetId, Status = ItemOperationBody.Applied, WorldEffects = ItemOperationBody.Caulk,
+                OperationId = intent.OperationId, CaulkTarget = intent.CaulkTarget, CaulkLease = intent.CaulkLease,
+                CaulkAmount = spent, CaulkUnits = 40f,
+                Changed = new[] { new ItemStateMsg
+                {
+                    InstanceId = (int)source.ItemId, PrefabIndex = source.PrefabIndex, Sold = true, Amount = remaining,
+                    Revision = source.ItemRevision + 1, InventorySlot = -1, CargoPort = -1, HolderNetId = player.NetId,
+                    Requester = player.NetId, RequestId = intent.OperationId, Tick = 2, Rot = Quaternion.identity,
+                }},
+                Hull = new[] { new BoatDamageStateMsg
+                {
+                    BoatIndex = vessel.BoatIndex, Generation = intent.CaulkTarget.Generation, LayoutHash = intent.CaulkTarget.LayoutHash,
+                    Revision = 5, Tick = 2, HullDamage = vessel.HullDamage, Oakum = filled,
+                }}
+            };
+        }
+
+        var first = Admit(primary, held, ship, 1);
+        Assert(first.CaulkLease == original.Transfer, "authority stamps the exact original grant");
+        var delayed = Proposal(first, held, ship, primary);
+        if (scenario == "different-hulls")
+        {
+            Assert(original.Transfer != independent.Transfer, "separate hulls have separate transfers");
+            wire.Sent.Clear();
+            ScopedSend(host, actor.SessionId, Intent(actor, held, other, 2));
+            Assert(actor.PendingCaulkOperation == 1 && actor.PendingCaulkTarget.Equals(first.CaulkTarget) &&
+                !wire.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemOperationRequest) &&
+                wire.Sent.Any(p => p.SessionId == actor.SessionId && p.Msg is ItemOperationResultMsg result &&
+                    result.OperationId == 2 && result.Status == ItemOperationBody.MissingTarget), "a newer press on a different hull cannot replace a live admission");
+            host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+            Assert(actor.PendingCaulkOperation == 1, "an unchanged lease survives clustering");
+            ScopedSend(host, holder.SessionId, delayed);
+            Assert(actor.PendingCaulkOperation == 0 && held.Amount == 8f && ship.Oakum == 4f && other.Oakum == 2f,
+                "only original hull paid and only the exact pending operation released");
+            return;
+        }
+
+        var second = Admit(secondary, secondaryHeld, other, 10);
+        var secondaryProposal = Proposal(second, secondaryHeld, other, secondary);
+        if (scenario == "leader-disconnect")
+        {
+            host.OnPeerDisconnected(holder.SessionId, "simulator disconnected with live caulk admission");
+            Assert(actor.PendingCaulkOperation == 0 && held.Amount == 10f && ship.Oakum == 2f,
+                "disconnect retires a member request addressed to the departed authority");
+            ScopedSend(host, holder.SessionId, delayed);
+            Assert(held.Amount == 10f && ship.Oakum == 2f, "late disconnected simulator cannot spend");
+            return;
+        }
+
+        if (scenario == "actor-leaves")
+        {
+            // The same server reducer used by the admin workbench must still refuse a
+            // live caulk admission, but after its route ends report the real hand guard.
+            string FlightRefusal() => ((AdminWorkbenchPrepared)typeof(WorldServerHost).GetMethod("PrepareBodyFlight",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .Invoke(host, new object[] { actor, new AdminWorkbenchRequest
+                {
+                    OperationId = Guid.NewGuid(), ActionId = AdminBodyFlightWire.Fly,
+                    Payload = AdminBodyFlightWire.Point(pier),
+                }})).Reply.Message;
+            Assert(FlightRefusal().Contains("repair"), "admin flight keeps the live repair exclusion");
+            ScopedSend(host, actor.SessionId, new PlayerStateMsg
+            {
+                NetId = actor.NetId, Frame = CoordFrame.World, Pos = pier + new Vector3(15000, 0, 0),
+                Rot = Quaternion.identity, PoseEpoch = actor.PlayerPoseEpoch,
+            });
+            Assert(actor.Routing.RealPos.Equals(pier + new Vector3(15000, 0, 0)), "wire pose changed the actor's location");
+            long splitStarted = host.CurrentLogicMsExternal();
+            host.StepClustering(splitStarted, forceRun: true);
+            Assert(actor.PendingCaulkOperation == first.OperationId,
+                "distance alone does not revoke the still-current cluster route");
+            host.StepClustering(splitStarted + BubbleClusterer.SplitHoldMs + 1, forceRun: true);
+            Assert(actor.Routing.BubbleId != original.Bubble && actor.PendingCaulkOperation == 0 &&
+                holder.PendingCaulkOperation == second.OperationId && host.CanPublishScopedVessel(holder, ship.BoatIndex),
+                "actor's route expires independently of the still-live vessel grants and other admission");
+            Assert(FlightRefusal().Contains("hand is free"), "stale repair marker no longer blocks admin flight ahead of the actual hand guard");
+            ScopedSend(host, holder.SessionId, delayed);
+            Assert(held.Amount == 10f && ship.Oakum == 2f, "late proposal for departed actor cannot spend");
+            ScopedSend(host, holder.SessionId, secondaryProposal);
+            Assert(secondary.PendingCaulkOperation == 0 && secondaryHeld.Amount == 8f && other.Oakum == 4f,
+                "same-holder unrelated operation survived departure and settles");
+            return;
+        }
+
+        ScopedLease successor;
+        if (scenario == "paid-generation")
+        {
+            var order = new ShipyardOrderWire.Order
+            {
+                Epoch = host.Database.WorldEpoch, Id = Guid.NewGuid(), Step = ShipyardOrderStep.Quote,
+                Boat = ship.BoatIndex, Generation = ship.Generation, Repair = false,
+                Colors = new[] { -1, 2, -1, -1, -1 },
+            };
+            ShipyardOrderWire.Reply Last() => wire.Sent.Where(p => p.SessionId == actor.SessionId)
+                .Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Select(m => ShipyardOrderWire.TryReply(m, out var v) ? v : null).Last(v => v?.Id == order.Id);
+            ScopedSend(host, actor.SessionId, ShipyardOrderWire.Pack(order), PeerExt.MarketChannel);
+            var quote = Last();
+            Assert(quote.Result == ShipyardOrderResult.Quote, "native shop quote");
+            order.Step = ShipyardOrderStep.Confirm;
+            order.Ticket = quote.Ticket;
+            ScopedSend(host, actor.SessionId, ShipyardOrderWire.Pack(order), PeerExt.MarketChannel);
+            Assert(Last().Result == ShipyardOrderResult.Committed && ship.Generation == original.Generation + 1,
+                "real paid-generation advance");
+            Assert(actor.PendingCaulkOperation == 0 && holder.PendingCaulkOperation == second.OperationId,
+                "generation successor invalidates only its predecessor immediately, before clustering");
+            successor = new ScopedLease(original.Holder, original.Vessel, original.Boat, ship.Generation,
+                original.Bubble, original.Epoch, original.Transfer, original.SampleTick);
+            Pose(holder, successor, ship);
+        }
+        else
+        {
+            // Exercise the existing retirement hook used by topology changes and native rescue,
+            // without manufacturing a different epoch/generation or a fake server-issued grant.
+            typeof(WorldServerHost).GetMethod("ForgetScopedLease", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic).Invoke(host, new object[] { ship.BoatIndex });
+            Assert(primary.PendingCaulkOperation == 0 && secondary.PendingCaulkOperation == second.OperationId,
+                "same-route lease retirement releases only that hull before a new grant");
+            host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+            successor = Grant(holder, ship);
+            Assert(successor.Transfer != original.Transfer && successor.Generation == original.Generation,
+                "real preparation and grant issue a new transfer on the same hull generation");
+        }
+        Assert(successor.Holder.Equals(original.Holder) && successor.Bubble == original.Bubble && successor.Epoch == original.Epoch,
+            "authority changed without a change of holder or bubble epoch");
+        Assert(secondary.PendingCaulkOperation == second.OperationId && host.CanPublishScopedVessel(holder, other.BoatIndex),
+            "other hull's live caulk admission survived the transition");
+        var third = Admit(primary, held, ship, 3);
+        Assert(third.CaulkLease == successor.Transfer, "new intent names successor lease");
+        ScopedSend(host, holder.SessionId, delayed);
+        Assert(primary.PendingCaulkOperation == third.OperationId && held.Amount == 10f && ship.Oakum == 2f,
+            "delayed old proposal cannot spend or release successor admission");
+        ScopedSend(host, holder.SessionId, Proposal(third, held, ship, primary));
+        ScopedSend(host, holder.SessionId, secondaryProposal);
+        Assert(primary.PendingCaulkOperation == 0 && secondary.PendingCaulkOperation == 0 &&
+            held.Amount == 8f && secondaryHeld.Amount == 8f && ship.Oakum == 4f && other.Oakum == 4f,
+            "current remote and independent self grants each spend exactly once");
+        ScopedSend(host, holder.SessionId, delayed);
+        Assert(held.Amount == 8f && secondaryHeld.Amount == 8f, "repeated old reply remains harmless");
     }
 }

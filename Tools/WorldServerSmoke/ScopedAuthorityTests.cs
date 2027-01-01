@@ -235,7 +235,10 @@ internal static partial class Program
             NativeDomains = paidFixture ? NativeDomainContract.All : default,
             CompleteNativeConsumption = paidFixture, DeckCharts = paidFixture, AdminWorkbenchV1=workbench&&challenge.AdminWorkbenchV1,
             SupportsInteractiveSpawn = interactiveSpawn,
-            GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
+            GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ??
+                ((features & HelloExtClientFeatures.DedicatedCaulkV1) != 0 ? "1.0.5" : ""),
+            NativeCaulkCatalogDigest = (features & HelloExtClientFeatures.DedicatedCaulkV1) != 0 ?
+                NativeCaulkCatalog.ContractDigest : "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
             NativeRescueSceneDigest = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameSceneDigest : "",
             AuthSignature = IdentityCrypto.Sign(identity.PrivateKey,

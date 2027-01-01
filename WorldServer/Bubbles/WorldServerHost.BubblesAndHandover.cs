@@ -878,6 +878,11 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            // Roles and member routes are now coherent across all bubbles.
+            // Retire proposals of departing actors, superseded legacy routes and
+            // stored/refitted hulls, even when the old simulator never replies.
+            RetireInvalidCaulkAdmissions();
+
             // Send cold-wakeup vessel manifests (moorings, anchor, ropes, wheel, damage) before BubbleAssign.
             var coldBoatIndicesByBubbleId = new Dictionary<uint, HashSet<ushort>>();
             foreach (var kv in coldWakeManifestsByBubbleId)

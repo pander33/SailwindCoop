@@ -163,10 +163,19 @@ namespace SailwindCoop.WorldServer
         {
             if (_scopedLeases.TryGetValue(boat, out var lost) && _paidMaterializations.TryGetValue(lost.Vessel, out var paid))
                 paid.LostAuthoritativeRoute(lost);
-            _scopedLeases.Remove(boat);
+            if (_scopedLeases.Remove(boat))
+                RetireInvalidCaulkAdmissions(boat);
             _deckAwaitingPose.Remove(boat);
             _scopedBeltAwaitingPose.Remove(boat);
             _pendingPaidShipyardPose.Remove(boat);
+        }
+
+        private void InstallScopedLease(ScopedLease lease)
+        {
+            _scopedLeases[lease.Boat] = lease;
+            // A successor can retain the same holder/bubble/epoch, including the
+            // transfer itself when the shipyard advances generation.
+            RetireInvalidCaulkAdmissions(lease.Boat);
         }
 
         private bool TryGetScopedFinalSource(ScopedLease witness, VesselRecord vessel, out WorldClientSession holder)
@@ -327,7 +336,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if (!Handovers.CommitScoped(s.NetId, ready)) return;
-            _scopedLeases[ready.Boat] = ready;
+            InstallScopedLease(ready);
             RecordFormerLeaderQueueBarrier(s, ready);
             _pendingPaidShipyardPose.Remove(ready.Boat);
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.

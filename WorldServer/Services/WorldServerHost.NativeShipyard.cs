@@ -140,7 +140,7 @@ namespace SailwindCoop.WorldServer
                         // clustering can interpret the old generation as a lost source.
                         var successor = new ScopedLease(liveLease.Holder, liveLease.Vessel, liveLease.Boat,
                             vessel.Generation, liveLease.Bubble, liveLease.Epoch, liveLease.Transfer, liveLease.SampleTick);
-                        _scopedLeases[vessel.BoatIndex] = successor;
+                        InstallScopedLease(successor);
                         _pendingPaidShipyardPose[vessel.BoatIndex] = successor;
                         InvalidateRefitLeasesForBoat(vessel.BoatIndex);
                         if (TryMakeShipyardReceipt(request, paid.OperationId, paid.ResultPayload, out var updated))
