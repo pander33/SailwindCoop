@@ -166,7 +166,11 @@ namespace SailwindCoop.WorldServer
             { Reject(); return; }
 
             uint transfer = RequiresScopedAuthorityV1 ? _scopedLeases[target.Boat].Transfer : 0u;
+            // A paid refit can advance the hull generation while preserving the
+            // same leader, bubble epoch and transfer. An old receipt cannot be
+            // projected on that successor and must not bar its first caulk.
             if (_caulkProjection.TryGetValue(target.Boat, out var fenced) && !fenced.Echoed && fenced.Session == leader.SessionId &&
+                fenced.Vessel == vessel.VesselId && fenced.Receipt.CaulkTarget.Generation == target.Generation &&
                 fenced.Receipt.CaulkLease == transfer && fenced.Receipt.CaulkTarget.InScope(Database.WorldEpoch, target.Bubble, target.Epoch))
             { Reject(); return; }
             RetireInvalidCaulkAdmission(actor);

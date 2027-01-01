@@ -16,7 +16,7 @@ internal static partial class Program
             () => TestDedicatedCaulkRoute(root));
         Test("Dedicated leader uses the same server-stamped pair; disconnect before commit writes neither half",
             () => TestDedicatedCaulkRoute(root, self: true));
-        foreach (string scenario in new[] { "different-hulls", "leader-disconnect", "actor-leaves", "paid-generation", "same-epoch-transfer", "self-transfer" })
+        foreach (string scenario in new[] { "different-hulls", "leader-disconnect", "actor-leaves", "paid-generation", "paid-generation-before-projection", "same-epoch-transfer", "self-transfer" })
             Test("Scoped caulk admission lifecycle: " + scenario, () => TestScopedCaulkLeaseLifecycle(root, scenario));
     }
 
@@ -491,6 +491,18 @@ internal static partial class Program
         var first = Admit(primary, held, ship, 1);
         Assert(first.CaulkLease == original.Transfer, "authority stamps the exact original grant");
         var delayed = Proposal(first, held, ship, primary);
+        bool priorCommitted = scenario == "paid-generation-before-projection";
+        if (priorCommitted)
+        {
+            ScopedSend(host, holder.SessionId, delayed);
+            Assert(primary.PendingCaulkOperation == 0 && held.Amount == 8f && ship.Oakum == 4f,
+                "The old proposal committed; simulator has deliberately not acknowledged its projection");
+            wire.Sent.Clear();
+            ScopedSend(host, primary.SessionId, Intent(primary, held, ship, 2));
+            Assert(primary.PendingCaulkOperation == 0 &&
+                !wire.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemOperationRequest),
+                "Before the successor, the unacknowledged receipt must still fence another request in the same generation");
+        }
         if (scenario == "different-hulls")
         {
             Assert(original.Transfer != independent.Transfer, "separate hulls have separate transfers");
@@ -556,7 +568,7 @@ internal static partial class Program
         }
 
         ScopedLease successor;
-        if (scenario == "paid-generation")
+        if (scenario == "paid-generation" || priorCommitted)
         {
             var order = new ShipyardOrderWire.Order
             {
@@ -601,14 +613,15 @@ internal static partial class Program
         var third = Admit(primary, held, ship, 3);
         Assert(third.CaulkLease == successor.Transfer, "new intent names successor lease");
         ScopedSend(host, holder.SessionId, delayed);
-        Assert(primary.PendingCaulkOperation == third.OperationId && held.Amount == 10f && ship.Oakum == 2f,
+        float beforeStack = priorCommitted ? 8f : 10f, beforeOakum = priorCommitted ? 4f : 2f;
+        Assert(primary.PendingCaulkOperation == third.OperationId && held.Amount == beforeStack && ship.Oakum == beforeOakum,
             "delayed old proposal cannot spend or release successor admission");
         ScopedSend(host, holder.SessionId, Proposal(third, held, ship, primary));
         ScopedSend(host, holder.SessionId, secondaryProposal);
         Assert(primary.PendingCaulkOperation == 0 && secondary.PendingCaulkOperation == 0 &&
-            held.Amount == 8f && secondaryHeld.Amount == 8f && ship.Oakum == 4f && other.Oakum == 4f,
+            held.Amount == beforeStack - 2f && secondaryHeld.Amount == 8f && ship.Oakum == beforeOakum + 2f && other.Oakum == 4f,
             "current remote and independent self grants each spend exactly once");
         ScopedSend(host, holder.SessionId, delayed);
-        Assert(held.Amount == 8f && secondaryHeld.Amount == 8f, "repeated old reply remains harmless");
+        Assert(held.Amount == beforeStack - 2f && secondaryHeld.Amount == 8f, "repeated old reply remains harmless");
     }
 }
