@@ -196,11 +196,27 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(leader.SessionId, PeerExt.ChannelFor(result.Type), method, fence.Receipt);
                 return;
             }
-            if (!_sessionsByNetId.TryGetValue(result.Actor, out var actor) || actor.PendingCaulkOperation == 0 ||
-                actor.PendingCaulkOperation != result.OperationId || !actor.PendingCaulkTarget.Equals(target) ||
-                actor.PendingCaulkLeader != leader.SessionId || actor.PendingCaulkTransfer != result.CaulkLease ||
-                !actor.SupportsDedicatedCaulk || actor.Stage != PeerJoinStage.Playing ||
-                actor.Routing.BubbleId != target.Bubble || actor.Routing.BubbleEpoch != target.Epoch) return;
+            bool matchesAdmission = _sessionsByNetId.TryGetValue(result.Actor, out var actor) &&
+                actor.PendingCaulkOperation != 0 && actor.PendingCaulkOperation == result.OperationId &&
+                actor.PendingCaulkTarget.Equals(target) && actor.PendingCaulkLeader == leader.SessionId &&
+                actor.PendingCaulkTransfer == result.CaulkLease;
+            if (!matchesAdmission || !actor.SupportsDedicatedCaulk || actor.Stage != PeerJoinStage.Playing ||
+                actor.Routing.BubbleId != target.Bubble || actor.Routing.BubbleEpoch != target.Epoch)
+            {
+                if (matchesAdmission) actor.PendingCaulkOperation = 0;
+                // The exact current simulator may still hold its native proposal when the
+                // requester disconnects or leaves this route. No matching admission remains,
+                // so return a terminal no-op to that simulator, not to an unrelated actor.
+                // A committed receipt was already replayed above; do not clear another admission.
+                _transport.SendToPeer(leader.SessionId, PeerExt.ChannelFor(result.Type), method,
+                    new ItemOperationResultMsg
+                    {
+                        Actor = result.Actor, OperationId = result.OperationId, CaulkTarget = target,
+                        CaulkLease = result.CaulkLease, Status = ItemOperationBody.MissingTarget,
+                        WorldEffects = ItemOperationBody.Caulk
+                    });
+                return;
+            }
 
             void DiscardProposal()
             {

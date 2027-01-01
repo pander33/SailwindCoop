@@ -174,6 +174,39 @@ internal static partial class Program
         Assert(Requests().Length == 0 && Results().Single().Status == ItemOperationBody.MissingTarget &&
             food.Amount == 10f && vessel.Oakum == 8f,
             "non-oakum held consumable cannot obtain a grant, even with exact identity and a verified client");
+        // A remote actor can disconnect after the grant, before the active leader submits its proposal.
+        var departed = host.SessionsByIdInternal[87];
+        var departedOakum = Own(departed, 807);
+        var interruptedRemote = Intent(201, departedOakum);
+        tx.Sent.Clear();
+        SendModWireMsg(host, 87, interruptedRemote);
+        Assert(Requests().Length == 1, "remote actor receives a grant before disconnect");
+        var uncommittedRemote = Simulate(interruptedRemote, departedOakum, departed.NetId);
+        host.OnPeerDisconnected(87, "fixture actor leaves before proposal");
+        tx.Sent.Clear();
+        SendModWireMsg(host, leaderSid, uncommittedRemote);
+        Assert(departedOakum.Amount == 10f && vessel.Oakum == 8f &&
+            tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ItemOperationResultMsg q &&
+                q.OperationId == interruptedRemote.OperationId && q.Actor == departed.NetId &&
+                q.CaulkTarget.Equals(interruptedRemote.CaulkTarget) && q.Status == ItemOperationBody.MissingTarget),
+            "current simulator receives terminal rejection without spending departed actor material");
+        // If the actor is temporarily no longer Playing, retire only this exact admission.
+        var resync = host.SessionsByIdInternal[88];
+        var resyncOakum = Own(resync, 808);
+        var interruptedResync = Intent(201, resyncOakum);
+        tx.Sent.Clear();
+        SendModWireMsg(host, 88, interruptedResync);
+        Assert(Requests().Length == 1, "resynchronizing actor was granted before its stage changed");
+        var resyncProposal = Simulate(interruptedResync, resyncOakum, resync.NetId);
+        resync.Stage = PeerJoinStage.WaitingCatchUpAck;
+        tx.Sent.Clear();
+        SendModWireMsg(host, leaderSid, resyncProposal);
+        Assert(resync.PendingCaulkOperation == 0 && resyncOakum.Amount == 10f && vessel.Oakum == 8f &&
+            tx.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ItemOperationResultMsg q &&
+                q.OperationId == interruptedResync.OperationId && q.Actor == resync.NetId &&
+                q.Status == ItemOperationBody.MissingTarget),
+            "terminal rejection retires only the exact pending admission during resync");
+        resync.Stage = PeerJoinStage.Playing;
         var a = Intent(101, oakum1);
         var b = Intent(103, oakum2);
         tx.Sent.Clear();
