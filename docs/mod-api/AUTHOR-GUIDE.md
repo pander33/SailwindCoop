@@ -2,7 +2,7 @@
 
 Start with one interaction. For a ship's bell, decide who accepts the pull and who hears the sound. For a gunport, also save whether it is open so a late joiner sees the right model. For a cannon, decide who consumes the ammunition and applies recoil. These are three different uses of the same API.
 
-The client API, source bridge ABI and server Contracts are each at version 1. Protocol 156 carries mod traffic. **The published 0.20.1 client lacks the discovery and body events described below.** Check the capabilities of the installed client even if the SDK and client version numbers match. Updating the source bridge alone cannot add events to that client.
+The client API, source bridge ABI and server Contracts are each at version 1. Protocol 158 carries mod traffic. **The published 0.20.1 client lacks the discovery and body events described below.** Check the capabilities of the installed client even if the SDK and client version numbers match. Updating the source bridge alone cannot add events to that client.
 
 ## What belongs in your mod
 

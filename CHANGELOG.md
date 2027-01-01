@@ -2,7 +2,7 @@
 
 All notable user-facing changes are documented in this file.
 
-## [Unreleased]
+## [0.21.0] - 2027-01-01
 
 - **Protocol 158:** update the Dedicated server, host, and all clients together.
 - **Pier mooring on boat recovery & teleports:** recovering a boat to a port (and admin port moves/rescues) now moors small and medium hulls at a free surveyed pier berth instead of anchoring offshore, avoiding unowned `FOR SALE` starter boats and waiting for island scenes to load before attaching ropes. Large hulls (Ganja, Jong) and ports with all berths occupied continue anchoring safely at surveyed anchorages.
@@ -26,9 +26,11 @@ All notable user-facing changes are documented in this file.
 - **Automatic sleep safety braking:** shared sea sleep immediately slows down near land or other vessels (`8×` / `4×` / `2×`), during heavy storms or flooding (`4×` with full Crest waves), in VR or open menus (`4×`), during vessel handovers (`1×`), or when a bubble leader's CPU cannot sustain `16×`. Storm and proximity exits use hysteresis and step back up smoothly.
 - **Server & client sleep tuning:** added optional `server.config.json` keys `MaxSeaSleepRate` (default `16`, up to `24`; set `4` for legacy pacing), `MinSeaSleepRate` (default `4`), and `EnableAdaptiveSleepPacing` (default `true`), plus client BepInEx setting `[Coop] SleepRenderShedding` (default `true`). Server logs now record `[SleepWarp]` transitions and `server.status.json` exposes `sleepWarpMode` and `sleepWarpRate`.
 - A friend who joins at your exact position no longer blocks your view. Their body is hidden while your camera is inside it.
+- **More mods in open worlds:** with Vittles 1.0.80, Better Stoves 1.0.20, Virtual Crew 0.4.3 or Player Home 1.0.0, recipes and cooking, drinking straight from a pot, hired crews with their wages, and bought tavern rooms are now kept by the server, both on a Dedicated server and when you host from the game. A world that has used Vittles, Better Stoves or Player Home can no longer be opened by an older server.
+- **NANDFixes 1.4.4–1.5.0:** boarding, dropping ropes, anchors and shop shelves now work with it in co-op. Everyone should use the same release.
 - **Mod compatibility:** planks, bundles and canvas packs from Tent and Plank are now used up when a crewmate uses them, two ships of the same model keep separate Boat Colors paint, Hanging Hammocks keep their rope length after a server restart, and Towable Boats and Shipyard Expansion work after returning to the main menu. Joining waits for modded items such as the Viking Horn to load.
-- **Shattered Seas ships:** sailing far from a bought Veil Piercer no longer risks hiding the whole world, doors and hatches on a bought Sh'ba no longer block the way after they open, and each click opens the same door for the whole crew. A player who left the game aboard returns to the right place on deck. New Veil Piercers get enough room at anchor. Copying a hosted world back to solo works while you stand on one of these ships.
 - **Sea Life and Random Encounters:** whales and orcas no longer freeze in place when you sail from one group of players to another, players who join or reconnect see the animals that are really there, and encounter whales no longer vanish early for crewmates who are farther away. Encounter fog, storms and fishing bonanzas stay the same for the whole crew when groups split or meet.
+- **Sea Life with server settings:** when you join a server that turns off "Control SeaLifeMod spawns" in Random Encounters, all Sea Life animals and sounds come back on the spot, without editing your config or restarting.
 - **Cargo and hung items stay where you left them:** crates left on a pier no longer jump away or sink when another player sails off, and items on a ship's deck and hooks keep their places after others sail out of range and come back. The same applies to hooks, lamps and other wall items ashore.
 - **Hosting over Steam:** friends now see that the host closed the world, not a lost connection, when saving takes longer while the game is busy sending data.
 - **Crate contents and shared drinks:** items stored in a crate no longer become unreachable when the crate itself is removed, and taking quick sips while sailing with others is no longer refused with "The item is not ready to use".

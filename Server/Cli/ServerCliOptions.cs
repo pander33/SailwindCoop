@@ -46,7 +46,7 @@ namespace SailwindCoop.Server
                 if (cleaned.Length > 0) return cleaned;
             }
             Version v = typeof(Program).Assembly.GetName().Version;
-            return v != null ? (v.Major + "." + v.Minor + "." + Math.Max(0, v.Build)) : "0.20.2";
+            return v != null ? (v.Major + "." + v.Minor + "." + Math.Max(0, v.Build)) : "0.21.0";
         }
 
         public static string ResolveServerBaseDirectory()

@@ -65,7 +65,7 @@ namespace SailwindCoop
     {
         public const string Guid = "com.sailwind.coop";
         public const string DisplayName = "Sailwind Open World & Co-op";
-        public const string Version = "0.20.2";
+        public const string Version = "0.21.0";
         /// <summary>Which of the two builds this is; see the Edition property in SailwindCoop.csproj.</summary>
 #if THUNDERSTORE
         public const string Edition = "Thunderstore";

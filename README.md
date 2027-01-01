@@ -1,6 +1,6 @@
 # ⚓ SailwindCoop — Open World & Co-op Mod
 
-[![Release 0.20.2](https://img.shields.io/badge/release-0.20.2-blue)](https://github.com/pander33/SailwindCoop/releases/tag/v0.20.2)
+[![Release 0.21.0](https://img.shields.io/badge/release-0.21.0-blue)](https://github.com/pander33/SailwindCoop/releases/tag/v0.21.0)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.7-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -8,7 +8,7 @@
 An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or captain
 separate ships across different archipelagos, in a world hosted from your game or on a Dedicated server.
 
-- **Current version:** 0.20.2
+- **Current version:** 0.21.0
 - **Requirements:** Sailwind 1.0.7, BepInEx 5.x, and matching client and Dedicated server builds (protocol 158).
 - **Hosting:** Load a solo save and choose **Co-op → Host this game**, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
@@ -17,20 +17,20 @@ separate ships across different archipelagos, in a world hosted from your game o
 
 Expect occasional bugs. Development focuses on the vanilla Open World and the Co-op core.
 
-Update the server, host and all guests together. Current builds use protocol 158; earlier 0.20.0–0.20.2 (protocol 156) and beta clients cannot join and must update.
+Update the server, host and all guests together. Current builds use protocol 158; earlier 0.20.x (protocol 156) and beta clients cannot join and must update.
 <!--full-->
 The full edition offers matching server updates in the join prompt and F8 menu.
 <!--/full-->
 
 ## Start here
 
-1. Get SailwindCoop **0.20.2** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **158**, including the matching world profile).
+1. Get SailwindCoop **0.21.0** (see [Installation](#installation)). Ask the host or server operator for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.7**, BepInEx **5.x**, and matching client and server builds (protocol **158**, including the matching world profile).
 2. Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
 **Host from the game (new, still being tested):** load any solo save (or start a New Game in an empty slot) and choose **Co-op → Host this game**. Choose whether new friends spawn together in your crew or pick their own port and starter boat, set Access / Passcode / LAN options, and confirm. The world runs while your game is open, **Save and stop** writes your progress back to that slot (keeping a backup), and friends' progress carries over next time you host. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
 
-**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with 0.20.2. Keep those saves separate. If a server runs another version, the join screen says which one.
+**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with 0.21.0. Keep those saves separate. If a server runs another version, the join screen says which one.
 
 ## Features
 
@@ -107,7 +107,7 @@ The mod comes in two editions that play together. The **Thunderstore edition** i
 a mod manager: <https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>. The **full
 edition** (GitHub) can also download missing or updatable mods the server has. The title of the
 status overlay (**F8 -> Settings -> DIAGNOSTICS -> Show Status**) shows the edition, for example
-`Sailwind Co-op 0.20.2 (Thunderstore)`.
+`Sailwind Co-op 0.21.0 (Thunderstore)`.
 
 Manual install of the full edition:
 

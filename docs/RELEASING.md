@@ -39,7 +39,7 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    - `README.md` — `Current version`, `Requirements` (protocol), installation and troubleshooting version/protocol lines, and the overlay title example;
    - `MULTIPLAYER_GUIDE.md` — the current version/protocol lines and the overlay title example;
    - `MOD_COMPATIBILITY.md`, `Server/README-SERVER.md`, `docs/dedicated/README.md`, `docs/mod-api/README.md` — version/protocol lines;
-   - `docs/mod-api/VERSIONS.md` — regenerate with `pwsh Tools/ModApiSdk/Get-SdkVersions.ps1 -Write`;
+   - `docs/mod-api/VERSIONS.md` — regenerate with `pwsh Tools/ModApiSdk/Get-SdkVersions.ps1`;
    - `website/downloads/Sailwind-Player-Guide.html` — regenerate/sync from `MULTIPLAYER_GUIDE.md` (with `vX.Y.Z` GitHub doc links);
    - Local status notes — the header line and the release section.
    Then run `pwsh Tools/verify-all.ps1`.

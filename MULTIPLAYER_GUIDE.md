@@ -1,6 +1,6 @@
 # Sailwind Co-op Player Guide
 
-This guide is for SailwindCoop 0.20.2. It explains what changes when you sail with other players.
+This guide is for SailwindCoop 0.21.0. It explains what changes when you sail with other players.
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
@@ -11,7 +11,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 
 1. Get the same version as the server or host, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.20.2** builds (protocol **158**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.21.0** builds (protocol **158**), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -39,7 +39,7 @@ cancels your solo missions and removes their mission cargo.
 | **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
 | **Host from the game (new, still being tested)** | The same world runs inside the owner's game, and only while that game is open. Friends join over LAN, VPN or Steam. See [Hosting From The Game](#hosting-from-the-game). |
 
-Classic 0.14.x clients cannot join 0.20.2 worlds. Keep old Classic saves separate.
+Classic 0.14.x clients cannot join 0.21.0 worlds. Keep old Classic saves separate.
 You can use your group's own server or a public one from the **Co-op** page. A public server is run
 by its operator: it may be offline, require a passcode or run a different build.
 
@@ -50,7 +50,7 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) joins servers and compares
 your mods with the server when connecting. The **full edition** adds downloading missing or
 updatable mods from the server. The title of the status overlay shows the edition, for example
-`Sailwind Co-op 0.20.2 (Thunderstore)`. Sections below that apply to one edition say so.
+`Sailwind Co-op 0.21.0 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 
@@ -700,7 +700,7 @@ Known behaviour with other mods:
   towed boats stay driven by the leader during a shared sleep.
 - **Sail Collision Fix**: a rig built with it reaches everyone; a player without it just cannot
   build the same rig at a shipyard.
-- **HMS Leopard**: bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
+- **HMS Leopard** (unstable, co-op support is not finished): bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
   cutter launch/hoist and cutter rowing sync across the crew and on late join.
 - **Postal Expansion (1.1.4–1.1.9)**: shared mail board, letters, express, urgent and golden mail
   work across the crew (region filters no longer hide offers from crewmates).
