@@ -48,6 +48,9 @@ namespace SailwindCoop.Sync
         internal static bool CanAcceptWorldToken(Guid current, Guid received, bool dedicated, bool unresolved) =>
             received != Guid.Empty && !(dedicated && unresolved && current != Guid.Empty && received != current);
 
+        internal bool BlocksNativePurchase(Guid confirmedWorld) =>
+            confirmedWorld != Guid.Empty && Pending.ContainsKey(confirmedWorld);
+
         internal static string QueryResult(Dictionary<string, string> worldData, Guid world, Guid purchase, bool closeMissing)
         {
             string result = GetResult(worldData, world, purchase);

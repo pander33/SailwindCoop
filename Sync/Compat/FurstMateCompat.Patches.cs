@@ -618,6 +618,11 @@ namespace SailwindCoop.Sync
 
         private static bool GuestBuyClickPrefix(object __instance)
         {
+            // Promotion does not settle a speculative guest charge. Fence the
+            // native shop path before deciding which role handles this click.
+            if (SyncEnabled && SessionGateway.IsDedicatedActive &&
+                CoopProfile.DogPurchases.BlocksNativePurchase(_dogPurchaseWorld))
+                return false;
             if (!Guest) return true;
             try { return RequestDogPurchase(__instance); }
             catch (Exception error)
