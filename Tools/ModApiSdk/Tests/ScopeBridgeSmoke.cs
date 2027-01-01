@@ -39,6 +39,25 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "saved-action-target")
+        {
+            Guid vessel = Guid.NewGuid(), replacement = Guid.NewGuid();
+            string oldTerms = "swap|1|2|3|10000|1|2|3";
+            string terms = oldTerms + "|" + vessel.ToString("N");
+            Check(OpenWorldSample.SavedWorldActions.CanOfferSavedTerms(terms, slot => slot == 10000 ? vessel : Guid.Empty),
+                "saved exchange permits original vessel at original slot");
+            Check(!OpenWorldSample.SavedWorldActions.CanOfferSavedTerms(terms, slot => replacement),
+                "saved exchange cannot target replacement vessel in same slot");
+            Check(!OpenWorldSample.SavedWorldActions.CanOfferSavedTerms(terms, slot => Guid.Empty),
+                "saved exchange cannot target missing vessel");
+            Check(!OpenWorldSample.SavedWorldActions.CanOfferSavedTerms(oldTerms, slot => vessel),
+                "legacy boat-slot note is query-only, with no identity proof");
+            Check(OpenWorldSample.SavedWorldActions.CanOfferSavedTerms("swap|1|2|3|shore|1|2|3", slot => Guid.Empty),
+                "legacy shore exchange still retries without a vessel");
+            Check(OpenWorldSample.SavedWorldActions.CanOfferSavedTerms("buy|2|3|owner|scene", slot => Guid.Empty),
+                "house purchase retry is independent of vessel identity");
+            return 0;
+        }
         if (mode == "before-discovery")
         {
             var client = new B(Id, "Discovery fallback", "1.0.0");

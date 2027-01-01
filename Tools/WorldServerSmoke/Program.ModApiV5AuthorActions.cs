@@ -76,7 +76,7 @@ internal static partial class Program
             Game = game;
             Actions = new SavedWorldActions(game.Name, 1, 6.0, () => game.GlobalState(SavedWorldActions.WorldMark), load,
                 (world, text) => SavesLeft-- > 0 && save(world, text),
-                (id, status, created, error) => { Done.Add((id, status, created, error)); Handler(); });
+                (id, status, created, error) => { Done.Add((id, status, created, error)); Handler(); }, game.VesselId);
         }
 
         internal void Run(int seconds) { for (int i = 0; i < seconds; i++) { Actions.Tick(1f); Game.Pump(1); } }
@@ -173,6 +173,9 @@ internal static partial class Program
             int before = world.Items;
             WorldClientSession hands = world.Host.Sessions.ById[10];
             hands.PublicHands = new List<PublicHandSample> { new PublicHandSample { State = new ItemStateMsg { InstanceId = (int)compass } } };
+            int beforeMissingTarget = a.Game.Offers;
+            Assert(!a.Actions.TryExchange(compass, 80, 82, ushort.MaxValue, west, out _) && a.Game.Offers == beforeMissingTarget && NothingSaved(a),
+                "An unresolved vessel has no paid offer or saved intent");
             Assert(a.Actions.TryExchange(compass, 80, 82, boat, new Vector3(1f, 0f, 1f), out _), "One item is offered for two");
             a.Run(1);
             var swap = a.Done.Last();
@@ -222,6 +225,8 @@ internal static partial class Program
             // Three actions are open when the server and both games stop: two were applied, one never arrived.
             a.Game.LoseReplies = true;
             Assert(a.Actions.TryBuyPlace("tower", 0, 150, idA.PlayerId, out lostBuy) & a.Actions.TryExchange(last, 80, 82, boat, west, out lostSwap), "Two answers are lost");
+            Guid originalVessel = a.Game.VesselId(boat);
+            Assert(originalVessel != Guid.Empty && disk.Values.SelectMany(text => text.Split('\n')).Any(line => line.StartsWith(lostSwap.ToString("N") + "|swap|") && line.EndsWith("|" + originalVessel.ToString("N"))), "The pending exchange persists its real vessel GUID");
             a.Game.LoseRequests = true;
             Assert(a.Actions.TryBuyPlace("barn", 0, 50, idA.PlayerId, out unsent), "One request is lost");
             Assert(world.Money(a) == 250 && world.Owner("barn") == Guid.Empty && world.Gone(last), "The server applied two of them");

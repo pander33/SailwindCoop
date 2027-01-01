@@ -68,6 +68,18 @@ try {
         dotnet build SailwindCoop.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Author SDK bridge and saved sample destination' {
+        $resolvedGameDir = dotnet msbuild SailwindCoop.csproj -p:Configuration=Release -getProperty:GameDir
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolvedGameDir)) { throw 'Cannot resolve game reference directory.' }
+        $gameDir = $resolvedGameDir.Trim()
+        dotnet build Tools/ModApiSdk/Tests/ScopeBridgeSmoke.csproj -c Release "-p:GameDir=$gameDir" --nologo
+        if ($LASTEXITCODE -ne 0) { throw 'ScopeBridgeSmoke failed to build.' }
+        $smoke = 'Tools/ModApiSdk/Tests/bin/Release/net46/ScopeBridgeSmoke.exe'
+        & $smoke current (Join-Path $repoRoot 'bin/Full/SailwindCoop.dll') $gameDir
+        if ($LASTEXITCODE -ne 0) { throw 'Current source bridge smoke failed.' }
+        & $smoke saved-action-target - $gameDir
+    }
+
     Invoke-Step 'Build Patcher (Release)' {
         dotnet build Patcher\SailwindCoop.Patcher.csproj -c Release --nologo
     }

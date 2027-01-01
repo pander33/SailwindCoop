@@ -51,6 +51,7 @@ namespace LanternCrate
         {
             if (_bridge != null) _bridge.SessionEnded -= Reset;
             if (Instance == this) Instance = null;
+            if (_bridge != null) _bridge.Dispose();
         }
 
         private void Reset(string reason)

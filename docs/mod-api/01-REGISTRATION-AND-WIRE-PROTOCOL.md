@@ -87,7 +87,7 @@ To avoid consuming bits in the 64-bit `ModFeatures` enum (which remains reserved
 - `uint Flags`
 
 ### Handshake Rules & Compatibility Invariants
-1. **Dedicated / Embedded (`HelloExtMsg` `200` / `HelloExtAckMsg` `201`, `Protocol.Version = 144`):**
+1. **Dedicated / Embedded (`HelloExtMsg` `200` / `HelloExtAckMsg` `201`, `Protocol.Version: see VERSIONS.md`):**
    - Mode 1 `HelloExtMsg` includes `ModRegistrationRecord[] ClientModApis` (up to `64` entries).
    - `ServerModCompatCoordinator.EvaluateClientModApis` verifies:
      - valid GUIDs, derived `ModId`, and zero `ModId` hash collisions;

@@ -28,6 +28,7 @@ namespace OpenWorldSample
         private readonly ushort _timerKey;
         private readonly double _timerHours;
         private readonly Func<byte[]> _readMark;
+        private readonly Func<ushort, Guid> _currentVessel;
         private readonly Func<Guid, string> _load;
         private readonly Func<Guid, string, bool> _save;
         private readonly Action<Guid, byte, uint[], string> _finished;
@@ -43,10 +44,11 @@ namespace OpenWorldSample
         /// entry is removed only after this returns. If it throws, or the game closes first, it is called again with the
         /// same ID and result, so it must recognise an ID it has already handled.</param>
         internal SavedWorldActions(string mod, ushort timerKey, double timerHours, Func<byte[]> readMark,
-            Func<Guid, string> load, Func<Guid, string, bool> save, Action<Guid, byte, uint[], string> finished)
+            Func<Guid, string> load, Func<Guid, string, bool> save, Action<Guid, byte, uint[], string> finished,
+            Func<ushort, Guid> currentVessel)
         {
             _mod = mod; _timerKey = timerKey; _timerHours = timerHours;
-            _readMark = readMark; _load = load; _save = save; _finished = finished;
+            _readMark = readMark; _load = load; _save = save; _finished = finished; _currentVessel = currentVessel;
         }
 
         internal bool Ready { get { return _world != Guid.Empty && Bridge.IsWorldOperationAvailable(_mod); } }
@@ -63,9 +65,12 @@ namespace OpenWorldSample
         internal bool TryExchange(uint item, int firstPrefab, int secondPrefab, ushort? boat, Vector3 pos, out Guid request)
         {
             // Local shore coordinates mean another place after the origin moves or the game restarts.
+            request = Guid.Empty;
+            Guid vessel = boat.HasValue ? _currentVessel(boat.Value) : Guid.Empty;
+            if (boat.HasValue && vessel == Guid.Empty) return false;
             Vector3 stable = boat.HasValue ? pos : Bridge.ToRealPos(pos);
             return TryStart(string.Join("|", "swap", item.ToString(CultureInfo.InvariantCulture), Text(firstPrefab), Text(secondPrefab),
-                boat.HasValue ? Text(boat.Value) : "shore", Text(stable.x), Text(stable.y), Text(stable.z)), out request);
+                boat.HasValue ? Text(boat.Value) : "shore", Text(stable.x), Text(stable.y), Text(stable.z), vessel.ToString("N")), out request);
         }
 
         /// <summary>Throws while the saved text cannot be read. Nothing is bought then and the text is left alone.</summary>
@@ -121,7 +126,7 @@ namespace OpenWorldSample
             Bridge.WorldOperation operation = Describe(terms);
             _entries.Add(entry);
             if (!Save()) { _entries.Remove(entry); return false; } // First the note, then the message.
-            entry.Waiting = Bridge.SubmitWorldOperation(_mod, entry.Id, operation, (s, created, error) => Answered(entry, false, s, created, error));
+            entry.Waiting = CanOfferSavedTerms(entry.Terms, _currentVessel) && Bridge.SubmitWorldOperation(_mod, entry.Id, operation, (s, created, error) => Answered(entry, false, s, created, error));
             if (!entry.Waiting)
             {
                 _entries.Remove(entry);
@@ -147,9 +152,23 @@ namespace OpenWorldSample
             }
             // An offer without an answer, or one whose ID already has a receipt: ask at a later tick. A question
             // without a receipt: offer the same action again. It is refused when this ID was applied in the meantime.
-            if (asked && status == Bridge.ReceiptUnknownOrArchived)
+            if (asked && status == Bridge.ReceiptUnknownOrArchived && CanOfferSavedTerms(entry.Terms, _currentVessel))
                 entry.Waiting = Bridge.RetryWorldOperation(_mod, entry.Id, Describe(entry.Terms),
                     (s, items, why) => Answered(entry, false, s, items, why));
+        }
+
+        // Queries are safe even if a target vanished. Only unknown outcomes may be offered again, and only if
+        // the local vessel map confirms the original hull at the original wire slot. Older notes have no proof of boat identity.
+        internal static bool CanOfferSavedTerms(string terms, Func<ushort, Guid> currentVessel)
+        {
+            string[] p = terms.Split('|');
+            if (p[0] != "swap") return true;
+            if (p.Length < 8) return false;
+            if (p[4] == "shore") return true;
+            Guid target;
+            ushort slot;
+            return p.Length == 9 && ushort.TryParse(p[4], NumberStyles.None, CultureInfo.InvariantCulture, out slot) &&
+                Guid.TryParseExact(p[8], "N", out target) && target != Guid.Empty && currentVessel(slot) == target;
         }
 
         private bool Save()
@@ -167,7 +186,7 @@ namespace OpenWorldSample
             if (p[0] == "buy" && p.Length == 5)
                 return new Bridge.WorldOperation().Charge(Int(p[1]), Int(p[2])).PutBoundState(
                     Key.Scene(Encoding.UTF8.GetString(Convert.FromBase64String(p[4]))), HouseOwner, Guid.ParseExact(p[3], "N").ToByteArray(), 0u);
-            if (p[0] != "swap" || p.Length != 8) throw new FormatException("A saved action is damaged.");
+            if (p[0] != "swap" || (p.Length != 8 && p.Length != 9)) throw new FormatException("A saved action is damaged.");
             var operation = new Bridge.WorldOperation().Consume(uint.Parse(p[1], NumberStyles.None, CultureInfo.InvariantCulture));
             var pos = new Vector3(Float(p[5]), Float(p[6]), Float(p[7]));
             for (int i = 0; i < 2; i++)

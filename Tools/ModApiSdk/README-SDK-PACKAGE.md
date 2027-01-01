@@ -8,7 +8,7 @@ Contracts reference. See [SDK versions](../../docs/mod-api/VERSIONS.md) and the 
 
 **Start with the [mod author guide](../../docs/mod-api/AUTHOR-GUIDE.md)** to decide which changes your
 mod needs for ships, equipment, items, buildings or player progression. The published 0.20.1
-client predates the discovery and ship body callbacks. Check the installed capabilities.
+client predates the discovery and ship body callbacks. Check the installed capabilities. If a standalone SDK asset is not provided on a release (for example v0.20.2), obtain the repository sources at the matching tag and build the bundle in a clean Git checkout. CI verification is not release publication.
 
 ## Client: no SailwindCoop DLL needed to build
 
@@ -208,12 +208,14 @@ assume the SDK will bind again if it loads later.
 ## Dedicated server: no repo clone or server runtime needed to build
 
 1. Build with .NET 10: `dotnet build ServerPluginTemplate/MySailwindPlugin.csproj -c Release`.
-2. Give the plugin a unique GUID in both source and `MySailwindPlugin.plugin.json`.
+2. Give the plugin a unique GUID in its compiled Metadata and record the same GUID in `MySailwindPlugin.plugin.json`. Compiled Metadata determines GUID, version, API and dependencies; the companion manifest permissions cap is enforced.
 3. Copy only the plugin DLL and its manifest from `ServerPluginTemplate/bin/Release/`
    to the server's configured `server_plugins` directory. The running server already provides
    Contracts. Never install the SDK reference assembly on a server.
 4. On a test server enable plugins with `"EnableServerPlugins": true`. The starter explicitly
    declares its permissions and logs the current online-peer count through a console command.
+
+Typed service exchange requires identical CLR types. Co-package entry points sharing a private service interface in one plugin DLL; independently loaded DLLs have separate collectible load contexts and do not share their private interface assemblies. For separate plugins use shared host contract interfaces or the supported network/state interfaces.
 
 `Test-Sdk.ps1 -Json` verifies the archive without launching or loading mods. Passing
 `-GameDir` additionally checks your local compile references. The checker does **not** make
@@ -279,8 +281,8 @@ separate from purchased vessel ownership. Do not mark a mod self-synchronizing b
 
 ## Packaging (maintainers)
 
-From a SailwindCoop checkout, run `pwsh -File Tools/ModApiSdk/Pack-Sdk.ps1 -GameDir "PATH_TO_SAILWIND"`.
-The archive defaults to `dist/sdk`; pass `-OutputDirectory` for another destination. The
+From a clean committed SailwindCoop checkout (or a separate clean worktree), run `pwsh -File Tools/ModApiSdk/Pack-Sdk.ps1 -GameDir "PATH_TO_SAILWIND"`.
+The packager refuses uncommitted changes or a moving HEAD so `sourceBaseCommit` matches the source. The archive defaults to `dist/sdk`; pass `-OutputDirectory` for another destination. The
 packager checks local documentation links, builds both starters and all four samples, and prints the archive SHA-256.
 `-SkipClientBuild` skips the client starter and client samples. The manifest lists the builds performed.
 No game, BepInEx or Coop runtime files are included.

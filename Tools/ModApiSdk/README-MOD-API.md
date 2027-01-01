@@ -9,7 +9,7 @@ This folder contains the zero-dependency drop-in bridge ([`CoopModBridge.cs`](Co
 ## Build and verify the author SDK
 
 Start with the packaged [author SDK walkthrough](README-SDK-PACKAGE.md) and
-[generated compatibility table](../../docs/mod-api/VERSIONS.md). From a checkout,
+[generated compatibility table](../../docs/mod-api/VERSIONS.md). The published v0.20.2 GitHub release does not have a standalone SDK asset. The SDK sources are in the repository at the corresponding tag; use a clean Git checkout for a provenance-checked bundle rather than assuming a source snapshot ZIP is the SDK. CI verifies the bundle but does not publish an SDK release asset. From a clean checkout,
 run the packager from the repository root:
 
     pwsh -File Tools/ModApiSdk/Pack-Sdk.ps1 -GameDir "PATH_TO_SAILWIND"

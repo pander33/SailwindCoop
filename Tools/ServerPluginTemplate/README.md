@@ -26,6 +26,8 @@ instead. If neither source project nor SDK layout is available, pass
    restricting permissions with `ServerPluginPermissions`, this starter needs only
    `WorldRead` and `CustomCommands`.
 
+Typed service exchange works only with identical CLR type identity. Co-package entry points using a custom interface in one plugin DLL; private interface assemblies loaded by separate plugin DLLs are not shared. For separate plugins use shared host contract interfaces or the supported network/state interfaces.
+
 For additional privileges, typed RPC and lifecycle guidance, open
 `docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md` in your matching checkout of the
 [SailwindCoop repository](https://github.com/pander33/SailwindCoop). If you are using the standalone

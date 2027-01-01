@@ -13,13 +13,21 @@ if (!$SkipClientBuild -and !$GameDir) { throw 'Set -GameDir or SAILWIND_GAME_DIR
 if ($GameDir) { $GameDir = (Resolve-Path -LiteralPath $GameDir).Path }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo 'dist/sdk' }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+# A manifest must describe the source that was actually built and packaged, not an uncommitted checkout.
+$sourceCommit = (& git -C $repo rev-parse --verify HEAD)
+if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40,64}$') { throw 'Cannot identify the source checkout.' }
+function Assert-CleanSource {
+    $dirty = @(& git -C $repo status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the source checkout.' }
+    $head = (& git -C $repo rev-parse --verify HEAD)
+    if ($LASTEXITCODE -ne 0 -or $head -ne $sourceCommit -or $dirty.Count -ne 0) {
+        throw 'SDK source checkout must be clean and remain at the recorded commit. Commit changes or use a separate clean worktree.'
+    }
+}
+Assert-CleanSource
 $versionScript = Join-Path $PSScriptRoot 'Get-SdkVersions.ps1'
 $versions = (& $versionScript -Json | ConvertFrom-Json -AsHashtable)
 & $versionScript -Check
-
-$sourceCommit = (& git -C $repo rev-parse --verify HEAD)
-if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40,64}$') { throw 'Cannot identify the source checkout.' }
-
 $stagingParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $stagingRoot = Join-Path $stagingParent ('sailwind-author-sdk-' + [Guid]::NewGuid().ToString('N'))
 $stagingRoot = [IO.Path]::GetFullPath($stagingRoot)
@@ -142,6 +150,7 @@ try {
         }
     }
 
+    Assert-CleanSource
     $hashes = [ordered]@{}
     foreach ($path in @($files.Keys) + @($ref)) {
         $hashes[$path] = (Get-FileHash -LiteralPath (Join-Path $stage $path) -Algorithm SHA256).Hash.ToLowerInvariant()

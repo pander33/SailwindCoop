@@ -2,7 +2,7 @@
 
 [Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Client SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md)
 
-This document defines the unified authority model for `Offline` and standalone `Dedicated`, bubble lifecycle transitions (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up), and the persistent `ModStateStore` + `WalJournal` storage format.
+This document defines the unified authority model for true Solo and WorldServer (Dedicated and Embedded), bubble lifecycle transitions (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up), and the persistent `ModStateStore` + `WalJournal` storage format.
 
 ---
 
@@ -12,10 +12,10 @@ For open-world simulation, ask `handle.Scopes.IsAuthorityFor(key)` for the exact
 
 Use `IModAuthorityView` from [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) to check a current client's simulation authority. The Dedicated server owns world state even when a client leads a bubble.
 
-| Member | Offline (Solo) | Dedicated `BubbleLeader` | Dedicated `BubbleMember` |
+| Member | Offline (Solo) | WorldServer `BubbleLeader` | WorldServer `BubbleMember` |
 |---|---|---|---|
 | `IsInSession` | `false` | `true` | `true` |
-| `Topology` | `Offline` | `Dedicated` | `Dedicated` |
+| `Topology` | `Offline` (true Solo only with CanRunSolo) | `Dedicated` or `EmbeddedBubble` | `Dedicated` or `EmbeddedBubble` |
 | `IsWorldAuthority` | `true` | `false` | `false` |
 | `IsBubbleLeader` | `true` | `true` | `false` |
 | `SimulatesBoat(boatIdx)` | `true` | Active bubble's assigned boats | `false` |
@@ -24,7 +24,7 @@ Use `IModAuthorityView` from [CoopSessionContext.cs](../../Sync/Bubbles/CoopSess
 | `LocalPlayerId` | Local GUID | Local GUID | Local GUID |
 | `BubbleId` / `BubbleEpoch` | `0` / `0` | Current `BubbleId` / `Epoch` | Current `BubbleId` / `Epoch` |
 
-Gate vessel simulation with `SimulatesBoat(boatIdx)`, not by comparing a player to a host ID. Legacy enum values are reserved, not available hosting options.
+Gate vessel simulation with `SimulatesBoat(boatIdx)`, not by comparing a player to a host ID. Classic P2P enum value 1 is reserved. The Embedded host reports `EmbeddedBubble`, other admitted clients report `Dedicated`. While joining or reconnecting, clients may report `Offline`; check the capability `CanRunSolo` before standalone gameplay.
 
 ---
 

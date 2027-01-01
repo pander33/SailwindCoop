@@ -45,7 +45,10 @@ namespace SailwindModStarter
         private void OnDestroy()
         {
             if (_bridge != null)
+            {
                 _bridge.SessionStarted -= OnSessionStarted;
+                _bridge.Dispose();
+            }
         }
     }
 }

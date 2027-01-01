@@ -13,7 +13,7 @@ Start here when porting an existing mod: the [author SDK README](../../Tools/Mod
 | Document | Scope |
 |---|---|
 | [01. Registration & Wire Protocol](01-REGISTRATION-AND-WIRE-PROTOCOL.md) | `ModRegistrationSpec`, `ClientOptional` / `SessionSymmetric` / `WorldCritical` policies, `HelloExt` (`200`) integration, 6-byte `(uint ModId, ushort MessageId)` addressing, exact binary wire formats for `MsgType 223..228` |
-| [02. Authority, Bubbles & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Authority matrix (`Offline` / `Dedicated`; historical enum values are reserved), `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up transitions, 5 storage scopes, `SMA1` container (`Sidecars["modapi:v1"]`), `WalOpKind.ModStateTransaction = 18`, and 24/7 GC |
+| [02. Authority, Bubbles & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Authority matrix (true Solo / `Dedicated` / `EmbeddedBubble`), `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up transitions, 5 storage scopes, `SMA1` container (`Sidecars["modapi:v1"]`), `WalOpKind.ModStateTransaction = 18`, and 24/7 GC |
 | [03. Client SDK, Entities, Coordinates & Zero-DLL Bridge](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) | Public `namespace SailwindCoop.ModApi`, `CoordSpace` and `NetTransform` wrappers, dual-transform `ShipItem` safety, custom prefab registration, dynamic `ModBubbleLinkLease`, `CoopBehaviour` tick order, `RunGuarded` fault isolation, and single-file `CoopModBridge.cs` |
 | [04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Optional `ISailwindServerPlugin` SDK for the `.NET 10` daemon (`Server/`), session/economy/anti-grief hooks, router token buckets and `ModStateStore` quotas, `ModFaultTracker` circuit breaker, and **Thunderstore** / `Tools/scan-strings.ps1` compliance |
 | [05. Modder Cookbook & `Sync/Compat` Evolution](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 end-to-end C# examples (boat tint, brewing/cooking with `Parked` catch-up & WAL CAS, pet/grappling hook with `NetTransform` & `BubbleLink`, `Channel 3` PNG media streams, `.NET 10` server anti-grief guard) and freezing bespoke `MsgType` growth |
@@ -22,12 +22,12 @@ Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [
 
 ---
 
-## Core Principle: Write Once for Solo and Dedicated Bubbles
+## Core Principle: Write Once for Solo and WorldServer Bubbles
 
-Sailwind has no built-in multiplayer, and SailwindCoop supports solo and Dedicated multiplayer:
-1. **Offline (single-player):** `IsInSession == false`; the local player owns the world, all ships, and all items.
-2. **Dedicated Server (`.NET 10`) — `BubbleLeader`:** the dedicated server owns world persistence without running Unity/PhysX; boat physics inside a spatial bubble `(BubbleId, BubbleEpoch)` are simulated by the elected bubble leader.
-3. **Dedicated Server (`.NET 10`) — `BubbleMember`:** a client sailing near another leader receives kinematic/replicated boat and mod states relayed through `WorldServer`.
+Sailwind has no built-in multiplayer, and SailwindCoop supports Solo, standalone Dedicated and Embedded multiplayer:
+1. **Solo (single-player):** `GetSessionCapabilities().CanRunSolo` confirms local execution. `IsInSession == false` and `Topology == Offline` alone do not: the network world may be joining, replaying or reconnecting.
+2. **WorldServer — `BubbleLeader`:** the server (standalone or embedded in the host game) owns world persistence without running Unity/PhysX; boat physics inside a spatial bubble `(BubbleId, BubbleEpoch)` are simulated by the elected bubble leader.
+3. **WorldServer — `BubbleMember`:** a client sailing near another leader receives kinematic/replicated boat and mod states relayed through `WorldServer`.
 
 ```text
 +-----------------------------------------------------------------------------+
@@ -46,7 +46,7 @@ Sailwind has no built-in multiplayer, and SailwindCoop supports solo and Dedicat
 |   - Bubbles: ModBubbleLinkLease (hard cluster edges against bubble splits)  |
 |   - Streams: Channel 3 non-exec media streams with header inspection        |
 +-------------+------------------------+------------------------+-------------+
-              | Solo (IsInSession=false)                        | Wire (223..228)
+              | Solo (CanRunSolo)                        | Wire (223..228)
               v                                                 v
   Direct local execution                          +----------------------------+
   (IsBubbleLeader == true,                        |   WorldServer (.NET)       |
@@ -67,7 +67,7 @@ Sailwind has no built-in multiplayer, and SailwindCoop supports solo and Dedicat
 
 ---
 
-Historical peer and embedded mode names in the contracts are reserved; do not check for them as a way to enter multiplayer.
+The old Classic P2P enum value 1 is reserved. The public topology is `EmbeddedBubble` for the Embedded host and `Dedicated` for clients joining a WorldServer. Both use the same authority model; a host may be a follower. Gate gameplay by capability and per-key authority, not by topology or host identity.
 
 ## Why `ModStateStore` Solves the Headless Dedicated Server Problem
 

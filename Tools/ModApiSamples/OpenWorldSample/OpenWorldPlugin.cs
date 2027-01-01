@@ -102,7 +102,7 @@ namespace OpenWorldSample
             Bridge.SetWorldExecutorReady(Id, _counters != null); // An offer, not an assignment.
             var notes = new SavedActionsFile(Paths.ConfigPath, Id, playerId, Logger.LogWarning);
             _actions = !Bridge.HasWorldOperationRetry ? null :
-                new SavedWorldActions(Id, Timer, DemoDuration, ReadWorldMark, notes.Load, notes.Save, ActionFinished);
+                new SavedWorldActions(Id, Timer, DemoDuration, ReadWorldMark, notes.Load, notes.Save, ActionFinished, CurrentVessel);
         }
 
         private byte[] ReadWorldMark()
@@ -288,6 +288,7 @@ namespace OpenWorldSample
             _bridge.VesselSimulationReleased -= ReleasedBoat;
             _bridge.BubbleAuthorityChanged -= ChangedBubble;
             Bridge.UnbindState(Id, Bridge.ScopeScene, HouseOwner);
+            _bridge.Dispose();
         }
     }
 }

@@ -5,14 +5,43 @@ on:
     paths:
       - '.github/workflows/mod-sdk.yml'
       - 'Tools/ModApiSdk/**'
-      - 'Tools/ModApiSamples/LanternCrate/**'
+      - 'Tools/ModApiSamples/**'
       - 'Tools/ServerPluginTemplate/**'
       - 'ServerContracts/**'
       - 'ModApi/**'
-      - 'Net/Protocol.cs'
-      - 'docs/mod-api/VERSIONS.md'
+      - 'Net/**'
+      - 'WorldServer/**'
+      - 'Runtime/Session/**'
+      - 'Sync/Bubbles/**'
+      - 'docs/mod-api/**'
+      - 'docs/MOD_API_GUIDE.md'
       - 'Plugin.cs'
       - 'manifest.json'
+      - 'LICENSE'
+      - '**/Directory.Build.*'
+      - '**/Directory.Packages.props'
+      - 'global.json'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mod-sdk.yml'
+      - 'Tools/ModApiSdk/**'
+      - 'Tools/ModApiSamples/**'
+      - 'Tools/ServerPluginTemplate/**'
+      - 'ServerContracts/**'
+      - 'ModApi/**'
+      - 'Net/**'
+      - 'WorldServer/**'
+      - 'Runtime/Session/**'
+      - 'Sync/Bubbles/**'
+      - 'docs/mod-api/**'
+      - 'docs/MOD_API_GUIDE.md'
+      - 'Plugin.cs'
+      - 'manifest.json'
+      - 'LICENSE'
+      - '**/Directory.Build.*'
+      - '**/Directory.Packages.props'
+      - 'global.json'
   workflow_dispatch:
 
 permissions:
@@ -45,3 +74,18 @@ jobs:
           if ($LASTEXITCODE -ne 1 -or 'SDK_HASH_MISMATCH' -notin $report.issues.code) {
             throw 'The SDK integrity checker accepted a modified file.'
           }
+
+      - name: Reject an SDK built from an uncommitted source
+        shell: pwsh
+        run: |
+          $path = 'Tools/ModApiSdk/CoopModBridge.cs'
+          Add-Content -LiteralPath $path -Value '// CI provenance check'
+          try {
+            $refused = $false
+            try { ./Tools/ModApiSdk/Pack-Sdk.ps1 -SkipClientBuild -OutputDirectory (Join-Path $env:RUNNER_TEMP 'dirty-sdk') }
+            catch {
+              if ($_ -notmatch 'SDK source checkout must be clean') { throw }
+              $refused = $true
+            }
+            if (!$refused) { throw 'Packager accepted uncommitted SDK source.' }
+          } finally { git restore -- $path }

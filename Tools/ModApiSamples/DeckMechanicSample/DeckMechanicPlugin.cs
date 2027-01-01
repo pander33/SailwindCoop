@@ -77,6 +77,7 @@ namespace DeckMechanicSample
                 _bridge.VesselSimulationAcquired -= OnVesselAcquired;
                 _bridge.VesselSimulationReleased -= OnVesselReleased;
                 _bridge.StateChanged -= OnStateChanged;
+                _bridge.Dispose();
             }
         }
 

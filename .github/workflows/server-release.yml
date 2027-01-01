@@ -35,6 +35,10 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File Tools/ReleaseIdentitySmoke.ps1
 
+      - name: Verify author SDK from release source (no proprietary files)
+        shell: pwsh
+        run: ./Tools/ModApiSdk/Pack-Sdk.ps1 -SkipClientBuild -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-author-sdk')
+
       - name: Run WorldServerSmoke gate
         run: dotnet run --project Tools/WorldServerSmoke/WorldServerSmoke.csproj -c Release --nologo
 
