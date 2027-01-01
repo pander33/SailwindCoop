@@ -19,6 +19,7 @@ namespace SailwindCoop.Runtime
         private void TickJoinFlow()
         {
             if (OwnerReconnectActive) return;
+            if (TickFailedNativeBootstrapLoad()) return;
             if (_fastReconnectFallbackPending)
             {
                 ExecuteFastReconnectFallback();
@@ -1408,8 +1409,10 @@ namespace SailwindCoop.Runtime
             int? waitingFor = null;
             while (OwnsDedicatedAttempt(session, target, ticket) && session.IsCurrentJoin(ticket))
             {
+                if (HasNativeBootstrapFailure(session, ticket)) yield break;
                 if (GameState.playing && !GameState.currentlyLoading)
                 {
+                    _observedNativeBootstrapLoad = null;
                     _loadingDedicatedStagedWorld = false;
                     session.NotifyWorldSceneLoaded(ticket);
                     yield break;
@@ -1455,6 +1458,95 @@ namespace SailwindCoop.Runtime
             return null;
         }
 
+        private sealed class NativeBootstrapLoadAttempt
+        {
+            internal StartMenu Menu;
+            internal DedicatedClientSession Session;
+            internal JoinTarget Target;
+            internal long Ticket;
+            internal System.Exception Failure;
+        }
+
+        private NativeBootstrapLoadAttempt _armedNativeBootstrapLoad, _observedNativeBootstrapLoad;
+
+        internal IEnumerator ObserveDedicatedNativeLoad(StartMenu menu, IEnumerator native)
+        {
+            var pending = _armedNativeBootstrapLoad;
+            if (pending == null || !ReferenceEquals(menu, pending.Menu) ||
+                !_loadingDedicatedStagedWorld ||
+                !OwnsDedicatedAttempt(pending.Session, pending.Target, pending.Ticket) ||
+                !pending.Session.IsCurrentJoin(pending.Ticket))
+                return native;
+            _armedNativeBootstrapLoad = null;
+            _observedNativeBootstrapLoad = pending;
+            return new NativeBootstrapLoadObserver(native, failure =>
+            {
+                // The native iterator is now terminal. Queue evidence only; never reload
+                // the scene from inside the failing coroutine's MoveNext stack.
+                if (ReferenceEquals(_observedNativeBootstrapLoad, pending)) pending.Failure = failure;
+            });
+        }
+
+        private bool HasNativeBootstrapFailure(DedicatedClientSession session, long ticket) =>
+            _observedNativeBootstrapLoad?.Failure != null &&
+            ReferenceEquals(_observedNativeBootstrapLoad.Session, session) &&
+            _observedNativeBootstrapLoad.Ticket == ticket;
+
+        private bool TickFailedNativeBootstrapLoad()
+        {
+            var pending = _observedNativeBootstrapLoad;
+            if (pending?.Failure == null) return false;
+            _observedNativeBootstrapLoad = null;
+            bool active = OwnsDedicatedAttempt(pending.Session, pending.Target, pending.Ticket) &&
+                pending.Session.IsCurrentJoin(pending.Ticket);
+            bool alreadyEnded = _discardDedicatedWorldOnLoadEnd && _activeJoinTarget == null &&
+                _sessionJoinTarget == null && !IsDedicatedActive;
+            if (!_loadingDedicatedStagedWorld || !ReferenceEquals(Dedicated, pending.Session) ||
+                pending.Session.JoinTicket != pending.Ticket || _expectedBorrowedTitle != null ||
+                _mainMenuExitCommitted || (!active && !alreadyEnded)) return false;
+
+            const string detail = "The game could not load the server world. Check the required mods and their compatibility, then retry.";
+            Plugin.Logger.LogError("[Dedicated] Native staged world loading stopped: " + pending.Failure);
+            // Hold the save and title-transition fences before ending the link.
+            // Unlike a timeout, the observed native iterator cannot resume.
+            var prior = UnityEngine.Object.FindObjectOfType<StartMenu>();
+            var expected = BeginBorrowedTitleReturn();
+            SaveLoadManager.readyToSave = false;
+            Reconnect?.Cancel();
+            if (active && !Guarded("Ending the interrupted world load",
+                    () => pending.Session.NativeBootstrapLoadFailed(pending.Ticket, detail)))
+            {
+                HoldFailedBorrowedTitle();
+                return true;
+            }
+
+            JoinFailure = detail;
+            Notice(detail);
+            if (LocalSaveState.HostSaveBusy())
+            {
+                HoldFailedBorrowedTitle();
+                return true;
+            }
+            if (TryRunBorrowedTitleReload(expected, ReloadDiscardedBorrowedScene) &&
+                !Guarded("Waiting for the title screen", () => StartCoroutine(FinishFailedNativeBootstrapTitle(prior, expected))) &&
+                IsExpectedBorrowedTitle(expected))
+                HoldFailedBorrowedTitle();
+            return true;
+        }
+
+        private IEnumerator FinishFailedNativeBootstrapTitle(StartMenu prior, object expected)
+        {
+            bool title = false;
+            yield return WaitForFreshNativeTitle(prior, requireReady: true, completed: found => title = found);
+            if (!IsExpectedBorrowedTitle(expected)) yield break;
+            if (title)
+            {
+                FinishBorrowedTitle(expected);
+                RequestNativeJoinPresentation();
+            }
+            else HoldFailedBorrowedTitle();
+        }
+
         private bool TryStartDedicatedScene(int slot)
         {
             var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
@@ -1465,6 +1557,15 @@ namespace SailwindCoop.Runtime
                     return false;
                 SaveSlots.currentSlot = slot;
                 menu.selectedContinue = true;
+                var session = Dedicated;
+                var target = _activeJoinTarget;
+                if (_loadingDedicatedStagedWorld && slot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
+                    GetDedicatedStagedLoadPath() != null && target != null && session != null &&
+                    _ownerJoin == null && !_bubbleStayInOwnWorld && !session.SkipDiskStageForLocalHost &&
+                    !_fastReconnectInFlight && OwnsDedicatedAttempt(session, target, session.JoinTicket) &&
+                    session.IsCurrentJoin(session.JoinTicket))
+                    _armedNativeBootstrapLoad = new NativeBootstrapLoadAttempt
+                    { Menu = menu, Session = session, Target = target, Ticket = session.JoinTicket };
                 if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
                     menu.ButtonClick(slot, 0);
                 else if (DedicatedStartMenuLoadMethod != null)
@@ -1478,6 +1579,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.LogError("[Dedicated] Failed starting bootstrap world load: " + e);
                 return true; // Let the same attempt time out; do not spam native load.
             }
+            finally { _armedNativeBootstrapLoad = null; }
         }
 
         /// <summary>Repeats the attempt that failed, through the same path as the first one.</summary>
@@ -1918,6 +2020,7 @@ namespace SailwindCoop.Runtime
         // The game sets these while a world runs and never clears them, because it never leaves a world.
         private void ReloadGameScenes()
         {
+            _observedNativeBootstrapLoad = _armedNativeBootstrapLoad = null;
             Time.timeScale = 1f;
             GameMenuPause.Reset();
             GameState.playing = GameState.justStarted = GameState.currentlyLoading = GameState.loadingBoatLocalItems = false;

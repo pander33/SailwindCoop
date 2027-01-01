@@ -117,6 +117,26 @@ namespace SailwindCoop.Sync
             harmony.Patch(load, transpiler: new HarmonyMethod(typeof(SavePatches), nameof(ReadStagedWorld)));
             StagedLoadReady = true;
             PatchHealth.Report("Guest world load", 1, 1);
+            // This optional recovery binding must never invalidate the staged read route.
+            try
+            {
+                var animation = AccessTools.DeclaredMethod(typeof(StartMenu), "LoadGameAnimation", new[] { typeof(int) });
+                if (animation == null || animation.ReturnType != typeof(IEnumerator))
+                    throw new MissingMethodException("Could not bind StartMenu.LoadGameAnimation");
+                harmony.Patch(animation, postfix: new HarmonyMethod(typeof(SavePatches), nameof(ObserveNativeLoad)));
+                PatchHealth.Report("Guest load failure recovery", 1, 1);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[Dedicated] Native load recovery unavailable: " + e);
+                PatchHealth.Report("Guest load failure recovery", 0, 1);
+            }
+        }
+
+        private static void ObserveNativeLoad(StartMenu __instance, int __0, ref IEnumerator __result)
+        {
+            if (__0 == 0 && __result != null)
+                __result = CoopBehaviour.Instance?.ObserveDedicatedNativeLoad(__instance, __result) ?? __result;
         }
 
         private static IEnumerable<CodeInstruction> ReadStagedWorld(IEnumerable<CodeInstruction> instructions)

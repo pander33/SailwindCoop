@@ -70,6 +70,10 @@ namespace SailwindCoop.Runtime
                 EndLink("missing-scene-prefab", "Item prefab #" + slot +
                     " did not load. Check the required mods and their assets, then retry.");
         }
+        internal void NativeBootstrapLoadFailed(long ticket, string detail)
+        {
+            if (IsCurrentJoin(ticket)) EndLink("native-bootstrap-load-failed", detail);
+        }
         internal bool IsApplyingJoinCatchUp(NetPeer peer) =>
             _joinAttempt.IsApplyingCatchUp && (!SupportsScopedAuthorityV1 || _projectingScopedJoin) &&
             State == DedicatedClientState.Playing && IsServerPeer(peer);

@@ -10,6 +10,8 @@ internal static partial class Program
 {
     private static void RunDedicatedJoinAttemptTests()
     {
+        Test("A failed native staged load reports its actual terminal iterator, preserving the original exception", VerifyNativeBootstrapLoadObserver);
+        Test("Native staged load recovery fences exact join before title reload and scene publication", VerifyNativeBootstrapRecoveryWiring);
         Test("D4a pre-scene deadline closes the attempt, preserving automatic and explicit retry", VerifyDedicatedPreSceneTimeout);
         Test("Scoped SpawnGrant wait covers two slow predecessors, but cannot be renewed", VerifyScopedSpawnGrantTimeout);
         Test("A join interrupted by world changes starts again, three times at most", VerifyWorldChangedJoin);
@@ -22,6 +24,62 @@ internal static partial class Program
         Test("Native rescue receipt is scoped to the current attempt, not replayed after a fresh bootstrap", VerifyNativeRescueClientAttempt);
         Test("Native consumption fences the actual pointer drop and click before changing custody", VerifyNativeConsumeCustodyInput);
         Test("Native recovery interception stops the original entry before any fee or teleport", VerifyNativeRescueEntry);
+    }
+
+    private static void VerifyNativeBootstrapLoadObserver() => WithRuntimeAssembly(assembly =>
+    {
+        var type = assembly.GetType("SailwindCoop.Runtime.NativeBootstrapLoadObserver", true);
+        var constructor = type.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+            null, new[] { typeof(System.Collections.IEnumerator), typeof(System.Action<System.Exception>) }, null);
+        Assert(constructor != null, "native iterator observer must be independently testable");
+        var marker = new object();
+        var cause = new System.ArgumentNullException("key");
+        int faults = 0;
+        System.Exception received = null;
+        var callback = new System.Action<System.Exception>(e => { faults++; received = e; });
+        System.Collections.IEnumerator Make(bool fail)
+        {
+            yield return marker;
+            if (fail) throw cause;
+        }
+        var success = (System.Collections.IEnumerator)constructor.Invoke(new object[] { Make(false), callback });
+        Assert(success.MoveNext() && ReferenceEquals(success.Current, marker) && !success.MoveNext() && faults == 0,
+            "successful native coroutine must retain exact progress and normal completion");
+        var failed = (System.Collections.IEnumerator)constructor.Invoke(new object[] { Make(true), callback });
+        Assert(failed.MoveNext() && ReferenceEquals(failed.Current, marker), "failed native coroutine must retain earlier progress");
+        try { failed.MoveNext(); Assert(false, "native exception was swallowed"); }
+        catch (System.Exception e) { Assert(ReferenceEquals(e, cause), "native exception identity changed"); }
+        Assert(faults == 1 && ReferenceEquals(received, cause), "native failure must report once with exact cause");
+        Assert(!failed.MoveNext() && faults == 1, "terminated iterator cannot execute or report again");
+    });
+    private static void VerifyNativeBootstrapRecoveryWiring()
+    {
+        using var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition Entry(string type, string method) => asm.MainModule.Types.Single(t => t.Name == type)
+            .Methods.Single(m => m.Name == method);
+        int Call(MethodDefinition m, string name) => m.Body.Instructions.ToList()
+            .FindIndex(i => i.Operand is MethodReference c && c.Name == name);
+        var bind = Entry("SavePatches", "ObserveNativeLoad");
+        Assert(Call(bind, "ObserveDedicatedNativeLoad") >= 0, "native factory postfix must observe only the staged entry");
+        var start = Entry("CoopBehaviour", "TryStartDedicatedScene");
+        Assert(Call(start, "GetDedicatedStagedLoadPath") >= 0 && Call(start, "OwnsDedicatedAttempt") >= 0 &&
+            Call(start, "IsCurrentJoin") >= 0 && Call(start, "get_SkipDiskStageForLocalHost") >= 0,
+            "only a current staged guest attempt may arm the observer");
+        var observe = Entry("CoopBehaviour", "ObserveDedicatedNativeLoad");
+        Assert(Call(observe, "OwnsDedicatedAttempt") >= 0 && Call(observe, "IsCurrentJoin") >= 0,
+            "factory callback must recheck the same attempt, not observe arbitrary native loads");
+        var tick = Entry("CoopBehaviour", "TickFailedNativeBootstrapLoad");
+        Assert(Call(tick, "get_JoinTicket") >= 0 && Call(tick, "OwnsDedicatedAttempt") >= 0 &&
+            Call(tick, "BeginBorrowedTitleReturn") < Call(tick, "TryRunBorrowedTitleReload") &&
+            Call(tick, "BeginBorrowedTitleReturn") >= 0 && Call(tick, "TryRunBorrowedTitleReload") >= 0 &&
+            !tick.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SaveGame"),
+            "recovery must fence the exact join before existing borrowed-title reload; no native save");
+        var stateMachine = asm.MainModule.Types.Single(t => t.Name == "CoopBehaviour").NestedTypes
+            .Single(t => t.Name.StartsWith("<LoadDedicatedBootstrapWorld>"));
+        var move = stateMachine.Methods.Single(m => m.Name == "MoveNext");
+        Assert(Call(move, "HasNativeBootstrapFailure") >= 0 &&
+            Call(move, "HasNativeBootstrapFailure") < Call(move, "NotifyWorldSceneLoaded"),
+            "failed native iterator cannot publish a partially loaded scene");
     }
 
     private static void VerifyDedicatedCallbackOwnership() => WithRuntimeAssembly(assembly =>
