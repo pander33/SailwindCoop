@@ -321,8 +321,19 @@ internal static partial class Program
                     manifestType.GetField("Generation").SetValue(value, generation);
                     bubbles.GetType().GetMethod("RegisterPurchasedVessel").Invoke(bubbles, new object[] { value, false });
                 }
+                uint grantGeneration = 1u;
                 void Grant(uint epoch) => authorityType.GetMethod("RecordActivatedScopedLease", hidden).Invoke(authority, new[]
-                    { Activator.CreateInstance(leaseType, hidden, null, new object[] { vesselId, vessel, 1u, 3u, epoch, 1u }, null) });
+                    { Activator.CreateInstance(leaseType, hidden, null, new object[] { vesselId, vessel, grantGeneration, 3u, epoch, 1u }, null) });
+                bool ObservesGeneration(uint expected)
+                {
+                    var args = new object[] { vessel, null };
+                    if (!(bool)bubbles.GetType().GetMethod("TryGetKnownVesselState", hidden).Invoke(bubbles, args))
+                        return false;
+                    var bookType = assembly.GetType("SailwindCoop.Net.BoatGenerationBook", true);
+                    var book = bookType.GetField("Session").GetValue(null);
+                    return (uint)manifestType.GetField("Generation").GetValue(args[1]) == expected &&
+                        (uint)bookType.GetMethod("Get").Invoke(book, new object[] { vessel }) == expected;
+                }
                 Assert(!Begin(currentPeer), "A published connection without an assigned leader has no activity cache");
                 Assign(2); RequireLease();
                 Assert(Begin(currentPeer) && !Use(vessel), "An assigned leader may sample poses, but a pending vessel lease cannot consume them");
@@ -418,7 +429,9 @@ internal static partial class Program
                 Assert(!Mass(vessel), "reusing a boat slot at the same generation does not transfer its lease");
                 PublishManifest(vesselId, 2);
                 Assert(!Mass(vessel), "a changed hull generation requires a new lease");
-                PublishManifest(vesselId, 1);
+                PublishManifest(vesselId, 1); // The delayed snapshot of this SAME vessel cannot roll it back.
+                Assert(ObservesGeneration(2) && !Mass(vessel), "stale manifest cannot revive the superseded lease");
+                grantGeneration = 2;
                 RequireLease();
                 Assert(!Mass(vessel) && Visible(vessel), "lease revocation immediately stops mass without removing an explicit visual wake");
                 Grant(2);
@@ -455,7 +468,10 @@ internal static partial class Program
                 module.GetType().GetMethod("OnTeardown").Invoke(module, null);
                 Assert(!Independent(pendingOnly), "normal Bubbles module teardown drops negative evidence");
                 authorityType.GetMethod("Reset").Invoke(authority, null);
+                // The old layout evidence is gone after authoritative join teardown.
+                grantGeneration = 1;
                 PublishManifest(vesselId, 1);
+                Assert(ObservesGeneration(1), "fresh join may admit the authoritative generation again");
                 Assign(5); RequireLease(); Grant(5);
                 // Send a wire-valid same-epoch assignment from the previous peer into the real receive callback.
                 // AutoRecycle leaves the unread position observable; no network manager is ever started.

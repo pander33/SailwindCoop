@@ -139,7 +139,72 @@ internal static partial class Program
             while (Sails(damaged).Count <= 64) Sails(damaged).Add(Sails(damaged)[0]);
             Lost("sail", full, damaged, "the same 64 sails plus a 65th");
             OrdinaryProjection(damaged, 64);
+            void Bounds(object candidate, string reason)
+            {
+                byte[] raw = Bytes(candidate), original = (byte[])raw.Clone();
+                object[] imported = { raw, "rig-bounds", null, null, null };
+                Assert(!(bool)importer.Invoke(null, imported) && imported[2] == null &&
+                    ((string)imported[4]).Contains("#20") && ((string)imported[4]).Contains(reason) &&
+                    original.SequenceEqual(raw), "Canonical import silently accepted or misclassified " + reason + ".");
+                string target = Path.Combine(folder, "unsupported-world");
+                var exporter = plugin.GetType("SailwindCoop.Sync.WorldPackExporter", true).GetMethod("ExportSaveContainerToWorldDirectory",
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                try { exporter.Invoke(null, new object[] { native, raw, target, "synthetic", Guid.Empty }); }
+                catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure &&
+                    failure.Message.Contains("#20") && failure.Message.Contains(reason))
+                {
+                    Assert(!Directory.Exists(target) && original.SequenceEqual(raw) && File.ReadAllBytes(prior).SequenceEqual(marker),
+                        "Rejected World Pack changed source or published part of a world.");
+                    return;
+                }
+                throw new Exception("World Pack preflight silently accepted " + reason + ".");
+            }
+            Bounds(damaged, "65 sails");
+            var manyParts = NewRig();
+            while (((IList)Read(manyParts, "partActiveOptions")).Count < 257) ((IList)Read(manyParts, "partActiveOptions")).Add(1);
+            Bounds(manyParts, "257 part");
+            var manyColors = NewRig(); Set(manyColors, "customColors", new int[33]); Bounds(manyColors, "33 color");
+            var ambiguous = NewRig(); Sails(ambiguous).Insert(1, null); Bounds(ambiguous, "unreadable sail");
+            var importModData = (System.Collections.Generic.Dictionary<string,string>)Read(native, "modData");
+            importModData.TryGetValue("SEboatSails.20", out var previousEntry);
+            importModData["SEboatSails.20"] = new string('x', 16385);
+            Bounds(NewRig(), "16385 mod rig characters");
+            if (previousEntry == null) importModData.Remove("SEboatSails.20"); else importModData["SEboatSails.20"] = previousEntry;
+            object[] atLimit = { Bytes(full), "rig-bounds", null, null, null };
+            Assert((bool)importer.Invoke(null, atLimit), "Max-sized representable rig was refused: " + atLimit[4]);
+            var exactly = ((IDictionary)Read(atLimit[2], "Vessels")).Values.Cast<object>().Single(v => (int)Read(v, "PrefabIndex") == 20);
+            var codec = atLimit[2].GetType();
+            var write = codec.GetMethod("WriteVessel", hidden); var read = codec.GetMethod("ReadVessel", hidden);
+            using (var stream = new MemoryStream())
+            {
+                var w = new BinaryWriter(stream); write.Invoke(null, new object[] { w, exactly, 3 }); w.Flush(); stream.Position = 0;
+                var restored = read.Invoke(null, new object[] { new BinaryReader(stream), 3 });
+                Assert(((IList)Read(restored, "Sails")).Count == 64 && (float)Read(((IList)Read(restored, "Sails"))[63], "Height") == 1.5f,
+                    "The last of 64 authored sails did not survive checkpoint re-open.");
+                Set(exactly, "Sails", Array.CreateInstance(Read(exactly, "Sails").GetType().GetElementType(), 65));
+                var emptyStream = new MemoryStream();
+                try { write.Invoke(null, new object[] { new BinaryWriter(emptyStream), exactly, 3 }); }
+                catch (TargetInvocationException e) when (e.InnerException is InvalidDataException && emptyStream.Length == 0) { emptyStream.Dispose(); emptyStream = null; }
+                Assert(emptyStream == null, "Checkpoint wrote/truncated an oversized rig.");
+                using var legacy = new MemoryStream();
+                var legacyWriter = new BinaryWriter(legacy);
+                string maxSidecar = new string('x', 16384);
+                Set(restored, "ModRig", maxSidecar);
+                write.Invoke(null, new object[] { legacyWriter, restored, 3 }); legacyWriter.Flush(); legacy.Position = 0;
+                Assert((string)Read(read.Invoke(null, new object[] { new BinaryReader(legacy), 3 }), "ModRig") == maxSidecar,
+                    "The maximum representable rig sidecar did not survive re-open.");
+                legacy.Position = 0; legacy.SetLength(0); Set(restored, "ModRig", "");
+                write.Invoke(null, new object[] { legacyWriter, restored, 3 }); legacyWriter.Flush();
+                legacy.Position--; // Schema 3 ends with the empty BinaryWriter string.
+                legacyWriter.Write(maxSidecar + "!"); legacyWriter.Flush(); legacy.Position = 0;
+                bool rejectedSidecar = false;
+                try { read.Invoke(null, new object[] { new BinaryReader(legacy), 3 }); }
+                catch (TargetInvocationException e) when (e.InnerException is IOException failure && failure.Message.Contains("mod rig"))
+                { rejectedSidecar = true; }
+                Assert(rejectedSidecar, "A legacy oversized sidecar was silently emptied while opening a checkpoint.");
+            }
             Lost("sail", damaged, damaged); // a bounded re-import must not silently truncate the source
+            VerifyShipyardGenerations(plugin, native, hull, baseline, importer, Bytes, Read, Set, folder);
             object defaultHeight = NewRig();
             foreach (object sail in Sails(defaultHeight)) Set(sail, "installHeight", 0f);
             Lost("sail", defaultHeight, defaultHeight, "absent installHeight matching the import default",
@@ -170,5 +235,136 @@ internal static partial class Program
                 "A verified lossless native rig must be published once as a new detached file.");
         }
         finally { field.SetValue(hull, before); }
+    }
+
+    private static void VerifyShipyardGenerations(Assembly plugin, object native, object hull, object rig, MethodInfo importer,
+        Func<object, byte[]> sourceBytes, Func<object,string,object> get, Action<object,string,object> set, string folder)
+    {
+        const string global = "com.nandbrew.shipyardexpansion";
+        const string vOld = "old-extended|0.9.4", vNew = "current-extended|0.13.1";
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static;
+        var rows = (IList)get(native, "savedObjects");
+        var data = (System.Collections.Generic.Dictionary<string,string>)get(native, "modData");
+        var old = new System.Collections.Generic.Dictionary<string,string>(data);
+        var other = typeof(object).GetMethod("MemberwiseClone", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(hull, null);
+        set(other, "sceneIndex", 30); set(other, "customization", rig); rows.Add(other);
+        try
+        {
+            data[global] = "0.12.2"; data["SEboatSails.20"] = vOld; data["SEboatSails.30"] = vNew;
+            data[global + ".20.partCounts"] = "2,1,"; data["private.settings"] = "owner-only";
+            byte[] raw = sourceBytes(rig), untouched = (byte[])raw.Clone();
+            object[] imported = { raw, "shipyard-mixed", null, null, null };
+            Assert((bool)importer.Invoke(null, imported), "Representable mixed source rejected: " + imported[4]);
+            var db = imported[2]; var fleet = (IDictionary)get(db, "Vessels");
+            string cliDir = Path.Combine(folder, "raw-cli"); Directory.CreateDirectory(cliDir);
+            string rawPath = Path.Combine(cliDir, "source.save"); File.WriteAllBytes(rawPath, raw);
+            var cli = plugin.GetType("SailwindCoop.WorldServer.RawSaveWorldImport", true).GetMethod("Read", hidden);
+            bool unsafeCli = false;
+            try { cli.Invoke(null, new object[] { rawPath }); }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure && failure.Message.Contains("World Pack"))
+            { unsafeCli = true; }
+            Assert(unsafeCli && File.ReadAllBytes(rawPath).SequenceEqual(untouched) && Directory.GetFileSystemEntries(cliDir).Length == 1,
+                "CLI accepted a mixed Shipyard source whose neutral template cannot carry its native migration schema.");
+            data[global] = "0.13.1"; data["SEboatSails.20"] = vNew; data["SEboatSails.30"] = vNew;
+            byte[] currentNative = sourceBytes(rig); File.WriteAllBytes(rawPath, currentNative);
+            Assert(cli.Invoke(null, new object[] { rawPath }) != null && File.ReadAllBytes(rawPath).SequenceEqual(currentNative),
+                "A homogeneous current-version factory import was blocked or rewrote its source.");
+            data[global] = "0.12.2"; data["SEboatSails.20"] = vOld;
+            var guard = plugin.GetType("SailwindCoop.WorldServer.ShipyardRigGeneration", true);
+            guard.GetMethod("Bind", hidden).Invoke(null, new object[] { db, raw });
+            var ordered = plugin.GetType("SailwindCoop.Net.RefitStateMsg", true);
+            var proposal = Activator.CreateInstance(ordered);
+            var first = fleet.Values.Cast<object>().Single(v => (int)get(v,"PrefabIndex") == 20);
+            set(proposal, "ModRig", "fresh|0.13.1"); set(proposal,"Sails",get(first,"Sails")); set(proposal,"Parts",get(first,"PartLayout"));
+            bool CanApply() => (bool)guard.GetMethod("CanPersistRefit", hidden).Invoke(null, new[] { db, first, proposal });
+            Assert(!CanApply(), "A refit could charge the owner for a world that its other old stock ship makes unexportable.");
+            var remaining = fleet.Values.Cast<object>().Single(v => (int)get(v,"PrefabIndex") == 30);
+            set(remaining,"BoatIndex",(ushort)10000);
+            Assert(CanApply(), "An irrelevant dynamic clone blocked the final old stock ship's migration.");
+            set(remaining,"BoatIndex",(ushort)30);
+            var schema = plugin.GetType("SailwindCoop.Sync.ShipyardNativeSchema", true);
+            var write = db.GetType().GetMethod("WriteVessel", hidden); var read = db.GetType().GetMethod("ReadVessel", hidden);
+            var reopened = (IList)Activator.CreateInstance(typeof(System.Collections.Generic.List<>).MakeGenericType(read.ReturnType));
+            foreach (var boat in fleet.Values)
+            {
+                using var buffer = new MemoryStream(); var bw = new BinaryWriter(buffer); write.Invoke(null, new object[] { bw, boat, 3 });
+                bw.Flush(); buffer.Position = 0; reopened.Add(read.Invoke(null, new object[] { new BinaryReader(buffer), 3 }));
+            }
+            var b20 = reopened.Cast<object>().Single(v => (int)get(v,"PrefabIndex") == 20);
+            var b30 = reopened.Cast<object>().Single(v => (int)get(v,"PrefabIndex") == 30);
+            Assert((string)get(b20, "ModRig") == vOld && (string)get(b30, "ModRig") == vNew, "Checkpoint changed a ship's own extended rig.");
+            object Image()
+            {
+                var image = typeof(object).GetMethod("MemberwiseClone", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(native, null);
+                var neutral = new System.Collections.Generic.Dictionary<string,string>();
+                schema.GetMethod("CopyNativeForFirstLoad", hidden).Invoke(null, new object[] { native, neutral });
+                Assert(neutral[global] == "0.12.2" && !neutral.ContainsKey("private.settings") && !neutral.Values.Contains(vOld),
+                    "Neutral template leaked private/extended source data or lost its native schema.");
+                set(image, "modData", neutral); return image;
+            }
+            System.Collections.Generic.HashSet<int> Resolve(object image) => (System.Collections.Generic.HashSet<int>)
+                schema.GetMethod("Resolve", hidden).Invoke(null, new object[] { image, reopened, true, "0.13.1", null });
+            // Exact public DTO from the neutral file, no private sidecar available to the guest.
+            var synth = plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+            object client = Activator.CreateInstance(synth);
+            var template = (byte[])synth.GetMethod("SerializeContainer", hidden).Invoke(null, new[] { Image() });
+            synth.GetField("_cachedTemplateBytes", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(client, template);
+            var dto = plugin.GetType("SailwindCoop.Net.VesselManifestDto", true);
+            var visible = (IList)Activator.CreateInstance(typeof(System.Collections.Generic.List<>).MakeGenericType(dto));
+            foreach (var boat in reopened)
+            {
+                object manifest = Activator.CreateInstance(dto);
+                foreach (string key in new[] { "VesselId", "BoatIndex", "Generation", "PrefabIndex", "PartLayout", "HasCustomRig", "Sails", "ModRig" })
+                    set(manifest, key, get(boat, key));
+                visible.Add(manifest);
+            }
+            bool BlocksCharge() => (bool)synth.GetMethod("BlocksLegacyShipyardRefit", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(client, new object[] { (ushort)20, (uint)get(b20, "Generation"), visible, proposal });
+            Assert(BlocksCharge(), "The client did not stop payment for a positively proven native generation conflict.");
+            set(proposal, "ModRig", get(b20, "ModRig"));
+            Assert(!BlocksCharge(), "An unchanged authored layout/ordinary repair was blocked.");
+            set(proposal, "ModRig", "fresh|0.13.1");
+            var second = visible.Cast<object>().Single(v => (int)get(v,"PrefabIndex") == 30);
+            set(second, "BoatIndex", (ushort)10000);
+            Assert(!BlocksCharge(), "A clone blocked the last legacy stock refit before payment.");
+            var donor = Image(); var borrowed = get(donor, "modData");
+            schema.GetMethod("MarkLocalDonor", hidden).Invoke(null, new[] { donor });
+            Assert(!ReferenceEquals(borrowed, get(donor, "modData")) &&
+                ((System.Collections.Generic.Dictionary<string,string>)borrowed).ContainsKey(global) &&
+                !((System.Collections.Generic.Dictionary<string,string>)get(donor, "modData")).ContainsKey(global),
+                "A local client template retained borrowed Shipyard authority or altered the live data dictionary.");
+            var unchanged = Image(); var preserve = Resolve(unchanged);
+            Assert(preserve.Contains(20) && preserve.Contains(30),
+                "Native part options were scheduled for padding/truncation before vendor legacy conversion.");
+            var jongParts = Enumerable.Range(100, 34).ToList(); // old scene-70 layout; vendor removes specific middle slots
+            var installedParts = Enumerable.Repeat(0, 30).ToList();
+            var mergedParts = (System.Collections.Generic.List<int>)plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true)
+                .GetMethod("MergePartOptions", hidden).Invoke(null, new object[] { jongParts, installedParts, true, preserve.Contains(20) });
+            Assert(!ReferenceEquals(jongParts, mergedParts) && mergedParts.SequenceEqual(jongParts) && mergedParts[33] == 133,
+                "Legacy native middle slots or tail were discarded before the vendor's positional migration.");
+            var result = (System.Collections.Generic.Dictionary<string,string>)get(unchanged, "modData");
+            Assert(result[global] == "0.12.2" && result[global+".20.partCounts"] == "2,1," &&
+                !result.Keys.Any(k => k.StartsWith("SailwindCoop.ImportedShipyardRig.")),
+                "Unchanged native layout selected a boat's trailer instead of the original global schema.");
+            var sails = (IList)get(b30, "Sails"); set(sails[0], "Height", 77f); // later authoritative refit
+            bool refused = false;
+            try { Resolve(Image()); } catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure &&
+                failure.Message.Contains("different Shipyard Expansion")) { refused = true; }
+            Assert(refused && raw.SequenceEqual(untouched) && (string)get(b30,"ModRig") == vNew,
+                "The old native boat was mixed with a newer incompatible stock rig or canonical data changed.");
+            set(b30, "BoatIndex", (ushort)10000); // stable prefab, dynamic index: declared neutrality still needs the live guard
+            var transient = Image(); Resolve(transient);
+            Assert(((System.Collections.Generic.Dictionary<string,string>)get(transient, "modData"))[global] == "0.12.2",
+                "A contemporary clone displaced the older stock ship's migration.");
+            set(b20,"ModRig","fresh|0.13.1");
+            set(other,"extraSetting",false); // its original unowned native showroom row is no longer an active stock vessel
+            set(b30,"BoatIndex",(ushort)10000);
+            var modern = Image();
+            Resolve(modern);
+            Assert(((System.Collections.Generic.Dictionary<string,string>)get(modern,"modData"))[global] == "0.13.1" &&
+                !((IList)get(modern,"savedObjects")).Cast<object>().Any(o => (int)get(o,"sceneIndex")==30) && rows.Contains(other),
+                "An unused historic showroom blocked a current stock refit, or its source row was changed.");
+        }
+        finally { rows.Remove(other); data.Clear(); foreach (var entry in old) data[entry.Key] = entry.Value; }
     }
 }

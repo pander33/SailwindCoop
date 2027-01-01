@@ -381,6 +381,21 @@ namespace SailwindCoop.Sync
                 if (starterError != null) throw new InvalidDataException(starterError);
             }
             var fleet = ReadFleet(source);
+            for (int i = 0; i < fleet.Owned.Length; i++)
+            {
+                if (!fleet.Owned[i]) continue;
+                SaveObjectData row = source.savedObjects[i];
+                var rig = row.customization;
+                string sidecar = null;
+                source.modData?.TryGetValue("SEboatSails." + row.sceneIndex, out sidecar);
+                string problem = WorldDatabase.VesselRigProblem(row.sceneIndex, rig?.partActiveOptions?.Count ?? 0,
+                    rig?.customColors?.Length ?? 0, rig?.sails?.Count ?? 0, sidecar);
+                if (problem != null) throw new InvalidDataException(problem);
+                if (rig?.sails != null && rig.sails.Exists(s => s == null))
+                    throw new InvalidDataException("Ship #" + row.sceneIndex + " has an unreadable sail; no world was imported.");
+                if (rig == null && !string.IsNullOrEmpty(sidecar))
+                    throw new InvalidDataException("Ship #" + row.sceneIndex + " has mod rig metadata without native customization; no world was imported.");
+            }
             if (fleet.Warning != null) Plugin.Logger?.LogWarning("[WorldPack] " + fleet.Warning);
             return fleet;
         }
@@ -714,7 +729,7 @@ namespace SailwindCoop.Sync
             if (customization == null || customization.sails == null || customization.sails.Count == 0)
                 return Array.Empty<NetSailConfiguration>();
 
-            int count = Math.Min(customization.sails.Count, VesselManifestDto.MaxSails);
+            int count = customization.sails.Count; // checked by ReadFleetLayout before publication
             var list = new List<NetSailConfiguration>(count);
             for (int i = 0; i < count; i++)
             {
@@ -925,6 +940,7 @@ namespace SailwindCoop.Sync
             // server-only checkpoint sidecar and are restored on vanilla export.
             clone.modData.Clear();
             ClimateSaveBaseline.CopyNativeForFirstLoad(source?.modData, clone.modData);
+            ShipyardNativeSchema.CopyNativeForFirstLoad(source, clone.modData);
             if (clone.savedObjects != null)
             {
                 for (int i = clone.savedObjects.Count - 1; i >= 0; i--)

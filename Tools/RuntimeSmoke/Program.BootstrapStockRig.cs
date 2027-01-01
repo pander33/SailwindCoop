@@ -27,7 +27,7 @@ internal static partial class Program
             fill(Put);
             object saved = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(saveObjectType);
             saveObjectType.GetField("customization").SetValue(saved, previous);
-            apply.Invoke(null, new[] { saved, vessel, 1000, new Dictionary<string, string>(), joining });
+            apply.Invoke(null, new[] { saved, vessel, 1000, new Dictionary<string, string>(), joining, false });
             object customization = Field(saved, "customization");
             Assert(customization != null, "a bootstrap vessel must never carry a null customization");
             Assert(Field(customization, "sails") != null && Field(customization, "partActiveOptions") != null,
@@ -53,7 +53,7 @@ internal static partial class Program
             "an export must keep the recorded colours and parts as they are");
         MethodInfo merge = synth.GetMethod("MergePartOptions", BindingFlags.NonPublic | BindingFlags.Static);
         string Merge(int[] recorded, bool joining) => string.Join(",",
-            (List<int>)merge.Invoke(null, new object[] { recorded, new List<int> { 7, 8, 9 }, joining }));
+            (List<int>)merge.Invoke(null, new object[] { recorded, new List<int> { 7, 8, 9 }, joining, false }));
         Assert(Merge(new[] { 1 }, true) == "1,8,9" && Merge(new[] { 1, 2, 3, 4 }, true) == "1,2,3" && Merge(null, true) == "7,8,9",
             "a joining hull completes a short list from its own parts and drops parts it does not have");
         Assert(Merge(new[] { 1 }, false) == "1" && Merge(new[] { 1, 2, 3, 4 }, false) == "1,2,3,4" && Merge(null, false) == "7,8,9",

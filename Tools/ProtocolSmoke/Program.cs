@@ -853,6 +853,7 @@ namespace ProtocolSmoke
             TestMissionPortPolicyAcknowledgement(failures);
             TestDedicatedRiskCapabilities(failures);
             TestNativeWaterReceiptCapability(failures);
+            TestLegacyRefitReceiptOffer(failures);
             TestScrollPresentationCapability(failures);
             TestPrivateMirrorEnvelope(failures);
             TestCargoAgeReplica(failures);

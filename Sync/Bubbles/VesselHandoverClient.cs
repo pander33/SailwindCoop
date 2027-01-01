@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
             public ScopedLease? ScopedOffer;
             public bool ScopedGrant;
             public float ScopedGrantedAt;
+            public float NextGrantedRigCheck;
             public Action LostScopedProjection;
             public PaidVesselClientProof Paid;
             public BubbleControlEnvelopeMsg LastPaidCheckpoint;
@@ -297,10 +298,11 @@ namespace SailwindCoop.Sync
                     if (offer.HasValue && old.ScopedOffer.HasValue && old.ScopedOffer.Value.Equals(offer.Value) &&
                         old.CommitSent && !old.ScopedGrant)
                     {
-                        if (old.Paid == null && paid == null)
+                        if (old.Paid == null && paid == null && RigReadyForHandover(old, old.ReconciledBoat, false))
                             sendReliable(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer.Value), DeliveryMethod.ReliableOrdered);
                         else if (old.Paid?.Offer.Same(paid) == true && old.LastPaidCheckpoint != null &&
-                            PaidBodyStillCurrent(old, old.ReconciledBoat, old.StagedScopedBody))
+                            PaidBodyStillCurrent(old, old.ReconciledBoat, old.StagedScopedBody) &&
+                            RigReadyForHandover(old, old.ReconciledBoat, false))
                             sendReliable(old.LastPaidCheckpoint, DeliveryMethod.ReliableOrdered);
                     }
                     return;
@@ -357,6 +359,22 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private bool ShipyardProofExpected(ushort boat)
+        {
+            return _bubbles != null && _bubbles.TryGetKnownVesselState(boat, out var state) && state != null &&
+                DynamicBoatCloneManager.RequiresShipyardProof(state.HasCustomRig, state.ModRig);
+        }
+
+        private bool RigReadyForHandover(PendingTakeover item, Transform hull, bool repair)
+        {
+            if (_bubbles == null || !_bubbles.TryGetKnownVesselState(item.Snapshot.BoatIndex, out var manifest) || manifest == null)
+                return !item.ScopedOffer.HasValue && !UsesDeckFence; // Older offers need not carry a manifest.
+            if (!DynamicBoatCloneManager.RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig)) return true;
+            return manifest.Generation == item.Generation &&
+                (!item.ScopedOffer.HasValue || item.ScopedOffer.Value.Vessel == manifest.VesselId) &&
+                DynamicBoatCloneManager.RigReadyForAuthority(manifest, hull, repair);
+        }
+
         // Keep native scene and Unity clock calls out of the route/layout invalidation path.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private void TickInWorld(int i, PendingTakeover item, ushort boatIndex, float dt, long serverTick)
@@ -387,7 +405,7 @@ namespace SailwindCoop.Sync
             item.RetryAt = Time.unscaledTime + (item.WaitReports != 0 ? 1f : 0.25f);
 
             bool preservePierPreview = item.ScopedOffer.HasValue && item.Paid == null &&
-                _continuingPierPreviewBoats.Contains(boatIndex) && ShipyardSync.IsLocalPierPreview(boatIndex);
+                !ShipyardProofExpected(boatIndex) && _continuingPierPreviewBoats.Contains(boatIndex) && ShipyardSync.IsLocalPierPreview(boatIndex);
             bool closed = preservePierPreview || ShipyardSync.CloseForHandover(boatIndex);
             // Closing the editor can install a deferred refit synchronously.
             GenerationOrder order = BoatGenerationBook.Session.Compare(boatIndex, item.Generation);
@@ -405,10 +423,12 @@ namespace SailwindCoop.Sync
             string wait = null;
             if (!closed) wait = "hull shipyard still open";
             else if (!preservePierPreview && ShipyardSync.Suspended(boatIndex)) wait = "hull shipyard suspended";
-            else if (order != GenerationOrder.Current) wait = "hull generation";
+            else if (order != GenerationOrder.Current && !ShipyardProofExpected(boatIndex)) wait = "hull generation";
             else if (boat == null) wait = "hull missing";
             else if (strict && BoatSync.FindBody(boat) == null) wait = "hull rigidbody";
             else if (item.ScopedOffer.HasValue && !EnsureStagingHold(boatIndex, boat)) wait = "hull staging hold";
+            else if (!RigReadyForHandover(item, boat, true)) wait = "complete shipyard rig";
+            else if (BoatGenerationBook.Session.Compare(boatIndex, item.Generation) != GenerationOrder.Current) wait = "hull generation";
             else if ((strict || grace) && BoatSync.WaitingForCargo(boat)) wait = "hull cargo unpack";
             else if (strict)
             {
@@ -463,6 +483,11 @@ namespace SailwindCoop.Sync
                 else if (!body.isKinematic)
                 {
                     ReportWait(item, "hull lost kinematic hold");
+                    return;
+                }
+                if (!RigReadyForHandover(item, boat, false))
+                {
+                    ReportWait(item, "changed staged shipyard rig");
                     return;
                 }
                 var native = SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated;
@@ -575,7 +600,7 @@ namespace SailwindCoop.Sync
             var offer = item.ScopedOffer.Value;
             var boat = _boats?.GetBoatByIndex(offer.Boat);
             bool preservePierPreview = item.Paid == null &&
-                _continuingPierPreviewBoats.Contains(offer.Boat) && ShipyardSync.IsLocalPierPreview(offer.Boat);
+                !ShipyardProofExpected(offer.Boat) && _continuingPierPreviewBoats.Contains(offer.Boat) && ShipyardSync.IsLocalPierPreview(offer.Boat);
             if (MatchesScopedRoute(offer) && boat != null && boat == item.ReconciledBoat &&
                 BoatGenerationBook.Session.Compare(offer.Boat, offer.Generation) == GenerationOrder.Current &&
                 _bubbles != null && _bubbles.TryGetKnownVesselState(offer.Boat, out var manifest) &&
@@ -584,7 +609,8 @@ namespace SailwindCoop.Sync
                 (item.Paid == null || PaidBodyStillCurrent(item, boat, item.StagedScopedBody)) &&
                 (preservePierPreview || !ShipyardSync.Suspended(offer.Boat)) && boat == BoatLocator.FindByIndex(offer.Boat) &&
                 VesselBodyHoldTable.Instance.IsPinnedForStaging(item.StagedScopedBody, offer.Boat) &&
-                !BoatSync.WaitingForCargo(boat))
+                !BoatSync.WaitingForCargo(boat) && Time.unscaledTime >= item.NextGrantedRigCheck &&
+                RigReadyForHandover(item, boat, false))
             {
                 var snap = item.Snapshot;
                 if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap, holdPierPreview: preservePierPreview))
@@ -605,6 +631,8 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            if (Time.unscaledTime >= item.NextGrantedRigCheck)
+                item.NextGrantedRigCheck = Time.unscaledTime + 0.25f;
             // Never enable a replacement Unity object from an already-issued
             // grant. Failure leaves this lease frozen and backs out of the session.
             if (Time.unscaledTime - item.ScopedGrantedAt >= MaxItemsWaitSec)

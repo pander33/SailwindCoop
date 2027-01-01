@@ -609,6 +609,19 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            // Config/pins may be removed when an operator changes the mod set. They do
+            // not migrate the layouts already entrusted to this world (including stored boats).
+            if ((!clientMap.TryGetValue(ModCapabilityMap.ShipyardExpansionGuid, out var shipyard) ||
+                 (shipyard.FeatureFlags & (ulong)ModFeatures.ShipyardExpansion) == 0 ||
+                 SynchronizesItself(hello.ClientModApis, ModCapabilityMap.ShipyardExpansionGuid)) &&
+                ShipyardRigContinuity.WorldNeedsAdapter(_db))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = ShipyardRigContinuity.AdapterNeeded;
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
             if (cfg.OwnerBoundFinancedCargo &&
                 (!clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var finance) ||
                  !ModCatalog.SupportsEconomyAdapter(finance.Version) ||

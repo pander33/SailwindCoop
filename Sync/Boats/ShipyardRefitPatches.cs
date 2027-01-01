@@ -15,7 +15,8 @@ namespace SailwindCoop.Sync
             internal bool ReachedCommit, ReachedReset, Repair, Clean, Finished, PreviousConfirming;
             internal InteractionContext.Scope Scope;
             internal Order Previous;
-            internal bool Fault;
+            internal bool Fault, NativeReplacementPending;
+            internal int QuotedCost;
             internal readonly List<int> CleanedSurfaces = new List<int>();
             public void Dispose()
             {
@@ -23,7 +24,8 @@ namespace SailwindCoop.Sync
                 try
                 {
                     if (ReachedCommit)
-                        ShipyardSync.Instance?.CommitLocal(Editor, Repair && (!Fault || ReachedReset), Clean, Fault, CleanedSurfaces);
+                        ShipyardSync.Instance?.CommitLocal(Editor, Repair && (!Fault || ReachedReset), Clean, Fault, CleanedSurfaces,
+                            QuotedCost,NativeReplacementPending);
                 }
                 finally { if (ShipyardSync.Instance != null) ShipyardSync.Instance.Confirming = PreviousConfirming; Scope.Dispose(); _order = Previous; }
             }
@@ -53,7 +55,7 @@ namespace SailwindCoop.Sync
                 m => harmony.Patch(m, prefix: Hook(nameof(PreUnmoor))));
             hooks.Install(typeof(Shipyard), "AdmitShip", new[] { typeof(GameObject) },
                 m => harmony.Patch(m, prefix: Hook(nameof(PreAdmit)), finalizer: Hook(nameof(EndAdmit))));
-            hooks.Install(typeof(Shipyard), "CancelOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreCancel)), postfix: Hook(nameof(PostCancel))));
+            hooks.Install(typeof(Shipyard), "CancelOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreCancel)), postfix: Hook(nameof(PostCancel)), finalizer: Hook(nameof(EndCancel))));
             _pierHooksReady &= hooks.Install(typeof(Shipyard), "DischargeShip", Type.EmptyTypes, m => harmony.Patch(m, postfix: Hook(nameof(PostExit))));
             AtomicConfirmHookReady = hooks.Install(typeof(Shipyard), "ConfirmOrder", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Hook(nameof(PreOrder), Priority.First), postfix: Hook(nameof(EndOrder), Priority.Last), finalizer: Hook(nameof(EndFault), Priority.Last)));
@@ -163,6 +165,10 @@ namespace SailwindCoop.Sync
             if (__state != null) PatchGuard.Run(__state, Report);
             PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);
         }
+        private static void EndCancel(Shipyard __instance, Exception __exception)
+        {
+            if (__exception != null) PatchGuard.Run(() => ShipyardSync.Instance?.FailedNativeCancel(__instance), Report);
+        }
         private static void PostExit(Shipyard __instance) => PatchGuard.Run(() => {
             if (__instance.GetCurrentBoat() == null) ShipyardSync.Instance?.EndPreview(__instance);
         }, Report);
@@ -200,7 +206,13 @@ namespace SailwindCoop.Sync
                         return;
                     }
                 }
+                if (!sync.CanRecordOrder(__instance, currentBoat, out string reason, out bool nativeReplacementPending))
+                {
+                    DedicatedBoatAccess.ShowRefitNotice(true, reason);
+                    return;
+                }
                 state = new Order { Editor = __instance, Repair = __instance.IncludeRepair(), Clean = __instance.IncludeHullCleaning(),
+                    QuotedCost=__instance.GetCurrentOrderTotal(), NativeReplacementPending=nativeReplacementPending,
                     Previous = _order, PreviousConfirming = ShipyardSync.Instance.Confirming };
                 state.Scope = InteractionContext.Begin(InteractionSource.LocalInput); _order = state; sync.Confirming = true;
                 allowed = true;

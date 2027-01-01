@@ -29,69 +29,162 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        // Check the installed hull, not the donor prefab, before removing any of its sails.
+        private static bool Preflight(SaveableObject root, NetSailConfiguration[] rows, out BoatRefs refs,
+            Dictionary<int, Mast> rebind = null)
+        {
+            refs = root == null ? null : root.GetComponent<BoatRefs>();
+            var body = root == null ? null : root.GetComponent<Rigidbody>();
+            if (refs?.masts == null || body == null || rows == null || !root.gameObject.activeInHierarchy)
+                return false;
+            var selected = new Dictionary<int, Mast>();
+            var occupied = new HashSet<int>();
+            foreach (var m in root.GetComponentsInChildren<Mast>(true))
+            {
+                if (m == null || !m.gameObject.activeInHierarchy || !ReferenceEquals(m.shipRigidbody, body)) continue;
+                if (m.sails != null && m.sails.Count != 0) occupied.Add(m.orderIndex);
+                if (selected.ContainsKey(m.orderIndex)) selected[m.orderIndex] = null;
+                else selected.Add(m.orderIndex, m);
+            }
+            // Awake registers a newly selected mast; OnEnable only updates winches. On a
+            // previously used option the slot can still point at an inactive own mast.
+            // Rebind only one unambiguous active option of this body; never a donor.
+            foreach (var pair in selected)
+            {
+                int i = pair.Key; var active = pair.Value;
+                if (active == null || i < 0 || i >= refs.masts.Length)
+                {
+                    if (occupied.Contains(i)) return false;
+                    continue; // An unused decorative mast with no sail is not a recorded target.
+                }
+                var old = refs.masts[i];
+                if (!ReferenceEquals(old, active))
+                {
+                    if (rebind == null || (old != null && (old.gameObject.activeInHierarchy ||
+                        !ReferenceEquals(old.shipRigidbody, body) || !old.transform.IsChildOf(root.transform)))) return false;
+                    rebind.Add(i, active);
+                }
+                if (!OwnSails(active, root, body)) return false;
+            }
+            foreach (var m in refs.masts)
+                if (m != null && !OwnSails(m, root, body)) return false;
+            var directory = PrefabsDirectory.instance;
+            foreach (var row in rows)
+            {
+                if (row == null || row.Mast < 0 || row.Mast >= refs.masts.Length || !selected.TryGetValue(row.Mast, out var own) || own == null || own.sails == null ||
+                    directory?.sails == null || row.Prefab < 0 || row.Prefab >= directory.sails.Length ||
+                    directory.sails[row.Prefab] == null || directory.sails[row.Prefab].GetComponent<Sail>() == null ||
+                    directory.sailColors == null || row.Color < 0 || row.Color >= directory.sailColors.Length) return false;
+            }
+            return true;
+        }
+
+        private static bool OwnSails(Mast mast, SaveableObject root, Rigidbody body)
+        {
+            if (!ReferenceEquals(mast.shipRigidbody, body) || !mast.transform.IsChildOf(root.transform)) return false;
+            if (mast.sails != null)
+                foreach (var existing in mast.sails)
+                    if (existing != null && !existing.transform.IsChildOf(mast.transform)) return false;
+            return true;
+        }
+
+        // SE's data is indexed by ordinal within each mast, not just by sail prefab.
+        internal static bool CompleteRows(int[] installed, int requested, Func<int,int> targetOf, Func<int,int,bool> matches)
+        {
+            var next = new int[installed.Length];
+            for (int i = 0; i < requested; i++)
+            {
+                int m = targetOf(i);
+                if (m < 0 || m >= installed.Length || next[m] >= installed[m] || !matches(i, next[m]++)) return false;
+            }
+            for (int i = 0; i < installed.Length; i++) if (installed[i] != next[i]) return false;
+            return true;
+        }
+
+        internal static bool MatchesNativeRig(SaveableObject root, NetSailConfiguration[] rows)
+        {
+            if (!Preflight(root, rows, out var refs)) return false;
+            var counts = new int[refs.masts.Length];
+            for (int i = 0; i < counts.Length; i++)
+            {
+                var m = refs.masts[i];
+                if (m != null) counts[i] = m.sails?.Count ?? 0;
+            }
+            return CompleteRows(counts, rows.Length, i => rows[i].Mast, (i, ordinal) =>
+            {
+                var r = rows[i]; var m = refs.masts[r.Mast]; var go = m.sails[ordinal];
+                var s = go == null ? null : go.GetComponent<Sail>();
+                return s != null && s.IsInstalled() && s.prefabIndex == r.Prefab &&
+                    ReferenceEquals(s.shipRigidbody, m.shipRigidbody) && go.transform.IsChildOf(m.transform) &&
+                    Mathf.Abs(s.GetCurrentInstallHeight() - r.Height) <= 0.0001f &&
+                    Mathf.Abs(s.minAngle - r.MinAngle) <= 0.0001f && Mathf.Abs(s.maxAngle - r.MaxAngle) <= 0.0001f &&
+                    s.activeColor == r.Color && (r.ScaleY == 0f || (Mathf.Abs(s.GetScaleY() - r.ScaleY) <= 0.0001f &&
+                    Mathf.Abs(s.GetScaleZ() - r.ScaleZ) <= 0.0001f));
+            });
+        }
+
         public static void ApplyRigFromConfig(SaveableObject targetSaveable, NetSailConfiguration[] sails, string modRig, MethodInfo mastDetachAllRopes)
         {
-            if (targetSaveable == null) return;
-            BoatRefs refs = targetSaveable.GetComponent<BoatRefs>();
-            if (refs != null && refs.masts != null)
+            var refs = targetSaveable == null ? null : targetSaveable.GetComponent<BoatRefs>();
+            var custom = targetSaveable == null ? null : targetSaveable.GetComponent<SaveableBoatCustomization>();
+            bool strict = DynamicBoatCloneManager.RequiresShipyardProof(true, modRig);
+            var rebind = strict ? new Dictionary<int, Mast>() : null;
+            if (strict && (!Preflight(targetSaveable, sails, out refs, rebind) ||
+                (!string.IsNullOrEmpty(modRig) && (custom == null || !ShipyardExpansionRig.Present))))
+                throw new InvalidOperationException("The selected mast, sail prefab or recorded Shipyard Expansion rig is unavailable.");
+
+            if (refs?.masts != null)
             {
-                HashSet<Transform> protectedHullAtts = CollectMastAttachments(refs.masts);
-                for (int m = 0; m < refs.masts.Length; m++)
-                {
-                    Mast mast = refs.masts[m];
-                    if (mast != null)
+                // Preserve both sides of any stale registration for cleanup. Neither can
+                // point to another hull: preflight checked every affected mast and sail.
+                var cleanup = new List<Mast>(refs.masts);
+                if (rebind != null)
+                    foreach (var pair in rebind)
                     {
-                        // Prevent Mast.Start() from spawning duplicate default sails on the next frame
-                        // when ApplyRigFromConfig runs on a freshly instantiated clone.
-                        mast.startSailPrefab = null;
-                        mast.startSailPrefabs = Array.Empty<GameObject>();
-                        if (mast.sails != null)
-                        {
-                            GameObject[] existingSails = mast.sails.ToArray();
-                            for (int si = 0; si < existingSails.Length; si++)
-                            {
-                                GameObject oldSail = existingSails[si];
-                                if (oldSail == null) continue;
-                                mast.sails.Remove(oldSail);
-                                DestroySailAndSatellites(oldSail, cloneRoot: null, protectedHullAtts);
-                            }
-                            mast.sails.Clear();
-                        }
-                        if (mastDetachAllRopes != null)
-                        {
-                            try { mastDetachAllRopes.Invoke(mast, null); } catch { }
-                        }
-                        try { mast.UpdateWinchesEnabled(); } catch { }
+                        refs.masts[pair.Key] = pair.Value;
+                        if (!cleanup.Contains(pair.Value)) cleanup.Add(pair.Value);
                     }
-                }
-                if (sails != null && PrefabsDirectory.instance != null && PrefabsDirectory.instance.sails != null)
+                var protectedHullAtts = CollectMastAttachments(cleanup.ToArray());
+                foreach (var mast in cleanup)
                 {
-                    for (int s = 0; s < sails.Length; s++)
+                    if (mast == null) continue;
+                    mast.startSailPrefab = null;
+                    mast.startSailPrefabs = Array.Empty<GameObject>();
+                    if (mast.sails != null)
                     {
-                        NetSailConfiguration sc = sails[s];
-                        if (sc == null || sc.Mast < 0 || sc.Mast >= refs.masts.Length || refs.masts[sc.Mast] == null)
-                            continue;
-                        if (sc.Prefab < 0 || sc.Prefab >= PrefabsDirectory.instance.sails.Length ||
-                            PrefabsDirectory.instance.sails[sc.Prefab] == null)
-                            continue;
+                        foreach (var oldSail in mast.sails.ToArray())
+                        {
+                            if (oldSail == null) continue;
+                            mast.sails.Remove(oldSail);
+                            DestroySailAndSatellites(oldSail, cloneRoot: null, protectedHullAtts);
+                        }
+                        mast.sails.Clear();
+                    }
+                    if (mastDetachAllRopes != null)
+                        try { mastDetachAllRopes.Invoke(mast, null); } catch { }
+                    try { mast.UpdateWinchesEnabled(); } catch { }
+                }
+                var prefabs = PrefabsDirectory.instance?.sails;
+                if (sails != null && prefabs != null)
+                    foreach (var sc in sails)
+                    {
+                        if (sc == null || sc.Mast < 0 || sc.Mast >= refs.masts.Length || refs.masts[sc.Mast] == null ||
+                            sc.Prefab < 0 || sc.Prefab >= prefabs.Length || prefabs[sc.Prefab] == null)
+                        {
+                            if (strict) throw new InvalidOperationException("The selected mast or sail changed during projection.");
+                            continue; // Stock/non-SE restoration retains its original fallback.
+                        }
                         refs.masts[sc.Mast].LoadSail(new SaveSailData
                         {
-                            prefabIndex = sc.Prefab,
-                            mastIndex = sc.Mast,
-                            installHeight = sc.Height,
-                            minAngle = sc.MinAngle,
-                            maxAngle = sc.MaxAngle,
-                            health = sc.Health,
-                            sailColor = sc.Color,
-                            scaleY = sc.ScaleY,
-                            scaleZ = sc.ScaleZ,
+                            prefabIndex = sc.Prefab, mastIndex = sc.Mast, installHeight = sc.Height,
+                            minAngle = sc.MinAngle, maxAngle = sc.MaxAngle, health = sc.Health,
+                            sailColor = sc.Color, scaleY = sc.ScaleY, scaleZ = sc.ScaleZ
                         });
                     }
-                }
             }
-            SaveableBoatCustomization custom = targetSaveable.GetComponent<SaveableBoatCustomization>();
-            if (custom != null)
-                ShipyardExpansionRig.Apply(custom, modRig ?? "");
+            if (custom != null) ShipyardExpansionRig.Apply(custom, modRig ?? "");
+            if (strict && !MatchesNativeRig(targetSaveable, sails))
+                throw new InvalidOperationException("The installed sails differ from the recorded rig.");
         }
 
         public static HashSet<Transform> CollectMastAttachments(Mast[] masts)

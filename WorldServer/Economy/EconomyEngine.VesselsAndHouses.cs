@@ -1407,31 +1407,14 @@ namespace SailwindCoop.WorldServer
         {
             if (refit == null || refit.BoatIndex == 0 || refit.Baseline || refit.Outcome != RefitOutcome.Applied)
                 return false;
-            if (!IsFiniteFloat(refit.HullDamage) || !IsFiniteFloat(refit.WaterLevel))
-                return false;
-            if (refit.Parts != null && refit.Parts.Length > VesselManifestDto.MaxParts)
-                return false;
-            if (refit.CustomColors != null && refit.CustomColors.Length > VesselManifestDto.MaxColors)
-                return false;
-            if (refit.Sails != null && refit.Sails.Length > VesselManifestDto.MaxSails)
-                return false;
-            if (refit.Sails != null)
-            {
-                for (int i = 0; i < refit.Sails.Length; i++)
-                {
-                    NetSailConfiguration sc = refit.Sails[i];
-                    if (sc == null) continue;
-                    if (!IsFiniteFloat(sc.Height) || !IsFiniteFloat(sc.MinAngle) || !IsFiniteFloat(sc.MaxAngle) ||
-                        !IsFiniteFloat(sc.Health) || !IsFiniteFloat(sc.ScaleY) || !IsFiniteFloat(sc.ScaleZ))
-                        return false;
-                }
-            }
+            if (!ShipyardRigContinuity.ValidLayout(refit)) return false;
             ulong refitOpId;
             int portId;
             lock (_txLock)
             {
                 if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored ||
-                    RentalWal.IsLeased(_db, vr.VesselId) || BlocksNativeSocketVessel(vr.VesselId))
+                    RentalWal.IsLeased(_db, vr.VesselId) || BlocksNativeSocketVessel(vr.VesselId) ||
+                    !ShipyardRigContinuity.CompleteCapture(vr, refit))
                     return false;
                 portId = ResolveNearestPortIdOrNone(vr.RealPos, 650f);
                 if (PluginHooks != null)
@@ -1454,12 +1437,15 @@ namespace SailwindCoop.WorldServer
                     if (verdict.IsDenied)
                         return false;
                 }
-                if (BlocksNativeSocketVessel(vr.VesselId)) return false;
+                // A native slot has one global SE format. Do not commit a single stock hull
+                // in a new generation if another actual owned stock hull needs the old one.
+                if (BlocksNativeSocketVessel(vr.VesselId) || !ShipyardRigGeneration.CanPersistRefit(_db, vr, refit))
+                    return false;
                 int[] parts = (int[])(refit.Parts ?? Array.Empty<int>()).Clone();
                 int[] colors = (int[])(refit.CustomColors ?? Array.Empty<int>()).Clone();
                 NetSailConfiguration[] sails = VesselRecord.CloneSails(refit.Sails);
                 string modRig = refit.ModRig ?? "";
-                if (modRig.Length > RefitBody.MaxModRigChars) modRig = "";
+                bool correctedHealth = ShipyardRigContinuity.RetainSailHealth(vr, refit, sails);
                 bool repair = refit.Repair;
                 float hullDmg = refit.HullDamage;
                 float waterLvl = refit.WaterLevel;
@@ -1484,6 +1470,8 @@ namespace SailwindCoop.WorldServer
                     }
                     bw.Write(modRig);
                 }, () => ApplyVesselRefitInternal(refit.BoatIndex, repair, hullDmg, waterLvl, parts, colors, sails, modRig));
+                // The live relay must publish the same normalized fields as the durable record.
+                if (correctedHealth) refit.Sails = sails;
             }
             NotifyCommittedCrewEconomyOp(refitOpId, WalOpKind.ShipyardRefit, actorPlayerId, portId, 0L, 0, refit.BoatIndex, nowUtcMs);
             return true;
@@ -1705,7 +1693,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null)
                 return;
-            vr.Generation++;
+            vr.Generation = ShipyardRigContinuity.NextGeneration(vr.Generation);
             // The rope array is indexed by the old rig, not by stable control IDs.
             // Live commits and WAL replay both pass here: wait for a checkpoint of the new rig.
             vr.RopeLengths = Array.Empty<float>();

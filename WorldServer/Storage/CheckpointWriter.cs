@@ -1203,7 +1203,16 @@ namespace SailwindCoop.WorldServer
                     return false;
 
                 var loaded = new WorldDatabase();
-                loaded.LoadWorldState(worldBytes, out int sourceFormatVersion);
+                int sourceFormatVersion;
+                try { loaded.LoadWorldState(worldBytes, out sourceFormatVersion); }
+                catch (WorldDatabase.UnsupportedVesselRigException ex)
+                {
+                    // The hashes above match the selected manifest. Falling back here would silently erase
+                    // later progress, even though no bytes were corrupt. Preserve both generations.
+                    catalogFailure = new InvalidDataException("Cannot open the selected checkpoint without changing a ship's rig: " + ex.Message, ex);
+                    manifest = null;
+                    return false;
+                }
                 DurableWorldFeatures verifiedLayout = loaded.RequiredDurableFeatures;
                 bool catalogRequired = AtomicCatalogCheckpoint.IsRequired(verifiedLayout);
                 Dictionary<string, byte[]> loadedSidecars;

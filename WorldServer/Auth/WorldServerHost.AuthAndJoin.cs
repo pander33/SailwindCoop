@@ -336,7 +336,7 @@ namespace SailwindCoop.WorldServer
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
-                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer | HelloExtMsg.LargeWorldOffer | HelloExtMsg.AtomicMissionOfficeOffer,
+                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer | HelloExtMsg.LargeWorldOffer | HelloExtMsg.AtomicMissionOfficeOffer | HelloExtMsg.LegacyRefitReceiptOffer,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
             });
         }
@@ -1123,6 +1123,13 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (ModWorldPolicy.IsInactive(effectiveModApis, ModIdHasher.ComputeModId(ModCapabilityMap.ShipyardExpansionGuid)) &&
+                ShipyardRigContinuity.WorldNeedsAdapter(Database))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, ShipyardRigContinuity.AdapterNeeded);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (!TryAdmitVittlesBinding(session, hello, effectiveModApis, out string vittlesProblem))
             {
                 DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, vittlesProblem);
@@ -1456,7 +1463,8 @@ namespace SailwindCoop.WorldServer
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
                 EffectiveModFeatures = ((ulong)effectiveModFeatures & ~HelloExtMsg.LargeWorldOffer) |
-                    (session.SupportsLargeWorldBootstrap ? HelloExtMsg.LargeWorldOffer : 0UL),
+                    (session.SupportsLargeWorldBootstrap ? HelloExtMsg.LargeWorldOffer : 0UL) |
+                    HelloExtMsg.LegacyRefitReceiptOffer,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
                 EffectiveModApis = session.EffectiveModApis,
                 PreparedMissionPortMask = session.SupportsMissionPortPolicy

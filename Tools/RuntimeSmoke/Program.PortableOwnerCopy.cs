@@ -10,7 +10,7 @@ using System.Text;
 internal static partial class Program
 {
     // Frozen compact CLI v2 example. Synthetic identities and DTOs only.
-    private static void VerifyPortableOwnerCopy(Assembly plugin, Type save, string tempRoot)
+    private static void VerifyPortableOwnerCopy(Assembly plugin, Type save, string tempRoot, bool rigOnly = false)
     {
         const string example =
             @"{""requiredFeatures"":3,""world"":{""worldId"":""owner-smoke"",""worldEpoch"":1,""sourceSchema"":8,""checkpointGeneration"":2," +
@@ -102,7 +102,6 @@ internal static partial class Program
             "Native owner copy lost wallet, needs, mission, house or items.");
         VerifyDetachedDockRopes(plugin, native, pilot, rotation);
         VerifyPortableMarketCopy(plugin, native);
-        VerifyBootstrapStockRig(plugin, type);
         var ships = (IDictionary)Get(import[2], "Vessels");
         Assert(ships.Count == 1 && ((IList)Get(ships.Values.Cast<object>().Single(), "Moorings")).Count == 1,
             "An attached rope incorrectly became a second factory hull.");
@@ -114,6 +113,8 @@ internal static partial class Program
         Assert((bool)importer.Invoke(null, mixedImport) && ((IDictionary)Get(mixedImport[2], "Vessels")).Count == 2,
             "Adding a custom rig hid a factory hull.");
         VerifyOwnerRigRoundtrip(plugin, native, objects[objects.Count - 1], transfer, tempRoot);
+        if (rigOnly) return;
+        VerifyBootstrapStockRig(plugin, type);
         string folder = Path.Combine(tempRoot, "owner-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         Call(author, "PublishNewFile", folder, transfer, bytes, (Func<bool>)(() => true));

@@ -520,6 +520,7 @@ namespace SailwindCoop.WorldServer
                         Config.WorldId = Database.WorldId;
                 }
 
+                ShipyardRigGeneration.Bind(Database, Checkpoints.TemplateBytes);
                 DeckChartsEnabled = (Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0;
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
                 {

@@ -255,6 +255,13 @@ internal static partial class Program
             () => TestLampBaselineSkipsMemberChangeButFollowsBoatEntry(tempRoot));
         Test("Equal-epoch member join re-emits active CrestPrewarmVisual to prewarming leader",
             () => TestCrestPrewarmVisualReemitsOnEqualEpochMemberChange(tempRoot));
+        Test("SE rig continuity: successful order after requester moved bubble", () => SERefitAfterBubbleChange(tempRoot,false));
+        Test("SE rig continuity: cancelled order after requester moved bubble", () => SERefitAfterBubbleChange(tempRoot,true));
+        Test("SE rig continuity: world admission", SEAdmission);
+        Test("SE rig continuity: incompatible legacy stock never reaches the WAL", () => SERefitStorageMigration(tempRoot));
+        Test("SE rig continuity: existing modless observer and per-vessel handover", () => SEInSessionHandover(tempRoot));
+        Test("SE rig continuity: failed capture, sail identity and WAL", () => SERefitStorage(tempRoot));
+        Test("SE rig continuity: forwarded requests and failure responses", () => SERefitRouting(tempRoot));
         Test("Shipyard preview prevents false DegradedHost demotion and resumes checks on exit",
             () => TestShipyardPreviewPreventsDegradedHostHandover(tempRoot));
         Test("Shipyard preview preserves heartbeat hang failover and multi-boat checkpoint checks",
@@ -353,6 +360,7 @@ internal static partial class Program
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
+        Test("Verified Shipyard rig cannot roll a newer checkpoint back to a previous world", () => TestShipyardRigCheckpointSelection(tempRoot));
         Test("Raw single-player save becomes a new playable world in one server launch", () => TestRawSaveImportCli(tempRoot));
         Test("Imported ships and belt go to the configured owner, an operator or the first player", () => TestRawSaveImportClaim(tempRoot));
         RunH09PrivateImportSpawnTests(tempRoot);
@@ -5138,7 +5146,7 @@ internal static partial class Program
 
     private static void TestCycle1HardeningAndCompatSecurity(string tempRoot)
     {
-        // 1. Empty capabilities -> EffectiveModFeatures==0; spoofed GUID flags -> clamped; PublicEndpoint & SharedCrewWalletDefault
+        // 1. Empty capabilities -> no gameplay features (transport offer only); spoofed GUID flags -> clamped; PublicEndpoint & SharedCrewWalletDefault
         string emptyWorldDir = Path.Combine(tempRoot, "cycle1-empty-caps");
         var emptyCfg = new ServerConfig
         {
@@ -5184,8 +5192,9 @@ internal static partial class Program
                 Capabilities = Array.Empty<ModCapabilityEntry>(),
             });
             var ack1 = capEmpty.Sent.LastOrDefault(p => p.SessionId == 10u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
-            Assert(ack1 != null && ack1.EffectiveModFeatures == 0UL,
-                "Expected empty capabilities to clamp EffectiveModFeatures to 0, got " + (ack1?.EffectiveModFeatures.ToString() ?? "null"));
+            Assert(ack1 != null && ack1.EffectiveModFeatures == HelloExtMsg.LegacyRefitReceiptOffer &&
+                hostEmpty.SessionsByIdInternal[10u].ModFeatures == ModFeatures.None,
+                "Expected empty capabilities to yield only the transport offer and no gameplay features, got " + (ack1?.EffectiveModFeatures.ToString() ?? "null"));
             Assert(ack1.PublicEndpoint == "play.example.com",
                 "Expected HelloExtAck.PublicEndpoint='play.example.com', got '" + ack1.PublicEndpoint + "'");
             Assert(hostEmpty.Database.Players.TryGetValue(pidEmpty, out var emptyPr) &&
@@ -5284,8 +5293,9 @@ internal static partial class Program
                     Capabilities = caps,
                 });
                 var ack1 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
-                Assert(ack1 != null && ack1.EffectiveModFeatures == (ulong)expectedMask,
-                    "Expected ModCapabilityMap clamp to yield exact mask " + expectedMask + ", got " + (ModFeatures)(ack1?.EffectiveModFeatures ?? 0UL));
+                Assert(ack1 != null && ack1.EffectiveModFeatures == ((ulong)expectedMask | HelloExtMsg.LegacyRefitReceiptOffer) &&
+                    host.SessionsByIdInternal[sid].ModFeatures == expectedMask,
+                    "Expected ModCapabilityMap clamp to yield only the transport offer and exact gameplay mask " + expectedMask + ", got " + (ModFeatures)(ack1?.EffectiveModFeatures ?? 0UL));
                 SendMsg(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
                 SendMsg(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
                 var barrier = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
@@ -10281,6 +10291,7 @@ internal static partial class Program
                         BoatIndex = otherStarterBoat,
                         Requester = ownerClient.AssignedNetId,
                         RequestId = 501u,
+                        Generation = ownerGenBeforeRefit + 1u,
                         Outcome = RefitOutcome.Applied,
                         Parts = new[] { 2, 1 },
                         CustomColors = new[] { 1, 2, 3, 4, 5 },
@@ -11555,7 +11566,9 @@ internal static partial class Program
                     Generation = 2,
                     Outcome = RefitOutcome.Applied,
                     Parts = new[] { 1, 0 },
-                    CustomColors = new[] { 1, 2 },
+                    // RefitBody's native hull palette has at least five slots; this direct
+                    // call uses the same valid payload as the gameplay wire.
+                    CustomColors = new[] { 1, 2, 3, 4, 5 },
                     Sails = Array.Empty<NetSailConfiguration>(),
                 }, wallNow), "ApplyVesselRefit(10000) failed");
                 Assert(host.Economy.PurchaseExclusiveHouse(xPid, 202, 5000, wallNow, out string houseErr),

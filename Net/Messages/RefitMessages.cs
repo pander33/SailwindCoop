@@ -49,7 +49,7 @@ namespace SailwindCoop.Net
             w.Put((ushort)CleanedSurfaces.Length);
             foreach (int surface in CleanedSurfaces) w.Put(surface);
             string rig = ModRig ?? "";
-            if (rig.Length > MaxModRigChars) rig = ""; // never send a cut entry: the receiver would parse it
+            if (rig.Length > MaxModRigChars) throw new InvalidDataException("refit rig exceeds wire limit");
             w.Put(rig, MaxModRigChars);
         }
         public void Deserialize(NetDataReader r)

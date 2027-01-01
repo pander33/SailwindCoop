@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
     /// rebuilds sails with <c>Mast.LoadSail</c> and never runs that postfix, so the entry is carried in
     /// <c>RefitBody.ModRig</c> and applied here. Everything goes through SE's own public
     /// <c>ShipyardExpansion.SailDataManager.SaveSailConfig/LoadSailConfig(BoatRefs)</c>, found by
-    /// reflection; without SE (or when its API moved) every call is a no-op.
+    /// reflection. Without SE, vanilla boats have no entry; a present but failing writer is never a vanilla boat.
     /// </summary>
     internal static class ShipyardExpansionRig
     {
@@ -80,32 +80,102 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        /// <summary>SE's entry for the boat as it stands now; empty without SE. SE rewrites the entry
-        /// from the live sails; when it gives up (a sail without its scaler, or its own debug switch),
-        /// the previous entry is put back and nothing is returned.</summary>
-        internal static string Capture(SaveableBoatCustomization custom)
+        internal static string ReadStored(SaveableBoatCustomization custom) =>
+            Parts(custom, out _, out string key) && GameState.modData.TryGetValue(key, out string old) ? old : null;
+
+        internal static string Capture(SaveableBoatCustomization custom) => CaptureSelected(custom, false);
+
+        internal static string CaptureSelected(SaveableBoatCustomization custom, bool includePreview)
         {
-            if (!Resolve() || !Parts(custom, out BoatRefs refs, out string key)) return "";
-            GameState.modData.TryGetValue(key, out string before);
-            GameState.modData.Remove(key);
-            try { _save.Invoke(null, new object[] { refs }); }
-            catch (Exception e) { Fault("capture", e); }
-            if (GameState.modData.TryGetValue(key, out string now) && !string.IsNullOrEmpty(now) && now.Length <= MaxChars) return now;
-            if (before != null) GameState.modData[key] = before;
-            else GameState.modData.Remove(key);
-            return "";
+            if (!Resolve())
+            {
+                if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(Guid) || !string.IsNullOrEmpty(ReadStored(custom)))
+                    throw new InvalidOperationException("Shipyard Expansion sail data is present but its writer is unavailable");
+                return "";
+            }
+            if (!Parts(custom, out var refs, out string key) || refs.masts == null)
+                throw new InvalidOperationException("Shipyard Expansion hull is not ready");
+            bool had = GameState.modData.TryGetValue(key, out string before);
+            try
+            {
+                // Missing scaler and skipSailData return normally without writing anything.
+                GameState.modData.Remove(key);
+                _save.Invoke(null, new object[] { refs });
+                if (!GameState.modData.TryGetValue(key, out string raw) || string.IsNullOrEmpty(raw) || raw.Length > MaxChars)
+                    throw new InvalidOperationException("Shipyard Expansion did not produce a complete sail entry");
+                var masts = new System.Collections.Generic.List<int>();
+                var prefabs = new System.Collections.Generic.List<int>();
+                var selected = new System.Collections.Generic.List<bool>();
+                foreach (var m in refs.masts)
+                {
+                    if (m == null || m.sails == null) continue;
+                    foreach (var obj in m.sails)
+                    {
+                        var sail = obj == null ? null : obj.GetComponent<Sail>();
+                        if (sail == null) throw new InvalidOperationException("missing sail in Shipyard Expansion capture");
+                        masts.Add(m.orderIndex); prefabs.Add(sail.prefabIndex);
+                        selected.Add(m.gameObject.activeSelf && (includePreview || sail.IsInstalled()));
+                    }
+                }
+                string result = ShipyardRigRows.Project(raw, masts.ToArray(), prefabs.ToArray(), selected.ToArray());
+                if (string.IsNullOrEmpty(result)) throw new InvalidOperationException("Shipyard Expansion sail rows changed during capture");
+                GameState.modData[key] = result;
+                return result;
+            }
+            catch
+            {
+                if (had) GameState.modData[key] = before; else GameState.modData.Remove(key);
+                throw;
+            }
         }
 
-        /// <summary>Writes the sender's entry under this machine's key for the boat and lets SE apply it
-        /// to the sails just rebuilt. Without an entry (the sender has no SE) SE's stored entry is
-        /// rewritten from the rebuilt sails instead, so the saved data never describes older sails.</summary>
+        // Proof of the live decorated sails, not merely of a value last put in GameState.modData.
+        // Reading must not replace the per-boat entry (especially while a pier preview is open).
+        internal static bool MatchesLive(SaveableBoatCustomization custom, string expected)
+        {
+            if (string.IsNullOrEmpty(expected)) return true;
+            if (!Parts(custom, out _, out string key)) return false;
+            bool had = GameState.modData.TryGetValue(key, out string before);
+            try { return ShipyardRigRows.Matches(expected, Capture(custom)); }
+            catch (Exception e) { Fault("verify", e); return false; }
+            finally { if (had) GameState.modData[key] = before; else GameState.modData.Remove(key); }
+        }
+
         internal static void Apply(SaveableBoatCustomization custom, string rig)
         {
-            if (!Resolve() || !Parts(custom, out BoatRefs refs, out string key)) return;
             if (string.IsNullOrEmpty(rig)) { Capture(custom); return; }
-            GameState.modData[key] = rig;
-            try { _load.Invoke(null, new object[] { refs }); }
-            catch (Exception e) { Fault("apply", e); }
+            if (!Resolve() || !Parts(custom, out var refs, out string key))
+                throw new InvalidOperationException("Shipyard Expansion is required to restore the saved sails");
+            bool had = GameState.modData.TryGetValue(key, out string before);
+            try
+            {
+                if (refs.masts == null) throw new InvalidOperationException("missing target masts");
+                // The vendor indexes its arrays in-place by mast and by sail position. Validate the
+                // actual list it will index (including previews), before permitting a single write.
+                var masts = new System.Collections.Generic.List<int>();
+                var prefabs = new System.Collections.Generic.List<int>();
+                var keep = new System.Collections.Generic.List<bool>();
+                foreach (var mast in refs.masts)
+                {
+                    if (mast == null || mast.sails == null || !mast.gameObject.activeSelf) continue;
+                    foreach (var obj in mast.sails)
+                    {
+                        var sail = obj == null ? null : obj.GetComponent<Sail>();
+                        if (sail == null) throw new InvalidOperationException("missing live sail");
+                        masts.Add(mast.orderIndex); prefabs.Add(sail.prefabIndex); keep.Add(true);
+                    }
+                }
+                if (ShipyardRigRows.Project(rig, masts.ToArray(), prefabs.ToArray(), keep.ToArray()) == null)
+                    throw new InvalidOperationException("Shipyard Expansion entry does not match the live mast and sail order");
+                GameState.modData[key] = rig;
+                _load.Invoke(null, new object[] { refs });
+                if (!MatchesLive(custom, rig)) throw new InvalidOperationException("Shipyard Expansion could not restore the complete sail entry");
+            }
+            catch
+            {
+                if (had) GameState.modData[key] = before; else GameState.modData.Remove(key);
+                throw;
+            }
         }
 
         /// <summary>SE's <c>LoadSailConfig</c> can flip a jib but never flips one back, so it can bring
@@ -140,17 +210,18 @@ namespace SailwindCoop.Sync
         /// postfix wrote the preview of a boat being edited.</summary>
         internal static void Restore(SaveableBoatCustomization custom, string rig)
         {
-            if (string.IsNullOrEmpty(rig) || !Resolve() || !Parts(custom, out BoatRefs refs, out string key)) return;
-            GameState.modData[key] = rig;
+            if (!Parts(custom, out _, out string key)) return;
+            if (rig == null || rig.Length == 0) GameState.modData.Remove(key);
+            else GameState.modData[key] = rig;
         }
 
         /// <summary>SE takes a save without its version for a vanilla one and converts it on load: it moves
         /// the sails on every mast it made taller and changes parts of the sanbuq and the jong. The save a
         /// client assembles from the server's records must therefore name the version they were made with.</summary>
-        internal static void StampSave(System.Collections.Generic.Dictionary<string, string> modData,
-            System.Collections.Generic.IEnumerable<WorldServer.VesselRecord> vessels)
+        internal static System.Collections.Generic.HashSet<int> StampSave(SaveContainer image, System.Collections.Generic.IEnumerable<WorldServer.VesselRecord> vessels,
+            bool joining, System.Collections.Generic.Dictionary<string,string> importedSource)
         {
-            if (modData == null) return;
+            if (image?.modData == null) return null;
             string installed = null;
             try
             {
@@ -158,15 +229,7 @@ namespace SailwindCoop.Sync
                     installed = info?.Metadata?.Version?.ToString();
             }
             catch { } // no plugin loader: an offline export
-            var rigs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, bool>>();
-            if (vessels != null)
-                foreach (var vessel in vessels)
-                    if (vessel != null && vessel.HasCustomRig)
-                        rigs.Add(new System.Collections.Generic.KeyValuePair<string, bool>(vessel.ModRig, vessel.Sails != null && vessel.Sails.Length > 0));
-            if (installed == null && rigs.Count == 0) return;
-            string version = ShipyardExpansionSave.Version(rigs, installed);
-            if (version == null) modData.Remove(Guid);
-            else modData[Guid] = version;
+            return ShipyardNativeSchema.Resolve(image, vessels, joining, installed, importedSource);
         }
 
         /// <summary>
@@ -178,8 +241,15 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal static void PrepareColdJoinCloneRig(WorldServer.VesselRecord vessel, SaveBoatCustomizationData data, int sceneIndex)
         {
-            if (vessel == null || !vessel.IsDynamicClone || !vessel.HasCustomRig || data == null ||
-                SaveLoadManager.instance == null || !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
+            if (vessel == null || !vessel.IsDynamicClone || !vessel.HasCustomRig || data == null) return;
+            PrepareColdUnityRig(vessel,data,sceneIndex);
+        }
+
+        // Pure stock/import paths must not JIT Unity engine internal calls in a headless DTO process.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void PrepareColdUnityRig(WorldServer.VesselRecord vessel, SaveBoatCustomizationData data, int sceneIndex)
+        {
+            if (SaveLoadManager.instance == null || !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
                 info?.Instance == null || info.Metadata?.Version?.ToString() != "0.13.1") return;
 
             System.IO.InvalidDataException Refusal(string why) => new System.IO.InvalidDataException(

@@ -423,50 +423,8 @@ namespace SailwindCoop.WorldServer
                     }
                     if (type == MsgType.RefitRequest)
                     {
-                        // Strict worlds bootstrap all rigs from the server manifest; a peer cannot
-                        // supply a competing layout, even if it labels it a read-only baseline.
-                        if (Config.AtomicNativeShipyard) return;
-                        var refitReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                        if (!(Protocol.ReadBody(MsgType.RefitRequest, refitReader) is RefitRequestMsg refitReq) ||
-                            refitReq.BoatIndex == 0 ||
-                            !reqBubble.SimulatedBoatIndices.Contains(refitReq.BoatIndex) ||
-                            !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord refitPr) ||
-                            !Database.TryGetVesselByBoatIndex(refitReq.BoatIndex, out VesselRecord refitVr))
-                        {
-                            RejectedByDirectionGateCount++;
-                            return;
-                        }
-                        if (!Config.IsSingleCrewMode &&
-                            refitVr.OwnerCrewId != Guid.Empty &&
-                            (refitVr.OwnerCrewId != refitPr.CrewId || !refitVr.AllowsControls(session.PlayerId)))
-                        {
-                            EmitLog("Rejected RefitRequest on vessel #" + refitReq.BoatIndex + " by non-owner player \"" +
-                                SanitizeForLog(session.PlayerName) + "\".");
-                            return;
-                        }
-                        if (!refitReq.Baseline)
-                        {
-                            // A mutating refit is applied by the holder before it returns RefitState.
-                            // Gating only that response would already have changed the wrong hull.
-                            // Baseline previews above remain available while controls are frozen.
-                            if (RequiresScopedAuthorityV1 &&
-                                (!refitReader.EndOfData || refitReq.Generation != refitVr.Generation ||
-                                 Economy.BlocksNativeSocketVessel(refitVr.VesselId) ||
-                                 session.Routing.BubbleEpoch != reqBubble.BubbleEpoch ||
-                                 !reqBubble.MemberNetIds.Contains(session.NetId) || session.NetId == reqBubble.LeaderNetId ||
-                                 !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var refitHolder) ||
-                                 !CanPublishScopedVessel(refitHolder, refitReq.BoatIndex)))
-                            {
-                                RejectedByDirectionGateCount++;
-                                return;
-                            }
-                            _authorizedRefitLeases[RefitLeaseKey(reqBubble.BubbleId, refitReq.BoatIndex)] = new AuthorizedRefitLease
-                            {
-                                ExpiryLogicMs = CurrentLogicMs() + 15000L,
-                                VesselId = refitVr.VesselId,
-                                OwnerCrewId = refitVr.OwnerCrewId,
-                            };
-                        }
+                        RouteRefitRequest(session, reqBubble, payload, method);
+                        return;
                     }
                     else if (type == MsgType.PostalBoardRequest)
                     {
@@ -785,40 +743,10 @@ namespace SailwindCoop.WorldServer
                         }
                         else if (type == MsgType.RefitState)
                         {
-                            if (Config.AtomicNativeShipyard) return;
-                            var refitReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (!(Protocol.ReadBody(MsgType.RefitState, refitReader) is RefitStateMsg refitMsg)) return;
-                            if (!refitMsg.Baseline && refitMsg.Outcome == RefitOutcome.Applied)
-                            {
-                                if (!stateBubble.SimulatedBoatIndices.Contains(refitMsg.BoatIndex) ||
-                                    !CanPublishScopedVessel(session, refitMsg.BoatIndex) ||
-                                    !Database.TryGetVesselByBoatIndex(refitMsg.BoatIndex, out VesselRecord rsVr))
-                                    return;
-                                if (!Config.IsSingleCrewMode && rsVr.OwnerCrewId != Guid.Empty)
-                                {
-                                    bool ownerSameCrew = Database.Players.TryGetValue(session.PlayerId, out PlayerRecord leaderPr) &&
-                                                         leaderPr != null &&
-                                                         leaderPr.CrewId == rsVr.OwnerCrewId && rsVr.AllowsControls(session.PlayerId);
-                                    ulong leaseKey = RefitLeaseKey(stateBubble.BubbleId, refitMsg.BoatIndex);
-                                    bool hasLease = false;
-                                    if (_authorizedRefitLeases.TryGetValue(leaseKey, out AuthorizedRefitLease lease))
-                                    {
-                                        hasLease = CurrentLogicMs() <= lease.ExpiryLogicMs &&
-                                                   lease.VesselId == rsVr.VesselId &&
-                                                   lease.OwnerCrewId == rsVr.OwnerCrewId;
-                                        _authorizedRefitLeases.Remove(leaseKey);
-                                    }
-                                    if (!ownerSameCrew && !hasLease)
-                                    {
-                                        EmitLog("Rejected unauthorized RefitState on vessel #" + refitMsg.BoatIndex +
-                                            " from BubbleLeader \"" + SanitizeForLog(session.PlayerName) + "\".");
-                                        return;
-                                    }
-                                }
-                                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                                if (!Economy.ApplyVesselRefit(session.PlayerId, refitMsg, wallNowMs))
-                                    return;
-                            }
+                            if (TryCommitRefitState(session, stateBubble, ref payload, out uint settledRequester))
+                                Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
+                                    DeliveryMethod.ReliableOrdered, excludeNetId: settledRequester);
+                            return;
                         }
                         else if (type == MsgType.BoatDamageState && _caulkProjection.Count != 0)
                         {

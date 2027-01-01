@@ -195,12 +195,30 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal bool IsStaleLiveManifest(VesselManifestDto manifest)
+        {
+            if (_knownVesselStates.TryGetValue(manifest.BoatIndex, out var current) && current != null &&
+                VesselManifestOrder.IsPast(manifest.VesselId, manifest.Generation, current.VesselId, current.Generation))
+                return true;
+            if (_vesselIdsByBoat.TryGetValue(manifest.BoatIndex, out var id) &&
+                VesselManifestOrder.IsPast(manifest.VesselId, manifest.Generation, id, BoatGenerationBook.Session.Get(manifest.BoatIndex)))
+                return true;
+            if (DynamicBoatCloneManager.HasNewerProjectedGeneration(manifest)) return true;
+            return _authority.TryGetActiveScopedLease(manifest.BoatIndex, out var lease) &&
+                VesselManifestOrder.IsPast(manifest.VesselId, manifest.Generation, lease.Vessel, lease.Generation);
+        }
+
         private void RegisterLiveIdentity(VesselManifestDto manifest)
         {
             ushort slot = manifest.BoatIndex;
-            if (!manifest.IsDynamicClone && _vesselIdsByBoat.TryGetValue(slot, out var previous) &&
-                previous != manifest.VesselId && GameState.playing && !GameState.currentlyLoading)
-                HouseDoorSync.ResetVanillaCabin(slot, DynamicBoatCloneManager.RegisteredObject(slot), manifest.VesselId);
+            bool alreadyKnown = _vesselIdsByBoat.TryGetValue(slot, out var previous);
+            if (!alreadyKnown || previous != manifest.VesselId)
+            {
+                if (!manifest.IsDynamicClone && alreadyKnown && GameState.playing && !GameState.currentlyLoading)
+                    HouseDoorSync.ResetVanillaCabin(slot, DynamicBoatCloneManager.RegisteredObject(slot), manifest.VesselId);
+                // The old occupant's routing generation cannot reject the new vessel's first manifest.
+                BoatGenerationBook.Session.Set(slot, Math.Max(1u, manifest.Generation));
+            }
             _vesselIdsByBoat[slot] = manifest.VesselId;
         }
 
@@ -210,7 +228,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < vessels.Length; i++)
             {
                 VesselManifestDto v = vessels[i];
-                if (v != null && v.VesselId != Guid.Empty)
+                if (v != null && v.VesselId != Guid.Empty && !IsStaleLiveManifest(v))
                 {
                     DynamicBoatCloneManager.ExpectClone(v.BoatIndex, v.IsDynamicClone);
                     RegisterLiveIdentity(v);
@@ -245,7 +263,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal void UpdateRelocatedVesselInPlace(VesselManifestDto manifest)
         {
-            if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            if (manifest == null || manifest.VesselId == Guid.Empty || IsStaleLiveManifest(manifest)) return;
             DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
             RegisterLiveIdentity(manifest);
             _knownVesselStates[manifest.BoatIndex] = manifest;
@@ -296,7 +314,7 @@ namespace SailwindCoop.Sync
 
         public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
         {
-            if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            if (manifest == null || manifest.VesselId == Guid.Empty || IsStaleLiveManifest(manifest)) return;
             _pendingRelocatedPierMoorings.Remove(manifest.BoatIndex);
             _coldWakeupMooringsHandled.Remove(manifest.BoatIndex);
             DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
@@ -843,8 +861,9 @@ namespace SailwindCoop.Sync
                 }
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto state) || state == null)
                     continue;
-                if (ScopedAuthorityEnabled && state.Generation != 0u &&
-                    (!_authority.TryGetActiveScopedLease(boatIdx, out var lease) || lease.Generation < state.Generation))
+                if (IsStaleLiveManifest(state) || (ScopedAuthorityEnabled &&
+                    (!_authority.TryGetActiveScopedLease(boatIdx, out var lease) ||
+                     !VesselManifestOrder.ExactLease(state.VesselId, state.Generation, lease.Vessel, lease.Generation))))
                 {
                     (deferred ?? (deferred = new List<ushort>())).Add(boatIdx);
                     continue;
@@ -875,6 +894,7 @@ namespace SailwindCoop.Sync
                     (coopWakeup?.Dedicated?.CanReconcileNativeFixtureDeck == false ||
                      state.DeckItems.Length > 0 && coopWakeup?.Items?.BaselineReady != true)) continue;
 
+                if (!DynamicBoatCloneManager.RigReadyForAuthority(state, boat, true)) continue;
                 bool mooringAlreadyPending = MooringSync.Instance?.HasPendingInitialOrHandoverMooring(boatIdx) == true;
                 bool mooringHandledByRelocation = ConsumeColdWakeupMooring(boatIdx, state, out bool preserveAnchor);
                 if (_boats != null)

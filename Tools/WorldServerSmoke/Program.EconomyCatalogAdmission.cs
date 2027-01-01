@@ -61,7 +61,8 @@ internal static partial class Program
         SendModWireMsg(host, sid, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Features = active | retired });
         var accepted = wire.Sent.Select(p => p.Msg).OfType<HelloExtAckMsg>().Single(m => m.Mode != 0);
         Assert(accepted.AssignedNetId != 0 && wire.Disconnects.Count == 0 &&
-            peer.ModFeatures == active && (ModFeatures)accepted.EffectiveModFeatures == active,
+            peer.ModFeatures == active &&
+            accepted.EffectiveModFeatures == ((ulong)active | HelloExtMsg.LegacyRefitReceiptOffer),
             "one WorldServer admits the supported EO build without negotiating the retired bit or extra mod's flags");
         File.WriteAllBytes(file, new byte[] { 0x03, 0x12, 0x43 });
         Assert(ModCatalog.Compare(offer.Mods, folder, guest).Single().Kind == ModDiffKind.Same,

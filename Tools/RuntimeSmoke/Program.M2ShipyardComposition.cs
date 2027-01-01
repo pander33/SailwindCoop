@@ -46,7 +46,10 @@ internal static partial class Program
         Assert(commit.Body.Instructions.SkipWhile(i => !NewRequest(i)).Any(i => i.Operand is MethodReference call &&
                    call.DeclaringType.Name == "SessionGateway" && call.Name == "Send"),
             "a follower must send its refit to the leader");
-        Assert(SendsNext(request, NewGeneration), "the leader must send the result of a requested refit");
+        Assert(Calls(request,"ShipyardSync","StageDelegatedRefit") && !request.Body.Instructions.Any(NewGeneration) &&
+            Calls(request,"SessionGateway","Send") &&
+            Calls(Find(yard,"TrySettleDelegatedRefit"),"BoatGenerationBook","Set"),
+            "the leader sends the resulting proposal, then adopts its generation only on the matching server commit");
         Assert(Find(yard, "Copy").Body.Instructions.Count(i => i.Operand is MemberReference member && member.Name.EndsWith("ModRig")) == 2,
             "a refit must carry the mod rig");
     }

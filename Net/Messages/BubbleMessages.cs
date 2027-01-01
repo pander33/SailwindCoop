@@ -205,6 +205,10 @@ namespace SailwindCoop.Net
         internal const ulong LargeWorldOffer = 1UL << 58;
         // Transport offer only in Mode 0. No mod requirement or CAP1 count expansion.
         internal const ulong AtomicMissionOfficeOffer = 1UL << 61;
+        // Transport-only offer in the existing acknowledgement mask, not a mod bit or
+        // a CAP1 entry (the legacy count is already saturated). Older peers ignore it.
+        internal const ulong LegacyRefitReceiptOffer = 1UL << 62;
+        internal static bool HasLegacyRefitReceipts(ulong features) => (features & LegacyRefitReceiptOffer)!=0;
         private const uint LargeWorldTag = 0x31424a4cu; // LJB1, negotiated JBOT item count.
         internal bool LargeWorldBootstrap;
         private const uint ScrollPresentationTag = 0x31505357u; // WSP1; echo only after a CAP1/25 challenge.

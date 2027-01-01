@@ -49,6 +49,7 @@ namespace SailwindCoop.Runtime
             ResetNativeLampMode();
             SupportsScopedAuthorityV1 = false;
             SupportsAtomicNativeShipyard = _offeredAtomicNativeShipyard = false;
+            SupportsLegacyRefitReceipts=_offeredLegacyRefitReceipts=false;
             _nativeShipyardLeaseContinuity = _offeredNativeShipyardLeaseContinuity = false;
             _scopedJoin = default;
             _scopedFence = null;

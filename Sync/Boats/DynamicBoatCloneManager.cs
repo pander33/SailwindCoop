@@ -587,12 +587,25 @@ namespace SailwindCoop.Sync
             return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, vesselId, templateSaveable, realPos, rot, suppressDefaultSails);
         }
 
+        // Full official reconciliation supplies its own authoritative list. Incremental
+        // prewarm/readback must not put an already newer hull back at an earlier layout.
+        internal static bool HasNewerProjectedGeneration(VesselManifestDto manifest) =>
+            _clones.TryGetValue(manifest.BoatIndex, out var clone) && clone.AppliedGeneration != 0 &&
+            VesselManifestOrder.IsPast(manifest.VesselId, manifest.Generation, clone.VesselId, clone.AppliedGeneration);
+
+        private static bool IsStaleRigManifest(VesselManifestDto manifest)
+        {
+            return HasNewerProjectedGeneration(manifest) ||
+                Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.IsStaleLiveManifest(manifest) == true;
+        }
+
         public static bool EnsureVesselFromManifest(
             VesselManifestDto manifest,
             bool forcePoseUpdate = false,
             bool forceAppearanceReconcile = false)
         {
-            if (manifest == null || !manifest.IsDynamicClone || manifest.PrefabIndex <= 0)
+            if (manifest == null || !manifest.IsDynamicClone || manifest.PrefabIndex <= 0 ||
+                (!forceAppearanceReconcile && IsStaleRigManifest(manifest)))
                 return false;
 
             _clones.TryGetValue(manifest.BoatIndex, out CloneEntry previous);
@@ -613,30 +626,37 @@ namespace SailwindCoop.Sync
                 return true;
 
             uint targetGen = Math.Max(1u, manifest.Generation);
-            BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
 
+            if (RigRetryAfter.TryGetValue(manifest.BoatIndex, out var retryAt) && Time.unscaledTime < retryAt) return false;
+            // A cold native load may already have restored this exact rig. Reuse it only after
+            // positive readback, not merely because the same scene slot/generation was staged.
+            if (existed && !forceAppearanceReconcile && entry != null && entry.AppliedGeneration == 0 &&
+                RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig) && MatchesShipyardRig(clonedSaveable, manifest))
+                entry.AppliedGeneration = manifest.Generation;
             if (!existed || forceAppearanceReconcile || entry == null || entry.AppliedGeneration != manifest.Generation)
             {
                 bool rebuildExisting = existed && (forceAppearanceReconcile || entry == null || entry.AppliedGeneration != manifest.Generation);
                 bool freshPristineClone = !existed && entry != null && entry.FromPristinePrototype;
-                ApplyVesselAppearanceAndDamage(
-                    clonedSaveable,
-                    manifest.BoatIndex,
-                    manifest.Generation,
-                    manifest.PartLayout,
-                    manifest.HullColors,
-                    manifest.HasCustomRig,
-                    manifest.Sails,
-                    manifest.ModRig,
-                    manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
-                    manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
-                    manifest.Damage != null ? manifest.Damage.Oakum : 1f,
-                    manifest.Rot,
-                    hasDamage: manifest.Damage != null,
-                    resetUnspecifiedToDefault: (!existed && !freshPristineClone) || forceAppearanceReconcile,
-                    hidePurchaseUi: false,
-                    purchasable: null,
-                    forceRebuild: rebuildExisting);
+                try
+                {
+                    ApplyVesselAppearanceAndDamage(
+                        clonedSaveable, manifest.BoatIndex, manifest.Generation, manifest.PartLayout, manifest.HullColors,
+                        manifest.HasCustomRig, manifest.Sails, manifest.ModRig,
+                        manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
+                        manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
+                        manifest.Damage != null ? manifest.Damage.Oakum : 1f, manifest.Rot,
+                        hasDamage: manifest.Damage != null,
+                        resetUnspecifiedToDefault: (!existed && !freshPristineClone) || forceAppearanceReconcile,
+                        hidePurchaseUi: false, purchasable: null, forceRebuild: rebuildExisting);
+                }
+                catch (Exception e) when (RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig))
+                {
+                    if (entry != null) entry.AppliedGeneration = 0;
+                    RigRetryAfter[manifest.BoatIndex] = Time.unscaledTime + 1f;
+                    Plugin.Logger?.ReportError("[Shipyard] Cannot project ship " + manifest.BoatIndex, e, ref _rigFaults);
+                    return false;
+                }
+                RigRetryAfter.Remove(manifest.BoatIndex);
                 if (entry != null)
                     entry.AppliedGeneration = manifest.Generation;
                 BoatLocator.ForceRescan();
@@ -644,6 +664,7 @@ namespace SailwindCoop.Sync
                     BoatLocator.FindByIndex(manifest.BoatIndex), manifest, newlyCreated: !existed);
             }
 
+            BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
             if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
             {
                 bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
@@ -758,6 +779,127 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal static bool RequiresShipyardProof(bool custom, string modRig) =>
+            custom && (!string.IsNullOrEmpty(modRig) || ShipyardExpansionRig.Present);
+
+        // Restore option selectors on a failed local projection (including RefreshParts).
+        // If a native loader fails after creating a sail, the caller still withholds the
+        // new generation and the handover fences require a complete retry.
+        private sealed class PartSelection : IDisposable
+        {
+            private BoatCustomParts _parts;
+            private readonly int[] _before;
+            internal PartSelection(BoatCustomParts parts)
+            {
+                _parts = parts;
+                if (parts?.availableParts == null) return;
+                _before = new int[parts.availableParts.Count];
+                for (int i = 0; i < _before.Length; i++)
+                    _before[i] = parts.availableParts[i]?.activeOption ?? -1;
+            }
+            internal void Accept() => _parts = null;
+            public void Dispose()
+            {
+                if (_parts == null || _before == null || _parts.availableParts?.Count != _before.Length) return;
+                try
+                {
+                    bool changed = false;
+                    for (int i = 0; i < _before.Length; i++)
+                    {
+                        var part = _parts.availableParts[i];
+                        if (part != null && part.activeOption != _before[i]) { part.activeOption = _before[i]; changed = true; }
+                    }
+                    if (changed) _parts.RefreshParts();
+                }
+                catch (Exception e) { Plugin.Logger?.ReportError("[Shipyard] Cannot restore local part selection", e, ref _rigFaults); }
+            }
+        }
+
+        private static bool PartChoicesMatch(BoatCustomParts parts, int[] layout, bool requireSelected)
+        {
+            if (layout == null || layout.Length == 0) return true;
+            if (parts?.availableParts == null || layout.Length > parts.availableParts.Count) return false;
+            for (int i = 0; i < layout.Length; i++)
+            {
+                var p = parts.availableParts[i];
+                int option = layout[i];
+                if (p?.partOptions == null || option < -1 || option >= p.partOptions.Count ||
+                    (option >= 0 && p.partOptions[option] == null) ||
+                    (requireSelected && p.activeOption != option)) return false;
+            }
+            return true;
+        }
+
+        private static bool MatchesShipyardRig(SaveableObject root, VesselManifestDto manifest)
+        {
+            try
+            {
+                return PartChoicesMatch(root.GetComponent<BoatCustomParts>(), manifest.PartLayout, true) &&
+                    BoatCloneRigBuilder.MatchesNativeRig(root, manifest.Sails) &&
+                    ShipyardExpansionRig.MatchesLive(root.GetComponent<SaveableBoatCustomization>(), manifest.ModRig);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.ReportError("[Shipyard] Cannot inspect the installed rig of ship " + manifest.BoatIndex, e, ref _rigFaults);
+                return false;
+            }
+        }
+
+        private static Runtime.CoopLog.Repeat _rigFaults;
+        private static readonly Dictionary<int, float> RigRetryAfter = new Dictionary<int, float>();
+
+        // Bootstrap can record a generation before native LoadData. A number, or a stale
+        // clone sharing this scene index, cannot prove that the local hull can drive this rig.
+        internal static bool RigReadyForAuthority(VesselManifestDto manifest, Transform hull, bool repair)
+        {
+            if (IsStaleRigManifest(manifest)) return false;
+            if (!RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig)) return true;
+            var root = RegisteredObject(manifest.BoatIndex);
+            if (root == null || hull == null || !MatchesVesselRoot(manifest, root) ||
+                root.GetComponent<Rigidbody>() == null || root.GetComponent<Rigidbody>() != BoatSync.FindBody(hull))
+                return false;
+            try
+            {
+                float now = Time.unscaledTime;
+                if (repair && RigRetryAfter.TryGetValue(manifest.BoatIndex, out var next) && now < next) return false;
+                if (MatchesShipyardRig(root, manifest))
+                {
+                    if (repair) BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+                    return true;
+                }
+                if (!repair || ShipyardSync.Suspended(manifest.BoatIndex)) return false;
+                RigRetryAfter[manifest.BoatIndex] = now + 1f;
+                // Only fitting state is repaired; never touch damage, position, money or the world.
+                using (InteractionContext.Begin(InteractionSource.Baseline))
+                {
+                    using var options = new PartSelection(root.GetComponent<BoatCustomParts>());
+                    if (!SetRecordedParts(root, manifest.PartLayout)) return false;
+                    ApplyRigFromConfig(root, manifest.Sails, manifest.ModRig);
+                    if (!MatchesShipyardRig(root, manifest)) return false;
+                    options.Accept();
+                }
+                BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+                if (_clones.TryGetValue(manifest.BoatIndex, out var clone)) clone.AppliedGeneration = manifest.Generation;
+                RigRetryAfter.Remove(manifest.BoatIndex);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.ReportError("[Shipyard] Cannot stage the complete rig of ship " + manifest.BoatIndex, e, ref _rigFaults);
+                return false;
+            }
+        }
+
+        private static bool SetRecordedParts(SaveableObject root, int[] layout)
+        {
+            var parts = root.GetComponent<BoatCustomParts>();
+            if (!PartChoicesMatch(parts, layout, false)) return false;
+            if (layout == null || layout.Length == 0 || PartChoicesMatch(parts, layout, true)) return true;
+            for (int i = 0; i < layout.Length; i++) parts.availableParts[i].activeOption = layout[i];
+            parts.RefreshParts();
+            return PartChoicesMatch(parts, layout, true);
+        }
+
         private static void ApplyVesselAppearanceAndDamage(
             SaveableObject saveable,
             ushort boatIndex,
@@ -841,6 +983,10 @@ namespace SailwindCoop.Sync
             }
 
             BoatCustomParts parts = saveable.GetComponent<BoatCustomParts>();
+            bool exact = RequiresShipyardProof(hasCustomRig, modRig);
+            using var priorOptions = exact ? new PartSelection(parts) : null;
+            if (exact && !PartChoicesMatch(parts, partLayout, false))
+                throw new InvalidOperationException("The recorded shipyard part options are not available.");
             if (parts != null && parts.availableParts != null)
             {
                 int[] stockParts = stockRig != null ? stockRig.PartLayout : null;
@@ -901,6 +1047,8 @@ namespace SailwindCoop.Sync
 
             if (hasCustomRig)
             {
+                if (exact && !PartChoicesMatch(parts, partLayout, true))
+                    throw new InvalidOperationException("The selected shipyard parts differ from the manifest.");
                 ApplyRigFromConfig(saveable, sails, modRig);
             }
             else if (resetUnspecifiedToDefault && stockRig != null && stockRig.Sails != null && stockRig.Sails.Length > 0)
@@ -908,6 +1056,7 @@ namespace SailwindCoop.Sync
                 ApplyRigFromConfig(saveable, stockRig.Sails, stockRig.ModRig);
             }
 
+            priorOptions?.Accept();
             BoatGenerationBook.Session.Set(boatIndex, Math.Max(1u, generation));
             if (forceRebuild)
             {
@@ -955,10 +1104,10 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static void MarkBootstrapApplied(int cloneSceneIndex, uint generation)
+        public static void MarkBootstrapApplied(int cloneSceneIndex, uint generation, bool deferLiveRigProof = false)
         {
             if (_clones.TryGetValue(cloneSceneIndex, out CloneEntry entry) && entry != null)
-                entry.AppliedGeneration = generation;
+                entry.AppliedGeneration = deferLiveRigProof ? 0u : generation;
             if (cloneSceneIndex > 0 && cloneSceneIndex <= ushort.MaxValue)
                 BoatGenerationBook.Session.Set((ushort)cloneSceneIndex, Math.Max(1u, generation));
         }
@@ -968,11 +1117,15 @@ namespace SailwindCoop.Sync
         /// debug teleport) without rebuilding masts, sails, or custom parts.
         /// </summary>
         internal static void AdvanceAppliedGeneration(int boatIndex, uint generation)
-            => MarkBootstrapApplied(boatIndex, generation);
+        {
+            // Moving a hull proves its pose, not that a failed or deferred fit was installed.
+            bool unproven = _clones.TryGetValue(boatIndex, out var clone) && clone.AppliedGeneration == 0;
+            MarkBootstrapApplied(boatIndex, generation, deferLiveRigProof: unproven);
+        }
 
         public static void ApplyManifestToVanillaVesselIfLoaded(VesselManifestDto manifest)
         {
-            if (manifest == null || manifest.BoatIndex == 0 || manifest.IsDynamicClone)
+            if (manifest == null || manifest.BoatIndex == 0 || manifest.IsDynamicClone || IsStaleRigManifest(manifest))
                 return;
             uint targetGen = Math.Max(1u, manifest.Generation);
             if (GameState.playing && !GameState.currentlyLoading)
@@ -993,7 +1146,10 @@ namespace SailwindCoop.Sync
                         PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
                         if (pb == null || !pb.isHouse)
                         {
-                            ApplyVesselAppearanceAndDamage(
+                            if (RigRetryAfter.TryGetValue(manifest.BoatIndex, out var retry) && Time.unscaledTime < retry) return;
+                            try
+                            {
+                                ApplyVesselAppearanceAndDamage(
                                 so,
                                 manifest.BoatIndex,
                                 targetGen,
@@ -1011,6 +1167,14 @@ namespace SailwindCoop.Sync
                                 hidePurchaseUi: true,
                                 purchasable: pb,
                                 forceRebuild: true);
+                            }
+                            catch (Exception e) when (RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig))
+                            {
+                                RigRetryAfter[manifest.BoatIndex] = Time.unscaledTime + 1f;
+                                Plugin.Logger?.ReportError("[Shipyard] Cannot project vanilla ship " + manifest.BoatIndex, e, ref _rigFaults);
+                                return;
+                            }
+                            RigRetryAfter.Remove(manifest.BoatIndex);
                             bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
                             ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: !anchorSet);
                             if (manifest.Anchor != null)
@@ -1028,7 +1192,9 @@ namespace SailwindCoop.Sync
                     }
                 }
             }
-            BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
+            // Before native load a generation identifies routing, not a proven SE rig.
+            if (!RequiresShipyardProof(manifest.HasCustomRig, manifest.ModRig))
+                BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
         }
 
         private static void ApplyRigFromConfig(SaveableObject clonedSaveable, NetSailConfiguration[] sails, string modRig)

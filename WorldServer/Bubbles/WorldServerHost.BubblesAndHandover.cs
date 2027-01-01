@@ -603,6 +603,7 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in _sessionsByNetId)
                 prevBubblesByNetId[kv.Key] = kv.Value.Routing.BubbleId;
 
+            PruneOrphanedRefitLeases();
             var playerInputs = new List<ClusterPlayerInput>();
             foreach (var s in _sessionsByNetId.Values)
             {
@@ -661,6 +662,7 @@ namespace SailwindCoop.WorldServer
                     VolunteerYield = s.AdminBodyYieldUntil > ClockMs,
                     CanReceiveBodyHandover = s.AdminBodyFlightReceiver && s.Stage==PeerJoinStage.Playing && !s.ScopedResnapshotSent,
                     CannotLead = CannotLeadBubble(s, nowMs),
+                    CanSimulateShipyardRig = ShipyardRigContinuity.HasAdapter(s),
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
                     InShipyardPreview = inShipyardPreview,
@@ -676,6 +678,7 @@ namespace SailwindCoop.WorldServer
                     VesselId = v.VesselId,
                     BoatIndex = v.BoatIndex,
                     OwnerCrewId = v.OwnerCrewId,
+                    HasShipyardRig = ShipyardRigContinuity.HasStoredRig(v),
                     RealPos = v.RealPos,
                     RealVel = v.LinearVel,
                 });
@@ -1608,7 +1611,8 @@ namespace SailwindCoop.WorldServer
 
         private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {
-            if (snapshot == null) return;
+            if (snapshot == null || Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out var required) &&
+                !ShipyardRigContinuity.CanSimulate(session, required)) return;
             if (RequiresScopedAuthorityV1)
             {
                 SendScopedLeasePrepare(session, snapshot, nowMs);

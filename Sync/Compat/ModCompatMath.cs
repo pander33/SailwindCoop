@@ -135,24 +135,42 @@ namespace SailwindCoop.Sync
             }
             return null;
         }
-        /// <summary>The newest version named by the boats' own entries, so that a world last refitted under an
-        /// older version still gets its conversion. Null when boats have sails and none of them an entry: they
-        /// come from a save made without the mod. The installed version when nothing is known.</summary>
-        /// <param name="rigs">Per customized boat: its entry (<c>...|version</c>) and whether it has sails.</param>
+        // Vendor reads both dotted integer fields and their concatenated digits as an Int32.
+        internal static bool IsNativeVersion(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > 32 ||
+                !System.Version.TryParse(value, out var version) || version.Build < 0) return false;
+            foreach (char c in value) if (c != '.' && (c < '0' || c > '9')) return false;
+            return int.TryParse(value.Replace(".", ""), out _);
+        }
+
+        internal static bool TryReadRigVersion(string rig, out string version)
+        {
+            int bar = rig?.LastIndexOf('|') ?? -1;
+            version = bar >= 0 ? rig.Substring(bar + 1) : rig; // vendor also accepts a bare legacy version token
+            return IsNativeVersion(version);
+        }
+
+        // A genuinely mixed native cohort cannot be represented by one SE global migration setting.
+        // Leave the canonical world/slot untouched rather than silently converting the wrong hull.
         public static string Version(IEnumerable<KeyValuePair<string, bool>> rigs, string installed)
         {
-            Version newest = null;
-            bool vanilla = false;
-            foreach (var boat in rigs)
+            string common = null; bool known = false;
+            foreach (var row in rigs)
             {
-                string rig = boat.Key ?? "";
-                if (System.Version.TryParse(rig.Substring(rig.LastIndexOf('|') + 1), out Version made) && made.Build >= 0)
+                if (!TryReadRigVersion(row.Key, out string version))
                 {
-                    if (newest == null || made > newest) newest = made;
+                    if (!string.IsNullOrEmpty(row.Key) && row.Key.IndexOf('|') >= 0)
+                        throw new System.IO.InvalidDataException("Invalid Shipyard Expansion rig version; the original save was not changed.");
+                    if (!row.Value) continue; // untouched factory rig
+                    version = null;          // unversioned native layout
                 }
-                else if (boat.Value) vanilla = true;
+                if (known && !string.Equals(common, version, StringComparison.Ordinal))
+                    throw new System.IO.InvalidDataException("The ships require different Shipyard Expansion save conversions. " +
+                        "Migrate the affected ships together on a separate copy before retrying. Keep the existing world and original save; neither was changed.");
+                common = version; known = true;
             }
-            return newest != null ? newest.ToString() : vanilla ? null : installed;
+            return known ? common : installed;
         }
     }
 

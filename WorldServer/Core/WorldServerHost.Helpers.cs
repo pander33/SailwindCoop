@@ -64,6 +64,7 @@ namespace SailwindCoop.WorldServer
             public long ExpiryLogicMs;
             public Guid VesselId;
             public Guid OwnerCrewId;
+            public uint Generation, HolderSession, Holder, RequesterSession, Requester, RequestId;
         }
 
         private static ulong RefitLeaseKey(uint bubbleId, ushort boatIndex) => ((ulong)bubbleId << 16) | boatIndex;
@@ -89,34 +90,34 @@ namespace SailwindCoop.WorldServer
         {
             if (_authorizedRefitLeases.Count == 0) return;
             long nowMs = CurrentLogicMs();
-            var toRemove = new List<ulong>();
+            List<ulong> toRemove = null;
             foreach (var kv in _authorizedRefitLeases)
             {
                 ushort keyBoat = (ushort)(kv.Key & 0xFFFFUL);
                 if ((boatIndex != 0 && keyBoat == boatIndex) || kv.Value.ExpiryLogicMs < nowMs)
-                    toRemove.Add(kv.Key);
+                    (toRemove ??= new List<ulong>()).Add(kv.Key);
             }
-            for (int i = 0; i < toRemove.Count; i++)
-                _authorizedRefitLeases.Remove(toRemove[i]);
+            if (toRemove != null)
+                for (int i = 0; i < toRemove.Count; i++) CancelRefitLease(toRemove[i]);
         }
 
         private void PruneOrphanedRefitLeases()
         {
             if (_authorizedRefitLeases.Count == 0) return;
             long nowMs = CurrentLogicMs();
-            var toRemove = new List<ulong>();
+            List<ulong> toRemove = null;
             foreach (var kv in _authorizedRefitLeases)
             {
-                if (kv.Value.ExpiryLogicMs < nowMs ||
-                    !Database.Vessels.TryGetValue(kv.Value.VesselId, out VesselRecord vr) ||
+                if (kv.Value.ExpiryLogicMs < nowMs || !_sessionsById.ContainsKey(kv.Value.HolderSession) ||
+                    !_sessionsById.ContainsKey(kv.Value.RequesterSession) || !Database.Vessels.TryGetValue(kv.Value.VesselId, out VesselRecord vr) ||
                     vr == null ||
                     vr.OwnerCrewId != kv.Value.OwnerCrewId)
                 {
-                    toRemove.Add(kv.Key);
+                    (toRemove ??= new List<ulong>()).Add(kv.Key);
                 }
             }
-            for (int i = 0; i < toRemove.Count; i++)
-                _authorizedRefitLeases.Remove(toRemove[i]);
+            if (toRemove != null)
+                for (int i = 0; i < toRemove.Count; i++) CancelRefitLease(toRemove[i]);
         }
 
         private PauseStateMsg BuildPauseStateMsg() => new PauseStateMsg

@@ -253,6 +253,33 @@ namespace SailwindCoop.Sync
         public string CacheRootDir => Path.Combine(Paths.BepInExRootPath, "cache", "SailwindCoop", "templates");
         public bool TemplateReady => _cachedTemplateBytes != null;
         public bool BootstrapReady { get; private set; }
+        private byte[] _shipyardProofTemplate;
+        private ShipyardRigGeneration.Baseline _shipyardProof;
+
+        // Used before a native payment. The template is immutable and checked once, including for
+        // same-scene Embedded/fast reconnect, where cold synthesis was intentionally skipped.
+        internal bool BlocksLegacyShipyardRefit(ushort targetIndex, uint expectedGeneration,
+            IEnumerable<VesselManifestDto> current, RefitBody order)
+        {
+            if (order == null || current == null) return false;
+            if (!ReferenceEquals(_shipyardProofTemplate, _cachedTemplateBytes))
+            {
+                _shipyardProof = ShipyardRigGeneration.ReadPublicBaseline(_cachedTemplateBytes);
+                _shipyardProofTemplate = _cachedTemplateBytes;
+            }
+            VesselRecord target = null;
+            var fleet = new List<VesselRecord>();
+            foreach (var row in current)
+            {
+                if (row == null || row.IsDynamicClone || row.VesselId == Guid.Empty) continue;
+                var hull = new VesselRecord { VesselId = row.VesselId, BoatIndex = row.BoatIndex,
+                    PrefabIndex = row.PrefabIndex, Generation = row.Generation, HasCustomRig = row.HasCustomRig,
+                    PartLayout = row.PartLayout, Sails = row.Sails, ModRig = row.ModRig };
+                fleet.Add(hull);
+                if (row.BoatIndex == targetIndex && row.Generation == expectedGeneration) target = hull;
+            }
+            return target != null && !ShipyardRigGeneration.CanProjectRefit(_shipyardProof, fleet, target, order);
+        }
         public JoinBootstrapData LastBootstrap { get; private set; }
         internal Func<JoinBootstrapData, string> NativeProjectionError;
         private List<ItemRecord> _deferredSceneItems;
@@ -906,7 +933,7 @@ namespace SailwindCoop.Sync
             => SynthesizeSaveContainerCore(DeserializeOrCreateTemplate(templateBytes), bootstrap, deferredSceneItems, true);
 
         private static SaveContainer SynthesizeSaveContainerCore(SaveContainer container, JoinBootstrapData bootstrap,
-            List<ItemRecord> deferredSceneItems, bool coldJoin)
+            List<ItemRecord> deferredSceneItems, bool coldJoin, Dictionary<string,string> importedSource = null)
         {
             if (bootstrap == null) return container;
             if (coldJoin) StripOldHammockTemplateState(container);
@@ -921,7 +948,7 @@ namespace SailwindCoop.Sync
             container.modData.Remove(TradeWorldIdentity.SaveKey);
             if (tradeWorld != Guid.Empty)
                 container.modData[TradeWorldIdentity.SaveKey] = tradeWorld.ToString("N");
-            ShipyardExpansionRig.StampSave(container.modData, bootstrap.Vessels);
+            var keepNativeParts = ShipyardExpansionRig.StampSave(container, bootstrap.Vessels, coldJoin, importedSource);
 
             container.day = bootstrap.GameDay;
             container.time = bootstrap.TimeOfDay;
@@ -965,7 +992,7 @@ namespace SailwindCoop.Sync
                 : (portIdx >= -1 && portIdx <= 63 ? portIdx : -1);
 
             var vesselSceneMap = new Dictionary<Guid, int>();
-            ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap, coldJoin);
+            ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap, coldJoin, keepNativeParts);
             // Only the transient join image: a belt record can still point at last
             // week's pickup coordinates. Native distance culling caches its first
             // reading before PutInInventory runs, even if the slot later succeeds.
@@ -1529,7 +1556,7 @@ namespace SailwindCoop.Sync
             // The synthesized savedPrefabs are rebuilt from the checkpoint. Keep the
             // original native identities as independent evidence against a reused ID.
             var originalPrefabs = container.savedPrefabs;
-            container = SynthesizeSaveContainerCore(container, filtered, null, false);
+            container = SynthesizeSaveContainerCore(container, filtered, null, false, importedModData);
             container.currencyRates = VanillaExportState.ExportCurrencyRates(authoritativeRates, importedCurrencyRates, container.currencyRates);
             // The vanilla market snapshot changes throughout a session while the
             // profile-side FX may still be the original import. Prefer current FX.
@@ -1543,7 +1570,7 @@ namespace SailwindCoop.Sync
                     if (string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal) ||
                         string.Equals(kv.Key, TradeWorldIdentity.SaveKey, StringComparison.Ordinal) ||
                         string.Equals(kv.Key, LocalSaveState.LiveHostSessionModKey, StringComparison.Ordinal) ||
-                        kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal))
+                        ShipyardNativeSchema.IsManaged(kv.Key))
                         continue;
                     if (!container.modData.ContainsKey(kv.Key)) container.modData[kv.Key] = kv.Value;
                 }
@@ -1827,7 +1854,8 @@ namespace SailwindCoop.Sync
                         vessel.RealPos, vessel.Rot, suppressDefaultSails: vessel.HasCustomRig) ||
                     !DynamicBoatCloneManager.OwnsRoot(vessel.BoatIndex, SaveLoadManager.instance.GetObject(vessel.BoatIndex)))
                     return false;
-                DynamicBoatCloneManager.MarkBootstrapApplied(vessel.BoatIndex, vessel.Generation);
+                DynamicBoatCloneManager.MarkBootstrapApplied(vessel.BoatIndex, vessel.Generation,
+                    deferLiveRigProof: DynamicBoatCloneManager.RequiresShipyardProof(vessel.HasCustomRig, vessel.ModRig));
                 return true;
             }
             catch (Exception ex)
@@ -1903,19 +1931,21 @@ namespace SailwindCoop.Sync
 
         // Loading reads parts and colours by fixed index. A joining client's transient save is completed from its
         // own hull; an export keeps the recorded values, which HostedSlotVerifier compares with the world.
-        internal static List<int> MergePartOptions(IList<int> recorded, List<int> own, bool joining)
+        internal static List<int> MergePartOptions(IList<int> recorded, List<int> own, bool joining, bool preserveNativeOrder)
         {
             var options = recorded != null ? new List<int>(recorded) : new List<int>();
-            if (own == null || !joining && options.Count > 0) return options;
+            if (preserveNativeOrder || own == null || !joining && options.Count > 0) return options;
             if (options.Count > own.Count) options.RemoveRange(own.Count, options.Count - own.Count);
             for (int i = options.Count; i < own.Count; i++) options.Add(own[i]);
             return options;
         }
 
         private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx,
-            Dictionary<string, string> modData, bool joining)
+            Dictionary<string, string> modData, bool joining, bool keepNativePartOrder)
         {
             if (obj == null || vr == null) return;
+            // The template may contain a sold ship's entry at this scene index.
+            modData?.Remove("SEboatSails." + sceneIdx);
             bool hasParts = vr.PartLayout != null && vr.PartLayout.Length > 0;
             bool hasColors = vr.HullColors != null && vr.HullColors.Length > 0;
             if (obj.customization == null)
@@ -1931,7 +1961,7 @@ namespace SailwindCoop.Sync
 
             // Shipyard Expansion's ConvertSave precedes CleanLoad and indexes the hull's parts too.
             data.partActiveOptions = MergePartOptions(hasParts ? vr.PartLayout : (IList<int>)data.partActiveOptions,
-                TryReadOwnPartOptions(sceneIdx), joining);
+                keepNativePartOrder ? null : TryReadOwnPartOptions(sceneIdx), joining, keepNativePartOrder);
             if (hasColors) data.customColors = (int[])vr.HullColors.Clone();
             // Native BoatCustomColors.LoadColors reads all five entries unconditionally.
             if (joining && data.customColors != null && data.customColors.Length < 5)
@@ -1974,7 +2004,7 @@ namespace SailwindCoop.Sync
             JoinBootstrapData bootstrap,
             PlayerRecord player,
             Dictionary<Guid, int> vesselSceneMap,
-            bool joining)
+            bool joining, HashSet<int> keepNativeParts)
         {
             if (container.savedObjects == null)
                 container.savedObjects = new List<SaveObjectData>();
@@ -2037,7 +2067,7 @@ namespace SailwindCoop.Sync
                     obj.extraValue = vr.WaterLevel;
                     obj.extraValue1 = vr.HullDamage;
                     obj.extraValue2 = vr.Oakum;
-                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex, container.modData, joining);
+                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex, container.modData, joining, keepNativeParts?.Contains(obj.sceneIndex) == true);
                     vesselSceneMap[vr.VesselId] = obj.sceneIndex;
                 }
                 else
@@ -2059,7 +2089,7 @@ namespace SailwindCoop.Sync
                             null,
                             null,
                             null);
-                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx, container.modData, joining);
+                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx, container.modData, joining, keepNativeParts?.Contains(sceneIdx) == true);
                         container.savedObjects.Add(created);
                         usedObjs.Add(created);
                         vesselSceneMap[vr.VesselId] = sceneIdx;
@@ -2372,7 +2402,9 @@ namespace SailwindCoop.Sync
             }
             catch { }
 
-            return EnsureLoadSafeFields(captured ?? CreateBlankSaveContainer());
+            var localDonor = EnsureLoadSafeFields(captured ?? CreateBlankSaveContainer());
+            ShipyardNativeSchema.MarkLocalDonor(localDonor);
+            return localDonor;
         }
 
         private static SaveContainer CreateBlankSaveContainer()
@@ -2575,6 +2607,7 @@ namespace SailwindCoop.Sync
             _expectedPlayerId = Guid.Empty;
             _bootstrapSessionId = 0UL;
             _largeWorldBootstrap = false;
+            _shipyardProofTemplate = null; _shipyardProof = null;
             _bootstrapBaselineTick = 0L;
             _cachedTemplateBytes = null;
             _bootstrapRawBytes = 0;

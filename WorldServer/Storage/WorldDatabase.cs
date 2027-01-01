@@ -1672,8 +1672,24 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // One representability contract for trusted/native import, detached import and checkpoint writing.
+        // Readers may inspect a bounded diagnostic projection; publication must never silently use that projection.
+        internal static string VesselRigProblem(int scene, int parts, int colors, int sails, string modRig)
+        {
+            string reason = parts > VesselManifestDto.MaxParts ? parts + " part selections (limit " + VesselManifestDto.MaxParts + ")" :
+                colors > VesselManifestDto.MaxColors ? colors + " colors (limit " + VesselManifestDto.MaxColors + ")" :
+                sails > VesselManifestDto.MaxSails ? sails + " sails (limit " + VesselManifestDto.MaxSails + ")" :
+                modRig != null && modRig.Length > RefitBody.MaxModRigChars ? modRig.Length + " mod rig characters (limit " + RefitBody.MaxModRigChars + ")" : null;
+            return reason == null ? null : "Ship #" + scene + " has " + reason + "; the complete rig cannot be represented.";
+        }
+
         internal static void WriteVessel(BinaryWriter bw, VesselRecord v, int version = CurrentSchemaVersion)
         {
+            string problem = VesselRigProblem(v.BoatIndex, v.PartLayout?.Length ?? 0, v.HullColors?.Length ?? 0,
+                v.Sails?.Length ?? 0, v.ModRig);
+            if (problem != null) throw new InvalidDataException(problem);
+            if (version >= 3 && v.Sails != null && Array.Exists(v.Sails, s => s == null))
+                throw new InvalidDataException("Ship #" + v.BoatIndex + " has an unreadable sail.");
             WriteGuid(bw, v.VesselId);
             bw.Write(v.BoatIndex);
             bw.Write(v.Generation);
@@ -1716,12 +1732,12 @@ namespace SailwindCoop.WorldServer
             bw.Write(v.Oakum);
 
             int[] parts = v.PartLayout ?? Array.Empty<int>();
-            int partCount = Math.Min(parts.Length, VesselManifestDto.MaxParts);
+            int partCount = parts.Length;
             bw.Write(partCount);
             for (int i = 0; i < partCount; i++) bw.Write(parts[i]);
 
             int[] colors = v.HullColors ?? Array.Empty<int>();
-            int colorCount = Math.Min(colors.Length, VesselManifestDto.MaxColors);
+            int colorCount = colors.Length;
             bw.Write(colorCount);
             for (int i = 0; i < colorCount; i++) bw.Write(colors[i]);
 
@@ -1740,11 +1756,11 @@ namespace SailwindCoop.WorldServer
                 bw.Write(v.StarterSetPending);
                 bw.Write(v.HasCustomRig);
                 NetSailConfiguration[] sails = v.Sails ?? Array.Empty<NetSailConfiguration>();
-                int sailCount = Math.Min(sails.Length, VesselManifestDto.MaxSails);
+                int sailCount = sails.Length;
                 bw.Write(sailCount);
                 for (int i = 0; i < sailCount; i++)
                 {
-                    NetSailConfiguration sc = sails[i] ?? new NetSailConfiguration();
+                    NetSailConfiguration sc = sails[i];
                     bw.Write(sc.Prefab);
                     bw.Write(sc.Mast);
                     bw.Write(sc.Color);
@@ -1766,6 +1782,21 @@ namespace SailwindCoop.WorldServer
                 bw.Write(v.StoredAtUtcMs);
                 if (version >= 5) bw.Write(v.PrivateControls);
             }
+        }
+
+        // Distinguish an intact, authored rig that this format cannot represent from corrupt/truncated storage.
+        // The checkpoint chooser must not quietly select earlier progress in the former case.
+        internal sealed class UnsupportedVesselRigException : IOException
+        {
+            internal UnsupportedVesselRigException(string reason) : base(reason) { }
+        }
+
+        private static int ReadRigCount(BinaryReader reader, int max, int minWidth, int scene, string dimension)
+        {
+            int count = ReadCheckedCount(reader, int.MaxValue, minWidth);
+            if (count > max) throw new UnsupportedVesselRigException("Ship #" + scene + " has " + count + " " + dimension +
+                " (limit " + max + "). The selected checkpoint requires a reader that supports its full rig.");
+            return count;
         }
 
         internal static VesselRecord ReadVessel(BinaryReader br, int version = CurrentSchemaVersion)
@@ -1816,11 +1847,11 @@ namespace SailwindCoop.WorldServer
             v.WaterLevel = br.ReadSingle();
             v.Oakum = br.ReadSingle();
 
-            int pCount = ReadCheckedCount(br, 1024, 4);
+            int pCount = ReadRigCount(br, VesselManifestDto.MaxParts, 4, v.BoatIndex, "parts");
             v.PartLayout = pCount == 0 ? Array.Empty<int>() : new int[pCount];
             for (int i = 0; i < pCount; i++) v.PartLayout[i] = br.ReadInt32();
 
-            int cCount = ReadCheckedCount(br, 1024, 4);
+            int cCount = ReadRigCount(br, VesselManifestDto.MaxColors, 4, v.BoatIndex, "colors");
             v.HullColors = cCount == 0 ? Array.Empty<int>() : new int[cCount];
             for (int i = 0; i < cCount; i++) v.HullColors[i] = br.ReadInt32();
 
@@ -1840,7 +1871,7 @@ namespace SailwindCoop.WorldServer
                 v.PurchasePriceGold = br.ReadInt32();
                 v.StarterSetPending = br.ReadBoolean();
                 v.HasCustomRig = br.ReadBoolean();
-                int sCount = ReadCheckedCount(br, VesselManifestDto.MaxSails, 36);
+                int sCount = ReadRigCount(br, VesselManifestDto.MaxSails, 36, v.BoatIndex, "sails");
                 v.Sails = sCount == 0 ? Array.Empty<NetSailConfiguration>() : new NetSailConfiguration[sCount];
                 for (int i = 0; i < sCount; i++)
                 {
@@ -1859,7 +1890,7 @@ namespace SailwindCoop.WorldServer
                 }
                 v.ModRig = br.ReadString();
                 if (v.ModRig.Length > RefitBody.MaxModRigChars)
-                    v.ModRig = "";
+                    throw new UnsupportedVesselRigException("Ship #" + v.BoatIndex + " has oversized mod rig metadata.");
             }
             if (version >= 4)
             {

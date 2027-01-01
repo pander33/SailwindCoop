@@ -33,12 +33,14 @@ namespace SailwindCoop.WorldServer
         public bool DegradedHost;
         public bool SettlingAfterJoin;
         public bool InShipyardPreview;
+        internal bool CanSimulateShipyardRig;
     }
 
     public struct ClusterVesselInput
     {
         public Guid VesselId;
         public ushort BoatIndex;
+        internal bool HasShipyardRig;
         public Guid OwnerCrewId;
         public Vector3 RealPos;
         public Vector3 RealVel;
@@ -461,8 +463,10 @@ namespace SailwindCoop.WorldServer
 
                 // Count crew-owned ships per crew in this bubble
                 var crewShipCounts = new Dictionary<Guid, int>();
+                bool needsShipyard = false;
                 for (int vi = 0; vi < cv.Count; vi++)
                 {
+                    needsShipyard |= vessels[cv[vi]].HasShipyardRig;
                     Guid crew = vessels[cv[vi]].OwnerCrewId;
                     if (crew != Guid.Empty)
                     {
@@ -472,14 +476,23 @@ namespace SailwindCoop.WorldServer
                 }
 
                 uint prevLeader = prevBubble != null ? prevBubble.LeaderNetId : 0u;
+                // If a first extended rig appeared after a vanilla player's admission, keep that
+                // player in the bubble but prefer an eligible peer who can load the entire rig.
+                bool readyShipyard = false;
+                for (int pi = 0; needsShipyard && !readyShipyard && pi < cp.Count; pi++)
+                {
+                    ClusterPlayerInput p = players[cp[pi]];
+                    readyShipyard = p.CanSimulateShipyardRig && !p.CannotLead && !p.IsLoadingOrTeleporting;
+                }
                 bool anyYield=false, readyReplacement=false;
                 var candidates = new List<LeaderCandidate>(cp.Count);
                 for (int pi = 0; pi < cp.Count; pi++)
                 {
                     ClusterPlayerInput p = players[cp[pi]];
                     int ownedCount = p.CrewId != Guid.Empty && crewShipCounts.TryGetValue(p.CrewId, out int cnt) ? cnt : 0;
+                    bool cannotLead = p.CannotLead || readyShipyard && !p.CanSimulateShipyardRig;
                     anyYield |= p.VolunteerYield;
-                    readyReplacement |= p.CanReceiveBodyHandover && !p.VolunteerYield && !p.CannotLead && !p.IsLoadingOrTeleporting && !p.DegradedHost;
+                    readyReplacement |= p.CanReceiveBodyHandover && !p.VolunteerYield && !cannotLead && !p.IsLoadingOrTeleporting && !p.DegradedHost;
                     candidates.Add(new LeaderCandidate
                     {
                         NetId = p.NetId,
@@ -491,7 +504,7 @@ namespace SailwindCoop.WorldServer
                         OwnedVesselsInBubble = ownedCount,
                         IsCurrentLeader = prevLeader == p.NetId && !forceFailoverTick,
                         IsLoadingOrTeleporting = p.IsLoadingOrTeleporting,
-                        CannotLead = p.CannotLead,
+                        CannotLead = cannotLead,
                         DegradedHost = p.DegradedHost,
                         SettlingAfterJoin = p.SettlingAfterJoin,
                         InShipyardPreview = p.InShipyardPreview,

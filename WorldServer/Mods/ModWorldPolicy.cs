@@ -175,6 +175,8 @@ namespace SailwindCoop.WorldServer
                 NegotiatedModApiEntry entry = row == null ? null : Array.Find(negotiated ?? Array.Empty<NegotiatedModApiEntry>(), e => e != null && e.ModId == row.ModId);
                 if (entry != null) byGuid[ModIdHasher.NormalizeGuid(row.ModGuid)] = ModWorldPolicy.StatusFromFlags(entry.NegotiatedFlags);
             }
+            if (ShipyardRigContinuity.WorldNeedsAdapter(_db))
+                byGuid[ModCapabilityMap.ShipyardExpansionGuid] = ModWorldStatus.Required;
             var rows = new List<KeyValuePair<string, ModWorldStatus>>();
             foreach (ModWorldStatus wanted in new[] { ModWorldStatus.Inactive, ModWorldStatus.Required })
                 foreach (var kv in byGuid)

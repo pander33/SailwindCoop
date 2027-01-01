@@ -184,7 +184,8 @@ internal static partial class Program
             void Grant(string name, bool continuation)
             {
                 object ack = Activator.CreateInstance(ackType);
-                ackType.GetField("EffectiveModFeatures").SetValue(ack, Mask(name) | Mask("EoMarketContinuation124"));
+                var receiptOffer = (ulong)Get("Net.HelloExtMsg").GetField("LegacyRefitReceiptOffer", Static).GetRawConstantValue();
+                ackType.GetField("EffectiveModFeatures").SetValue(ack, Mask(name) | Mask("EoMarketContinuation124") | receiptOffer);
                 uint market = Convert.ToUInt32(Enum.Parse(Get("Net.HelloExtServerFlags"), "EoMarketSettings"));
                 ackType.GetField("ServerFlags").SetValue(ack, continuation ? market : 0u);
                 applyGrant.Invoke(session, new[] { ack });
@@ -197,7 +198,8 @@ internal static partial class Program
                 state.SetValue(session, Enum.Parse(state.PropertyType, "Handshaking"));
                 Assert(!Has("SharedMarkets"), "a fresh connection has no feature grant");
                 Grant("SharedMarkets", true);
-                Assert(Has("SharedMarkets") && Has("EoMarketContinuation124") && !Has("ShipyardExpansion"),
+                Assert(Has("SharedMarkets") && Has("EoMarketContinuation124") && !Has("ShipyardExpansion") &&
+                    Convert.ToUInt64(features.GetValue(session)) == (Mask("SharedMarkets") | Mask("EoMarketContinuation124")),
                     "the active WorldServer grant reaches the existing gameplay reader");
                 var roster = Activator.CreateInstance(rosterType);
                 var online = Get("Net.OnlinePlayerEntryDto");
@@ -221,7 +223,8 @@ internal static partial class Program
                     Convert.ToUInt64(features.GetValue(session)) == 0 && clientType.GetProperty("LatestCrewRoster").GetValue(session) == null && Name() == "Player #23",
                     "before the next grant neither a previous session's capabilities nor its crew roster may survive");
                 Grant("ShipyardExpansion", false);
-                Assert(!Has("SharedMarkets") && !Has("EoMarketContinuation124") && Has("ShipyardExpansion"),
+                Assert(!Has("SharedMarkets") && !Has("EoMarketContinuation124") && Has("ShipyardExpansion") &&
+                    Convert.ToUInt64(features.GetValue(session)) == Mask("ShipyardExpansion"),
                     "only the second grant applies; market continuation still requires the current server flag");
                 clientType.GetMethod("Stop", Instance).Invoke(session, new object[] { "smoke", false, true });
                 Assert(state.GetValue(session).ToString() == "Idle" && Convert.ToUInt64(features.GetValue(session)) == 0 &&

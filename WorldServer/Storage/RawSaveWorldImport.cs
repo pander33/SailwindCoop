@@ -29,6 +29,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!VanillaSaveImporter.TryImportToDatabase(_save, worldId, out var db, out var parsed, out string error))
                 throw new InvalidDataException("The save cannot be imported: " + error);
+            ShipyardRigGeneration.RequireRawRepresentable(db, parsed);
             FleetWarning = parsed.FleetWarning;
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             db.WorldEpoch = 1UL;

@@ -441,6 +441,7 @@ namespace SailwindCoop.Net
     /// </summary>
     public static class ModCapabilityMap
     {
+        internal const string ShipyardExpansionGuid = "com.nandbrew.shipyardexpansion";
         internal const string HelmVrGuid = "com.skeptic043.sailwind.helmvr";
         internal const string LegacyHelmVrGuid = "com.sailwind.helmvr";
 
@@ -448,7 +449,7 @@ namespace SailwindCoop.Net
             new Dictionary<string, ModFeatures>(StringComparer.OrdinalIgnoreCase)
             {
                 { "DogEggz.EconomyOverhaul", ModFeatures.EconomyOverhaul },
-                { "com.nandbrew.shipyardexpansion", ModFeatures.ShipyardExpansion },
+                { ShipyardExpansionGuid, ModFeatures.ShipyardExpansion },
                 { "com.raddude.hookshangmore", ModFeatures.HooksHangMore },
                 { "kap.saildamage", ModFeatures.SailDamage },
                 { "com.roy.furstmate", ModFeatures.FurstMate },

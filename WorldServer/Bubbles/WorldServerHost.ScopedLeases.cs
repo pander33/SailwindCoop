@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
                 vessel.AssignedBubbleId != bubble.BubbleId || bubble.LeaderNetId == 0u ||
                 !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var holder))
                 return false;
-            return holder.Stage == PeerJoinStage.Playing && holder.ScopedGrantSent &&
+            return ShipyardRigContinuity.CanSimulate(holder, vessel) && holder.Stage == PeerJoinStage.Playing && holder.ScopedGrantSent &&
                 holder.Routing.IsBubbleLeader && holder.Routing.BubbleId == lease.Bubble &&
                 holder.Routing.BubbleEpoch == lease.Epoch && holder.ScopedJoin.Equals(lease.Holder);
         }
@@ -31,7 +31,8 @@ namespace SailwindCoop.WorldServer
         internal bool CanPublishScopedVessel(WorldClientSession s, ushort boat)
         {
             if (BlocksPaidVesselWriter(boat)) return false;
-            if (!RequiresScopedAuthorityV1) return true;
+            if (!RequiresScopedAuthorityV1)
+                return !Database.TryGetVesselByBoatIndex(boat, out var legacy) || ShipyardRigContinuity.CanSimulate(s, legacy);
             return s.ScopedGrantSent && !Handovers.HasActiveHandover(boat) &&
                 Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out var bubble) &&
                 bubble.LeaderNetId == s.NetId && bubble.SimulatedBoatIndices.Contains(boat) &&
@@ -315,7 +316,7 @@ namespace SailwindCoop.WorldServer
                 pending.ScopedRetired || !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready) ||
                 CurrentLogicMs() - pending.SnapshotAtMs >= HandoverCoordinator.ScopedPrepareTimeoutMs ||
                 !Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
-                vessel.VesselId != ready.Vessel || vessel.Generation != ready.Generation ||
+                !ShipyardRigContinuity.CanSimulate(s, vessel) || vessel.VesselId != ready.Vessel || vessel.Generation != ready.Generation ||
                 vessel.AssignedBubbleId != ready.Bubble ||
                 s.Routing.BubbleId != ready.Bubble || s.Routing.BubbleEpoch != ready.Epoch ||
                 !Clusterer.CurrentBubbles.TryGetValue(ready.Bubble, out var bubble) ||
@@ -537,7 +538,8 @@ namespace SailwindCoop.WorldServer
         {
             foreach (uint netId in bubble.MemberNetIds)
                 if (netId != current.NetId && (excluded == null || !excluded.Contains(netId)) &&
-                    _sessionsByNetId.TryGetValue(netId, out var member) && CanTakeOverBubble(member, nowMs) &&
+                    _sessionsByNetId.TryGetValue(netId, out var member) && ShipyardRigContinuity.CanSimulate(member, vessel) &&
+                    CanTakeOverBubble(member, nowMs) &&
                     !(allowRecovered ? member.IsScopedBoatBackedOff(vessel, nowMs) : member.HasFailedScopedBoat(vessel)))
                     return true;
             return false;

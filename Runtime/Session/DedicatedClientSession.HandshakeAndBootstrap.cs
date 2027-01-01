@@ -646,6 +646,7 @@ namespace SailwindCoop.Runtime
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 _offeredLargeWorldBootstrap = (ack.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0;
                 _offeredAtomicMissionOffice = (ack.EffectiveModFeatures & HelloExtMsg.AtomicMissionOfficeOffer) != 0;
+                _offeredLegacyRefitReceipts=HelloExtMsg.HasLegacyRefitReceipts(ack.EffectiveModFeatures);
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
                 _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
                 _offeredAdminWorkbenchV1 = ack.AdminWorkbenchV1;
@@ -974,6 +975,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             SupportsAtomicNativeShipyard = ack.AtomicNativeShipyardV1;
+            SupportsLegacyRefitReceipts=_offeredLegacyRefitReceipts && HelloExtMsg.HasLegacyRefitReceipts(ack.EffectiveModFeatures);
             _nativeShipyardLeaseContinuity = ack.NativeShipyardLeaseContinuity;
             SupportsDedicatedCaulk = BoatDamagePatches.DedicatedCaulkReady && ack.DedicatedCaulkV1 &&
                 NativeSailwindBuild.CaulkCatalogIdentity.Length != 0;
@@ -1048,7 +1050,7 @@ namespace SailwindCoop.Runtime
 
         private void ApplyWorldServerModGrant(HelloExtAckMsg grant)
         {
-            EffectiveModFeatures = (ModFeatures)(grant.EffectiveModFeatures & ~HelloExtMsg.LargeWorldOffer);
+            EffectiveModFeatures = (ModFeatures)(grant.EffectiveModFeatures & ~(HelloExtMsg.LargeWorldOffer | HelloExtMsg.LegacyRefitReceiptOffer));
             if ((grant.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) == 0)
                 EffectiveModFeatures &= ~ModFeatures.EoMarketContinuation124;
         }

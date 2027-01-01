@@ -283,6 +283,9 @@ internal static partial class Program
         Test("Mod API permissions distinguish Solo and retained WorldServer without Classic", VerifyM2ModApiContext);
         Test("Native interactions, orb carry and Crest prewarm share the WorldServer session clock", VerifyM2WorldInteractionClocks);
         Test("Distant boat activity uses the current WorldServer pose route", VerifyM2BoatAuthorityRoute);
+        Test("Shipyard handover checks every installed sail and optional mast", VerifyShipyardHandoverRows);
+        Test("Shipyard handover gates cold wake, ready, resend and grant on the actual rig", VerifyShipyardHandoverFences);
+        Test("Shipyard handover rejects past manifests and requires an exact scoped lease", VerifyShipyardManifestOrder);
         Test("Shipyard composition keeps refits and paid ownership on the WorldServer route", VerifyM2ShipyardComposition);
         Test("Economy Overhaul rentals run in solo and are refused in a server world", VerifyNativeRentalGuards);
         RunScrambledMapFiles();
@@ -513,6 +516,16 @@ internal static partial class Program
             try { Test("Private Unity owner key refusal and exact candidate retirement", () => VerifyEmbeddedUnityOwnerPreparation(root)); }
             finally { Directory.Delete(root, true); }
             Console.WriteLine("Embedded Unity owner preparation: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--shipyard-native-import-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-shipyard-import-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try { Test("Shipyard native limits and mixed native migration after checkpoint reopen", () =>
+                WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, root, rigOnly: true))); }
+            finally { Directory.Delete(root, true); }
+            Console.WriteLine("Shipyard native import: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--native-owner-dto-only"))
@@ -4599,9 +4612,10 @@ internal static partial class Program
     {
         var type = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer");
         var entry = type.Methods.Single(m => m.Name == "SynthesizeSaveContainer" && m.Parameters.Count == 3);
-        var core = type.Methods.Single(m => m.Name == "SynthesizeSaveContainerCore" && m.Parameters.Count == 4);
+        var core = type.Methods.Single(m => m.Name == "SynthesizeSaveContainerCore" && m.Parameters.Count == 5);
         Assert(entry.Body.Instructions.Any(i => i.Operand is MethodReference r && r.FullName == core.FullName &&
-               i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1), "cold join must call the shared save synthesizer in cold mode");
+               i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldnull &&
+               i.Previous.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1), "cold join must call the shared save synthesizer in cold mode");
         return core;
     }
 

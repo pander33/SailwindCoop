@@ -18,6 +18,7 @@ internal static class ModCompatTests
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
+        ShipyardRefitProofTests.Run(test, assert);
         CustomPaintingsCacheTests.Run(test, assert);
         Program.RunKeepsakesHeldScalarTests(test, assert);
         ItemSync.TestGalleyHandScope(test, assert);
@@ -442,9 +443,16 @@ internal static class ModCompatTests
 
             assert(Version() == "0.13.1",
                 "stock boats must not be converted");
-            assert(Version(Ship("0(3,1,1,0,False,x])|0.13.1"), Ship("")) == "0.13.1", "a boat refitted with the mod must not be converted again");
-            assert(Version(Ship("|0.12.2"), Ship("|0.9.4")) == "0.12.2", "boats of an older mod version lose their conversion");
-            assert(Version(Ship("|0.9.4"), Ship("|0.12.2")) == "0.12.2", "the newest version must win in any order");
+            void Unsafe(params KeyValuePair<string, bool>[] rows)
+            {
+                try { Version(rows); }
+                catch (InvalidDataException e) when (e.Message.Contains("Shipyard Expansion")) { return; }
+                throw new Exception("Mixed native rig generations silently stamped a single version.");
+            }
+            assert(Version(Ship("0(3,1,1,0,False,x])|0.13.1")) == "0.13.1", "a modern boat must not be converted again");
+            Unsafe(Ship("|0.12.2"), Ship("|0.9.4")); Unsafe(Ship("|0.9.4"), Ship("|0.12.2"));
+            Unsafe(Ship(""), Ship("|0.13.1"));
+            assert(Version(Ship("0.12.2")) == "0.12.2", "a bare legacy version token was mistaken for a vanilla layout");
             assert(Version(Ship("")) == null && Version(Ship("0(3,1,1,0])")) == null, "a save made without the mod loses its conversion");
             assert(Version(Ship("", sails: false)) == "0.13.1", "a bare boat says nothing about the save");
 

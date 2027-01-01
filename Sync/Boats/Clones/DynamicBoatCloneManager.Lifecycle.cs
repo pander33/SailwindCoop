@@ -1130,6 +1130,7 @@ namespace SailwindCoop.Sync
             }
 
             _clones.Clear();
+            RigRetryAfter.Clear();
             _nextOverflowChildSlot = OverflowChildSlotStart;
             PruneHorizonSwitcher(removedHorizons);
             // A clone may have occupied the original bollards until its destruction.

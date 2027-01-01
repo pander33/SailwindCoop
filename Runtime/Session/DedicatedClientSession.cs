@@ -202,6 +202,8 @@ namespace SailwindCoop.Runtime
         private bool _offeredAtomicMissionOffice;
         internal bool SupportsAtomicMissionOffice => SupportsCanonicalMissionAcceptV1 && _offeredAtomicMissionOffice;
         internal bool SupportsAtomicNativeShipyard { get; private set; }
+        internal bool SupportsLegacyRefitReceipts { get; private set; }
+        private bool _offeredLegacyRefitReceipts;
         private bool _offeredAtomicNativeShipyard, _offeredNativeShipyardLeaseContinuity;
         private bool _nativeShipyardLeaseContinuity;
         internal bool SupportsDedicatedCaulk { get; private set; }

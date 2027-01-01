@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
         internal int SerializedMastSlots = -1;
         internal bool HasSerializedPartOptions, HasSerializedHullColors;
         internal int SerializedSailCount = -1;
+        internal int SerializedPartCount = -1;
         internal bool HasExactNativeSails;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
@@ -455,6 +456,20 @@ namespace SailwindCoop.WorldServer
             if (error != null) return false;
             ReadFleet(parsed, out FleetLayout fleet);
             parsed.FleetWarning = fleet.Warning;
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                if (!fleet.Owned[i]) continue;
+                var hull = parsed.Objects[i];
+                error = WorldDatabase.VesselRigProblem(hull.SceneIndex, Math.Max(hull.PartLayout.Length, hull.SerializedPartCount), hull.HullColors.Length,
+                    hull.SerializedSailCount, hull.ModRig);
+                if (error == null && hull.HasSerializedPartOptions && hull.SerializedPartCount != hull.PartLayout.Length)
+                    error = "Ship #" + hull.SceneIndex + " has an unreadable part layout; no world was imported.";
+                if (error == null && hull.HasSailsList && hull.SerializedSailCount != hull.Sails.Length)
+                    error = "Ship #" + hull.SceneIndex + " has an unreadable sail list; no world was imported.";
+                if (error == null && !hull.HasCustomization && !string.IsNullOrEmpty(hull.ModRig))
+                    error = "Ship #" + hull.SceneIndex + " has mod rig metadata without native customization; no world was imported.";
+                if (error != null) return false;
+            }
 
             db = WorldDatabase.CreateDefault(worldId);
             db.IsNewWorld = false;
@@ -790,12 +805,15 @@ namespace SailwindCoop.WorldServer
                     int serializedMastSlots = -1, serializedSailCount = -1;
                     bool exactSails = false;
                     bool hasPartOptions = false, hasColors = false;
+                    int serializedPartCount = -1;
                     if (custObj is NrbfInstance custInst)
                     {
                         serializedMastSlots = (reader.Resolve(GetField(custInst, "masts")) as bool[])?.Length ?? -1;
                         object parts = GetField(custInst, "partActiveOptions");
                         object resolvedParts = reader.Resolve(parts);
                         hasPartOptions = resolvedParts is NrbfInstance || resolvedParts is int[];
+                        serializedPartCount = resolvedParts is NrbfInstance options ? GetInt(options, "_size", -1)
+                            : resolvedParts is int[] array ? array.Length : -1;
                         partLayout = ExtractIntList(reader, parts); // keep the reader's original reference-depth budget
                         if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc)
                         {
@@ -806,6 +824,9 @@ namespace SailwindCoop.WorldServer
                         if (sailsField != null)
                         {
                             hasSailsList = true;
+                            // Capacity often exceeds Count. Preserve the authored count independently of the bounded preview.
+                            serializedSailCount = sailsField is NrbfInstance list ? GetInt(list, "_size", -1)
+                                : sailsField is object[] direct ? direct.Length : -1;
                             if (sailListType != null)
                                 exactSails = ObserveNativeSails(reader, sailsField, sailListType, gameAssembly, out serializedSailCount);
                             sails = ExtractSailsList(reader, sailsField);
@@ -834,6 +855,7 @@ namespace SailwindCoop.WorldServer
                             (reader.Resolve(GetField(inst, "textures")) as object[])?.Select(reader.Resolve)),
                         SerializedMastSlots = serializedMastSlots,
                         SerializedSailCount = serializedSailCount,
+                        SerializedPartCount = serializedPartCount,
                         HasExactNativeSails = exactSails,
                         HasSerializedPartOptions = hasPartOptions,
                         HasSerializedHullColors = hasColors,
