@@ -48,8 +48,24 @@ internal static partial class Program
                 !projection.Body.Instructions.Any(i => i.Operand is FieldReference f &&
                     f.Name == "goodCount" && f.DeclaringType.Name == "Mission"),
                 "Only a journal-confirmed receipt debits native markets, using the immutable grant rather than the refreshed board quantity.");
+            var instructions = projection.Body.Instructions.ToList();
+            int officeMode = instructions.FindIndex(i => i.Operand is FieldReference f && f.Name == "AtomicOffice");
+            int accept = Index(projection, "AcceptMission"), demand = Index(projection, "ReduceDemand");
+            Assert(officeMode >= 0 && officeMode < accept && instructions.Skip(officeMode).Take(accept - officeMode)
+                .Any(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+                    i.Operand is Mono.Cecil.Cil.Instruction target && instructions.IndexOf(target) > accept &&
+                    instructions.IndexOf(target) <= demand),
+                "a verified atomic office receipt skips the native office debit but still applies native destination demand");
+            Assert(Calls(Find("MissionSync", "TryRequestCanonicalMissionAccept"), "get_SupportsAtomicMissionOffice"),
+                "only a negotiated server can receive the atomic office intent");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
             var quietBoard = Find("MissionPatches", "SyncMissionButtons");
+            var repaint = Find("MarketSync", "PaintOffices");
+            Assert(Calls(repaint, "get_SupportsAtomicMissionOffice") && Calls(repaint, "OfficeGoodsDiffer") &&
+                Calls(repaint, "OpenPortBoardOrigin") && Index(repaint, "RefreshOpenPortBoard") > Index(repaint, "LoadData") &&
+                Index(repaint, "RefreshOpenPortBoard") > Index(repaint, "SetValue") &&
+                !Calls(repaint, "DisplayMissions") && !Calls(repaint, "ResetPage") && !Calls(repaint, "PlayWritingSound"),
+                "an authoritative changed office repaints the currently open board quietly after applying its goods");
             Assert(board.ReturnType.MetadataType == MetadataType.Boolean && Calls(board, "GetPort") &&
                 Calls(board, "DisplayMissions") && Calls(board, "GetMissions") && Calls(board, quietBoard.Name) &&
                 Calls(Find("MissionPatches", "SyncPersonalMissionButtons"), quietBoard.Name) &&
@@ -57,5 +73,14 @@ internal static partial class Program
                 projection.Body.Instructions[Index(projection, "RefreshOpenPortBoard") - 2].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1,
                 "the passive branch shares the quiet in-place renderer; only a personal receipt can use native redraw and close offer details");
         }
+        WithRuntimeAssembly(asm =>
+        {
+            var differ = asm.GetType("SailwindCoop.Sync.MarketSync", true)
+                .GetMethod("OfficeGoodsDiffer", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            bool Changed(int[] before, int[] after) => (bool)differ.Invoke(null, new object[] { before, after });
+            Assert(!Changed(new[] { 1, 0, 3 }, new[] { 1, 0, 3 }) &&
+                Changed(new[] { 1, 0, 3 }, new[] { 0, 0, 3 }) && Changed(null, new[] { 1 }),
+                "repaint only refreshes when visible office contents differ, not on equal replacement arrays");
+        });
     }
 }

@@ -15,6 +15,7 @@ internal static partial class Program
         Directory.CreateDirectory(root);
         try
         {
+            Test("Canonical mission office debit survives lost result, retry and cold restart", () => TestCanonicalMissionOfficeAtomic(root));
             Test("Canonical Dedicated mission commit and passive lost-result board rejoin", () => TestCanonicalMissionAccept(root));
             Test("Mission board retries use the original request after timeout and accept late receipts", TestMissionBoardRetries);
             Test("Legacy mission advertisements never migrate to another item, crew or mission", TestLegacyMissionAdvertisement);

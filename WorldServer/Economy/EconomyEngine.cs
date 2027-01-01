@@ -363,10 +363,11 @@ namespace SailwindCoop.WorldServer
                             break;
                         }
                         case CanonicalAcceptFactsV1:
+                        case CanonicalAcceptOfficeFactsV1:
                         {
                             if (kind != WalOpKind.MissionAccept)
                                 throw new InvalidDataException("Invalid canonical mission WAL kind.");
-                            ReadCanonicalMissionAcceptance(br, record.PlayerId);
+                            ReadCanonicalMissionAcceptance(br, record.PlayerId, tag == CanonicalAcceptOfficeFactsV1);
                             AdvanceOp(record.OperationId);
                             break;
                         }

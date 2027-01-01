@@ -336,7 +336,7 @@ namespace SailwindCoop.WorldServer
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
-                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer | HelloExtMsg.LargeWorldOffer,
+                EffectiveModFeatures = (ulong)mode0Features | NativeContentAdmission.SdkOffer | HelloExtMsg.LargeWorldOffer | HelloExtMsg.AtomicMissionOfficeOffer,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
             });
         }

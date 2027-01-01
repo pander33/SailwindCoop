@@ -173,6 +173,7 @@ internal static partial class Program
         Test("NoDeadline pays full cash and reputation for overdue cargo", () =>
             TestPreparedMissionLog(tempRoot, shared: true, zero: false, noDeadline: true));
         Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
+        Test("Canonical mission office debit survives lost result, retry and cold restart", () => TestCanonicalMissionOfficeAtomic(tempRoot));
         Test("Canonical Dedicated mission accepts all cargo across crews and restarts exactly once",
             () => TestCanonicalMissionAccept(tempRoot));
         Test("Native freight grants share settlement limits and preserve historic WAL facts",

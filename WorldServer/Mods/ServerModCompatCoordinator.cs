@@ -704,27 +704,30 @@ namespace SailwindCoop.WorldServer
                     _compatEconomyRevision++;
                     return true;
                 case EconomyStateMsg marketState:
-                    return HandleEconomyState(marketState, sender, transport, activePeers);
+                    lock (_modApiLock) return HandleEconomyState(marketState, sender, transport, activePeers);
                 case EconomyDeltaMsg marketDelta:
-                    if (CargoPriceGridActive) return false;
-                    bool applied = HandleEconomyDelta(marketDelta, sender, transport, activePeers);
-                    if (!applied && marketDelta.Seq != 0u)
+                    lock (_modApiLock)
                     {
-                        bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
-                        if (isVanilla || (sender.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                        if (CargoPriceGridActive) return false;
+                        bool applied = HandleEconomyDelta(marketDelta, sender, transport, activePeers);
+                        if (!applied && marketDelta.Seq != 0u)
                         {
-                            EconomyStateMsg reply = _hasMarket
-                                ? BuildMarketSnapshotMsg(marketDelta.Seq)
-                                : new EconomyStateMsg
-                                {
-                                    AckSeq = marketDelta.Seq,
-                                    MarketRevision = _marketRevision,
-                                    VanillaStock = isVanilla,
-                                };
-                            transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reply);
+                            bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
+                            if (isVanilla || (sender.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                            {
+                                EconomyStateMsg reply = _hasMarket
+                                    ? BuildMarketSnapshotMsg(marketDelta.Seq)
+                                    : new EconomyStateMsg
+                                    {
+                                        AckSeq = marketDelta.Seq,
+                                        MarketRevision = _marketRevision,
+                                        VanillaStock = isVanilla,
+                                    };
+                                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reply);
+                            }
                         }
+                        return applied;
                     }
-                    return applied;
                 case ThrowingHookPullMsg throwingHook:
                     return HandleThrowingHookPull(throwingHook, sender, transport, activePeers);
                 case PostalBoardMsg postalBoard:

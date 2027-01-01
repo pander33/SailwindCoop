@@ -645,6 +645,7 @@ namespace SailwindCoop.Runtime
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 _offeredLargeWorldBootstrap = (ack.EffectiveModFeatures & HelloExtMsg.LargeWorldOffer) != 0;
+                _offeredAtomicMissionOffice = (ack.EffectiveModFeatures & HelloExtMsg.AtomicMissionOfficeOffer) != 0;
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
                 _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
                 _offeredAdminWorkbenchV1 = ack.AdminWorkbenchV1;
