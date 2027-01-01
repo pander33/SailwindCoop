@@ -23,6 +23,10 @@ namespace SailwindCoop.WorldServer
         public uint BubbleEpoch;
         /// <summary>Changes when a boat enters or leaves the bubble. The epoch does not cover that.</summary>
         internal uint BoatSetRevision;
+        // Set only by the authenticated Leopard route after resolving the parent hull.
+        internal uint LeopardLeaseTransfer;
+        // Same timeline advertised by TimeSync. Never trust a producer clock for follower ordering.
+        internal long LeopardServerTick;
         public Vector3 RealPos;
         public bool IsBubbleLeader;
         public bool IsPlaying;
@@ -319,6 +323,25 @@ namespace SailwindCoop.WorldServer
             public LeopardStateMsg Snapshot;
             public readonly Dictionary<byte, bool> Gunports = new Dictionary<byte, bool>();
             public LeopardStateMsg Cutter;
+            public readonly LeopardCutterOrder CutterOrder = new LeopardCutterOrder();
+            public uint CutterProducerSession, CutterProducerBubble, CutterProducerTransfer;
+            // Output ordering belongs to this vessel on the server, not to the current producer.
+            public ulong CutterOutputTick;
+
+            public bool SameCutterConnection(ModCompatSenderContext sender) =>
+                CutterProducerSession == sender.SessionId && CutterProducerBubble == sender.BubbleId;
+
+            public bool SameCutterProducer(ModCompatSenderContext sender) =>
+                SameCutterConnection(sender) && CutterProducerTransfer == sender.LeopardLeaseTransfer;
+
+            public void ObserveCutterProducer(ModCompatSenderContext sender)
+            {
+                if (SameCutterProducer(sender)) return;
+                CutterOrder.Reset();
+                CutterProducerSession = sender.SessionId;
+                CutterProducerBubble = sender.BubbleId;
+                CutterProducerTransfer = sender.LeopardLeaseTransfer;
+            }
         }
 
         private sealed class EncounterBubbleState
@@ -613,6 +636,12 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
             if (msg is ClimateStateMsg && (delivery!=DeliveryMethod.ReliableOrdered || channel!=PeerExt.ChannelFor(MsgType.ClimateState))) return false;
+            if (msg is LeopardStateMsg leopard && (leopard.Kind == LeopardEventKind.Snapshot || leopard.Kind == LeopardEventKind.CutterState))
+            {
+                var expected = leopard.Kind == LeopardEventKind.CutterState && leopard.Index == 1 && leopard.Flag
+                    ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered;
+                if (channel != PeerExt.ChannelFor(type) || delivery != expected) return false;
+            }
             if (msg == null || msg is KeepsakeStateMsg keepsake && keepsake.Kind == KeepsakeKind.MjolnirStorm &&
                 (delivery != DeliveryMethod.ReliableOrdered || channel != PeerExt.ChannelFor(type))) return false;
 

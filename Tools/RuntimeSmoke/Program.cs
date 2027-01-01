@@ -2465,6 +2465,7 @@ internal static partial class Program
             SailwindCoop.RuntimeSmoke.BeltWaterToolAnimationTests.Run(Test, Assert);
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             SailwindCoop.RuntimeSmoke.AmbientSoundGuardTests.Run(Test, Assert);
+            Test("HMS Leopard cutter observer uses reliable lifecycle and current simulator", VerifyLeopardCutterClientWiring);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);

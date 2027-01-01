@@ -2336,19 +2336,19 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
         // 3. Leopard CarriageMove/CannonFired/CutterState updates ReadyMask, live cutter pose, and survives reload
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 3, Flag = true }, leaderA, transport, peers), "CarriageMove ready");
-        var leoBase1 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        var leoBase1 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single(m => m.Kind == LeopardEventKind.Snapshot);
         Assert((leoBase1.ReadyMask & (1UL << 3)) != 0UL, "CarriageMove must set ReadyMask bit 3");
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CannonFired, Index = 3 }, leaderA, transport, peers), "CannonFired");
-        var leoBase2 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        var leoBase2 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single(m => m.Kind == LeopardEventKind.Snapshot);
         Assert((leoBase2.ReadyMask & (1UL << 3)) != 0UL, "CannonFired must preserve ReadyMask bit 3 (cannon stays run out after recoil)");
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 3, Flag = false }, leaderA, transport, peers), "CarriageMove stow");
-        var leoBase3 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        var leoBase3 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single(m => m.Kind == LeopardEventKind.Snapshot);
         Assert((leoBase3.ReadyMask & (1UL << 3)) == 0UL, "CarriageMove stow must clear ReadyMask bit 3");
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 0, Flag = true, X = 10f, Y = 1f, Z = 20f }, leaderA, transport, peers), "Discrete CutterState launch");
         byte[] sidecarAfterLaunch = db.Sidecars[ServerModCompatCoordinator.SidecarLeopard].ToArray();
         transport.Sent.Clear();
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 1, Flag = true, ReadyMask = 9001UL, X = 15f, Y = 1f, Z = 25f }, leaderA, transport, peers), "Transient CutterState pose");
-        var leoBase4 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        var leoBase4 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single(m => m.Kind == LeopardEventKind.Snapshot);
         Assert(leoBase4.Flag && Math.Abs(leoBase4.X - 15f) < 0.01f && Math.Abs(leoBase4.Z - 25f) < 0.01f && leoBase4.Index == 0,
             "Transient cutter pose must update live baseline position without setting transient flag on snapshot");
         Assert(db.Sidecars[ServerModCompatCoordinator.SidecarLeopard].SequenceEqual(sidecarAfterLaunch),
