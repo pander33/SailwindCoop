@@ -42,6 +42,15 @@ namespace SailwindCoop.Sync
         internal static string GetResult(Dictionary<string, string> worldData, Guid world, Guid purchase)
             => worldData.TryGetValue(ResultKey(world, purchase), out var result) ? result : null;
 
+        internal static string QueryResult(Dictionary<string, string> worldData, Guid world, Guid purchase, bool closeMissing)
+        {
+            string result = GetResult(worldData, world, purchase);
+            // A Dedicated simulator change or process restart can lose the
+            // native result journal. Absence is not a witnessed negative result.
+            if (result != null || !closeMissing) return result;
+            return RecordResult(worldData, world, purchase, false, "The dog purchase did not reach the host.");
+        }
+
         internal static string RecordResult(Dictionary<string, string> worldData, Guid world, Guid purchase,
             bool success, string message)
             => worldData[ResultKey(world, purchase)] = (success ? "1" : "0") + message;

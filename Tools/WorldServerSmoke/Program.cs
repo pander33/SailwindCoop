@@ -6810,13 +6810,18 @@ internal static partial class Program
             }
 
             Guid petWorld = Guid.NewGuid();
+            byte[] tokenFrame = BuildPetPayload(7, petWorld, Guid.Empty).Take(25).ToArray();
+            SendFrom(leaderSid, new PetStateMsg { Data = tokenFrame });
             foreach (byte reqTag in new byte[] { 15, 18 })
             {
                 Guid purchaseId = Guid.NewGuid();
                 uint requesterSid = reqTag == 15 ? senderSid : bystanderSid;
                 uint requesterNet = reqTag == 15 ? senderNet : bystanderNet;
                 uint otherFollowerSid = reqTag == 15 ? bystanderSid : senderSid;
-                byte[] reqTail = reqTag == 15 ? new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 1 } : null;
+                byte[] buyTail = new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 1 };
+                byte[] reqTail = reqTag == 15 ? buyTail : null;
+                if (reqTag == 18)
+                    SendFrom(requesterSid, new PetRequestMsg { Data = BuildPetPayload(15, petWorld, purchaseId, buyTail) });
 
                 cap.Sent.Clear();
                 SendFrom(requesterSid, new PetRequestMsg

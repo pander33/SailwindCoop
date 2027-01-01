@@ -60,6 +60,7 @@ namespace SailwindCoop.Sync
             var keeper = CatKeeperInst;
             var bk = BirdKeeperInst;
             bool missingBoat = false;
+            if (rawPayload == null) ClearPendingWorld();
 
             if (homes != _lastWorldHomes)
             {
@@ -177,12 +178,10 @@ namespace SailwindCoop.Sync
                             _pendingWorldPayload = copy;
                     }
                 }
+                if (rawPayload == null) CapturePendingWorldScope();
                 _nextPendingWorldRetry = Time.unscaledTime + 0.5f;
             }
-            else
-            {
-                _pendingWorldPayload = null;
-            }
+            else ClearPendingWorld();
         }
 
         // Position/heading can change every snapshot. Recreate only on a real attachment change.
@@ -389,8 +388,13 @@ namespace SailwindCoop.Sync
         {
             if (world != _dogPurchaseWorld || !PendingPurchases.TryGetValue(world, out var charge) ||
                 charge.Purchase != id) return;
+            // An unpatched p158 server/leader can still send the synthetic
+            // unknown result. Keep the pending charge, never mint a refund.
+            if (SessionGateway.IsDedicatedPlaying && !FurstMatePurchaseOutcome.IsWitnessed(success, message)) return;
             var wallet = WalletSync.WalletForProfile;
-            if (!success && charge.Currency.Length > 0 && wallet == null) return;
+            // This pending charge came from the player's personal wallet. A
+            // later switch to a shared wallet must not redirect the refund.
+            if (!success && charge.Currency.Length > 0 && (wallet == null || WalletSync.Instance?.Shared == true)) return;
             if (!success) Refund(charge.Currency, wallet);
             PendingPurchases.Remove(world);
             if (!SessionGateway.IsDedicatedPlaying && !CoopProfile.SaveFromGame())
@@ -406,9 +410,9 @@ namespace SailwindCoop.Sync
 
         private static Guid HostPurchaseWorld()
         {
+            if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
             if (SessionGateway.IsDedicatedPlaying && _dogPurchaseWorld != System.Guid.Empty)
                 return _dogPurchaseWorld;
-            if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
             return DiceJournal.Associate(GameState.modData);
         }
 
@@ -433,14 +437,8 @@ namespace SailwindCoop.Sync
             var world = new Guid(reader.ReadBytes(16));
             var purchase = new Guid(reader.ReadBytes(16));
             if (world != HostPurchaseWorld()) return;
-            var result = DogPurchaseJournal.GetResult(GameState.modData, world, purchase);
-            if (result == null)
-            {
-                // Close the purchase before replying. An old request must never spawn a dog after a refund.
-                result = DogPurchaseJournal.RecordResult(GameState.modData, world, purchase, false,
-                    "The dog purchase did not reach the host.");
-            }
-            ReplyDogPurchase(sender, world, purchase, result);
+            var result = DogPurchaseJournal.QueryResult(GameState.modData, world, purchase, closeMissing: !SessionGateway.IsDedicatedPlaying);
+            if (result != null) ReplyDogPurchase(sender, world, purchase, result);
         }
 
         private static void BuyDog(BinaryReader reader, NetPeer sender)

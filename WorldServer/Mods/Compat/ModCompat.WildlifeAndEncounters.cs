@@ -488,7 +488,7 @@ namespace SailwindCoop.WorldServer
             byte kind = msg.Data[0];
             if (kind == 6)
             {
-                if (msg.Data.Length < 41) return false;
+                if (msg.Data.Length < 41 || !TryGetPetPurchaseReplyOwner(msg, sender, out var admission)) return false;
                 var purchaseBytes = new byte[16];
                 Buffer.BlockCopy(msg.Data, 25, purchaseBytes, 0, 16);
                 var purchaseId = new Guid(purchaseBytes);
@@ -497,16 +497,27 @@ namespace SailwindCoop.WorldServer
                 {
                     _petPurchaseTargets.Remove(tKey);
                     ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, req.NetId, ModFeatures.FurstMate);
-                    if (targetPeer != null && targetPeer.SessionId == req.SessionId)
+                    if (targetPeer != null && targetPeer.SessionId == req.SessionId &&
+                        targetPeer.PlayerId == admission.Player)
                         transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
                 }
                 return true;
             }
             if (kind == 7)
             {
-                if (!PurchaseWorldFrame(msg.Data) || _petStoreBlocked || !StableSidecarRoom(StablePets)) return false;
+                if (!PurchaseWorldFrame(msg.Data)) return false;
+                // The first validated token is the world's stable purchase identity.
+                // Independent leaders must not replace it; send the canonical value
+                // back even to the initial author (a new client waits for it).
+                if (PurchaseWorldFrame(_petDogPurchaseWorldData))
+                {
+                    SendCanonicalPetPurchaseWorld(transport, sender.SessionId);
+                    return true;
+                }
+                if (_petStoreBlocked || !StableSidecarRoom(StablePets)) return false;
                 _petDogPurchaseWorldData = (byte[])msg.Data.Clone();
                 SaveStablePets();
+                SendCanonicalPetPurchaseWorld(transport, sender.SessionId);
                 Broadcast(transport, peers, sender.NetId, ModFeatures.FurstMate, msg);
                 return true;
             }

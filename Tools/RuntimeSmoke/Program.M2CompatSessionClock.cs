@@ -35,6 +35,15 @@ internal static partial class Program
         Require(pets.NestedTypes.Single(t => t.Name == "PetPlayback"), "Apply", "NetClock", "get_ServerTimeMs");
         Require(pets, "Send", "SessionGateway", "SendMod");
         Require(pets, "ReplyDogPurchase", "SessionGateway", "Send");
+        Require(pets, "QueryDogPurchase", "DogPurchaseJournal", "QueryResult");
+        Require(pets, "QueryDogPurchase", "SessionGateway", "get_IsDedicatedPlaying");
+        Require(pets, "SettleDogPurchase", "FurstMatePurchaseOutcome", "IsWitnessed");
+        Require(pets, "Tick", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
+        Require(pets, "OnAuthorityChanged", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
+        Require(pets, "OnWorld", "FurstMateCompat", "CapturePendingWorldScope");
+        Assert(!Find(pets, "Tick").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
+            i.Operand is FieldReference f && f.Name == "_dogPurchaseWorld"),
+            "provisional purchase world is not installed without the server's canonical frame");
         foreach (var method in new[] { "Send", "ReplyDogPurchase" })
         {
             Require(pets, method, "FurstMateCompat", "get_Clock");
@@ -63,6 +72,27 @@ internal static partial class Program
 
         WithRuntimeAssembly(asm =>
         {
+            var classifier = asm.GetType("SailwindCoop.Net.FurstMatePurchaseOutcome", true)
+                .GetMethod("IsWitnessed", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Witnessed(bool success, string result) => (bool)classifier.Invoke(null, new object[] { success, result });
+            Assert(!Witnessed(false, "The dog purchase did not reach the host.") &&
+                Witnessed(false, "The dog is no longer available for this boat.") && Witnessed(true, "bought"),
+                "an old server's synthetic refusal is not an authoritative outcome, but real refusals and successes are");
+            var resultJournal = asm.GetType("SailwindCoop.Sync.DogPurchaseJournal", true);
+            var query = resultJournal.GetMethod("QueryResult", BindingFlags.Static | BindingFlags.NonPublic);
+            var record = resultJournal.GetMethod("RecordResult", BindingFlags.Static | BindingFlags.NonPublic);
+            Guid purchaseWorld = Guid.NewGuid(), purchase = Guid.NewGuid(), failedPurchase = Guid.NewGuid();
+            var state = new System.Collections.Generic.Dictionary<string, string>();
+            object Query(Guid id, bool closeMissing) => query.Invoke(null, new object[] { state, purchaseWorld, id, closeMissing });
+            Assert(Query(purchase, false) == null && state.Count == 0,
+                "a Dedicated simulator missing its journal must keep a purchase unknown without inventing a refusal");
+            record.Invoke(null, new object[] { state, purchaseWorld, purchase, true, "bought" });
+            record.Invoke(null, new object[] { state, purchaseWorld, failedPurchase, false, "declined" });
+            Assert(Equals(Query(purchase, false), "1bought") && Equals(Query(failedPurchase, false), "0declined"),
+                "known Dedicated success and actual refusal still recover");
+            Assert(Equals(Query(Guid.NewGuid(), true), "0The dog purchase did not reach the host.") && state.Count == 3,
+                "legacy non-Dedicated close-missing behavior is retained");
+
             var runtimePets = asm.GetType("SailwindCoop.Sync.FurstMatePacket", true);
             var clockType = asm.GetType("SailwindCoop.Net.NetClock", true);
             var make = runtimePets.GetMethod("Write", BindingFlags.Static | BindingFlags.NonPublic);

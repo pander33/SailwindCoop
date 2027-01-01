@@ -487,11 +487,11 @@ namespace SailwindCoop.WorldServer
                             RejectedByDirectionGateCount++;
                             return;
                         }
-                        if (petReq.Data.Length >= 41 && (petReq.Data[0] == 15 || petReq.Data[0] == 18))
+                        if (petReq.Data[0] == 15 || petReq.Data[0] == 18)
                         {
-                            var purchaseBytes = new byte[16];
-                            Buffer.BlockCopy(petReq.Data, 25, purchaseBytes, 0, 16);
-                            ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
+                            if (ModCompat == null || !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var petLeader) ||
+                                !ModCompat.AdmitPetPurchaseRequest(petReq, BuildModCompatSender(session, reqBubble),
+                                    BuildModCompatSender(petLeader, reqBubble), _transport, method)) return;
                         }
                     }
                     if (type == MsgType.DamageRequest)
