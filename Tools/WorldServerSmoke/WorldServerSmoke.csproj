@@ -62,4 +62,16 @@
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
     </Reference>
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ServerPluginServiceFixtures\Provider\Provider.csproj" ReferenceOutputAssembly="false" OutputItemType="PluginServiceProviderAssembly" />
+    <ProjectReference Include="..\ServerPluginServiceFixtures\Consumer\Consumer.csproj" ReferenceOutputAssembly="false" OutputItemType="PluginServiceConsumerAssembly" />
+  </ItemGroup>
+  <Target Name="CopyPluginServiceFixtures" AfterTargets="Build">
+    <ItemGroup>
+      <_PluginServiceFixture Include="@(PluginServiceProviderAssembly);@(PluginServiceConsumerAssembly)" />
+      <_PluginServiceFixture Include="@(PluginServiceProviderAssembly->'%(RootDir)%(Directory)%(Filename).deps.json');@(PluginServiceConsumerAssembly->'%(RootDir)%(Directory)%(Filename).deps.json')" />
+      <_PluginServiceFixture Include="@(PluginServiceProviderAssembly->'%(RootDir)%(Directory)FixtureSharedContracts.dll')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PluginServiceFixture)" DestinationFolder="$(TargetDir)PluginServiceFixtures" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

@@ -23,6 +23,7 @@ namespace SailwindCoop.WorldServer
             public IDisposable LoaderHandle;
             public LegacyBridgeShim LegacyOwnerShim;
             public bool Started;
+            public bool Stopping;
             public bool Stopped;
         }
 
@@ -68,14 +69,14 @@ namespace SailwindCoop.WorldServer
             {
                 if (dep == null || dep.Optional) continue;
                 var provider = _v4Plugins.Find(p => string.Equals(p.Metadata.Guid, dep.Guid?.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (provider == null || provider.Stopped || provider.FaultGuard.Suspended ||
+                if (provider == null || provider.Stopping || provider.Stopped || provider.FaultGuard.Suspended ||
                     (requireStarted && !provider.Started) || !MeetsMinimumVersion(provider.Metadata.Version, dep.MinVersion))
                     throw new InvalidOperationException("Required plugin unavailable: " + dep.Guid + " " + dep.MinVersion);
             }
         }
 
         internal bool IsV4Started(IServerPlugin plugin) =>
-            _v4Plugins.Exists(p => ReferenceEquals(p.Instance, plugin) && p.Started && !p.Stopped);
+            _v4Plugins.Exists(p => ReferenceEquals(p.Instance, plugin) && p.Started && !p.Stopping && !p.Stopped);
 
         internal void CollectActiveV4PluginGuids(HashSet<string> dest)
         {
@@ -83,7 +84,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < _v4Plugins.Count; i++)
             {
                 RegisteredV4Plugin p = _v4Plugins[i];
-                if (p == null || p.Stopped || p.FaultGuard.Suspended || string.IsNullOrWhiteSpace(p.Metadata?.Guid))
+                if (p == null || p.Stopping || p.Stopped || p.FaultGuard.Suspended || string.IsNullOrWhiteSpace(p.Metadata?.Guid))
                     continue;
                 dest.Add(p.Metadata.Guid.Trim());
             }
@@ -135,15 +136,16 @@ namespace SailwindCoop.WorldServer
             try
             {
                 plugin.OnLoad(entry.Context);
+                if (entry.Stopped) throw new InvalidOperationException("Plugin suspended during OnLoad: " + meta.Guid);
                 if (startImmediately)
                 {
                     plugin.OnStart(entry.Context);
-                    entry.Started = true;
+                    entry.Started = !entry.Stopped;
                 }
             }
             catch
             {
-                TeardownV4Plugin(entry, callStop: false);
+                TeardownV4Plugin(entry);
                 _v4Plugins.Remove(entry);
                 throw;
             }
@@ -156,17 +158,17 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < _v4Plugins.Count; i++)
             {
                 RegisteredV4Plugin p = _v4Plugins[i];
-                if (p.Started || p.Stopped || p.FaultGuard.Suspended) continue;
+                if (p.Started || p.Stopping || p.Stopped || p.FaultGuard.Suspended) continue;
                 try
                 {
                     CheckDependencies(p.Metadata, requireStarted: true);
                     p.Instance.OnStart(p.Context);
-                    p.Started = true;
+                    p.Started = !p.Stopped;
                 }
                 catch (Exception ex)
                 {
                     p.FaultGuard.ForceSuspend("OnStart", ex, EmitLog);
-                    TeardownV4Plugin(p, callStop: false);
+                    SuspendV4PluginAndDependents(p);
                 }
             }
         }
@@ -174,27 +176,54 @@ namespace SailwindCoop.WorldServer
         internal void ShutdownAllV4Plugins()
         {
             for (int i = _v4Plugins.Count - 1; i >= 0; i--)
-                TeardownV4Plugin(_v4Plugins[i], callStop: true);
+                TeardownV4Plugin(_v4Plugins[i]);
             _v4Plugins.Clear();
             try { _pluginServices.Dispose(); } catch { }
         }
 
         private void HandleV4PluginFault(RegisteredV4Plugin entry, string site, Exception ex)
         {
-            if (entry == null) return;
-            bool tripped = entry.FaultGuard.RecordFault(site, ex, EmitLog);
-            if (tripped)
-                TeardownV4Plugin(entry, callStop: false);
+            if (entry == null || entry.Stopping || entry.Stopped) return;
+            if (entry.FaultGuard.RecordFault(site, ex, EmitLog))
+                SuspendV4PluginAndDependents(entry);
         }
 
-        private void TeardownV4Plugin(RegisteredV4Plugin entry, bool callStop)
+        private void SuspendV4PluginAndDependents(RegisteredV4Plugin entry)
         {
-            if (entry == null || entry.Stopped) return;
-            if (callStop)
+            if (entry == null || entry.Stopping || entry.Stopped) return;
+            entry.Stopping = true;
+            // Tear down consumers while their provider's service is still alive.
+            // Registrations follow dependency order, but recursion also handles a
+            // transitive dependency shared by several consumers exactly once.
+            for (int i = _v4Plugins.Count - 1; i >= 0; i--)
             {
-                try { entry.Instance.OnStop(); }
-                catch (Exception ex) { EmitLog("[ServerPlugin] OnStop error for " + entry.Metadata.Guid + ": " + ex.Message); }
+                RegisteredV4Plugin dependent = _v4Plugins[i];
+                if (dependent.Stopping || dependent.Stopped) continue;
+                foreach (PluginDependencySpec dep in dependent.Metadata.Dependencies ?? Array.Empty<PluginDependencySpec>())
+                {
+                    if (dep == null || dep.Optional || !string.Equals(dep.Guid?.Trim(), entry.Metadata.Guid, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    dependent.FaultGuard.ForceSuspend("required dependency", new InvalidOperationException("Required plugin unavailable: " + entry.Metadata.Guid), EmitLog);
+                    SuspendV4PluginAndDependents(dependent);
+                    break;
+                }
             }
+            FinishTeardownV4Plugin(entry);
+        }
+
+        private void TeardownV4Plugin(RegisteredV4Plugin entry)
+        {
+            if (entry == null || entry.Stopping || entry.Stopped) return;
+            entry.Stopping = true;
+            FinishTeardownV4Plugin(entry);
+        }
+
+        private void FinishTeardownV4Plugin(RegisteredV4Plugin entry)
+        {
+            // OnLoad may have acquired resources even if OnStart never completed.
+            // Give every registered plugin one best-effort cleanup callback.
+            try { entry.Instance.OnStop(); }
+            catch (Exception ex) { EmitLog("[ServerPlugin] OnStop error for " + entry.Metadata.Guid + ": " + ex.Message); }
             string guid = entry.Metadata.Guid;
             lock (_submittedAtomicPacks)
             {
@@ -219,6 +248,8 @@ namespace SailwindCoop.WorldServer
             PluginHost?.RemovePluginAndEndpoints(entry.LegacyOwnerShim);
             try { entry.LoaderHandle?.Dispose(); } catch { }
             entry.LoaderHandle = null;
+            entry.Instance = null;
+            entry.Context = null;
         }
 
         internal void PublishVesselLifecycleEvent(string kind, VesselRecord vessel)
@@ -369,9 +400,15 @@ namespace SailwindCoop.WorldServer
 
             private IDisposable SubscribeChecked<TEvent>(Action<TEvent> handler, ContractEventPriority priority, PluginPermission required)
             {
+                if (_entry.Stopped) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 _entry.Context.Require(required, "Subscribe " + typeof(TEvent).Name);
+                if (handler == null) throw new ArgumentNullException(nameof(handler));
                 return _host.Events.Subscribe(
-                    handler,
+                    (TEvent evt) =>
+                    {
+                        if (!_entry.Stopping && !_entry.Stopped && !_entry.FaultGuard.Suspended)
+                            handler(evt);
+                    },
                     (ServerEventPriority)(byte)priority,
                     ownerKey: _entry.Metadata.Guid,
                     faultHandler: ex => _host.HandleV4PluginFault(_entry, "Event:" + typeof(TEvent).Name, ex));
@@ -383,6 +420,7 @@ namespace SailwindCoop.WorldServer
             private readonly WorldServerHost _host;
             private readonly RegisteredV4Plugin _entry;
             private readonly V4PluginContext _ctx;
+            private readonly HashSet<Type> _reportedTypeIdentityMismatches = new HashSet<Type>();
             public ServiceRegistryAdapter(WorldServerHost host, RegisteredV4Plugin entry, V4PluginContext ctx) { _host = host; _entry = entry; _ctx = ctx; }
 
             public void Register<TService>(TService instance) where TService : class
@@ -393,7 +431,18 @@ namespace SailwindCoop.WorldServer
 
             public bool TryGet<TService>(out TService service) where TService : class
             {
-                return _host._pluginServices.TryGet(out service);
+                service = null;
+                if (_entry.Stopped) return false;
+                if (_host._pluginServices.TryGet(out service)) return true;
+                if (!_reportedTypeIdentityMismatches.Contains(typeof(TService)) &&
+                    _host._pluginServices.HasDifferentIdentity(typeof(TService)))
+                {
+                    _reportedTypeIdentityMismatches.Add(typeof(TService));
+                    _host.EmitLog("[ServerPlugin] Plugin " + SanitizeForLog(_entry.Metadata.Guid) +
+                        " service type identity mismatch: " + SanitizeForLog(typeof(TService).FullName, 160) +
+                        " is registered with a different CLR assembly identity. Co-package typed service entry points in one DLL; separate plugin load contexts keep private types distinct.");
+                }
+                return false;
             }
         }
 

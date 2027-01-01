@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace SailwindCoop.WorldServer
 {
@@ -34,7 +35,12 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<Type, string> _singletonOwners = new Dictionary<Type, string>();
         private readonly Dictionary<Type, List<object>> _collections = new Dictionary<Type, List<object>>();
         private readonly List<IDisposable> _disposables = new List<IDisposable>();
-        private readonly HashSet<object> _trackedDisposables = new HashSet<object>();
+        private sealed class ReferenceComparer : IEqualityComparer<object>
+        {
+            public new bool Equals(object left, object right) => ReferenceEquals(left, right);
+            public int GetHashCode(object value) => RuntimeHelpers.GetHashCode(value);
+        }
+        private readonly HashSet<object> _trackedDisposables = new HashSet<object>(new ReferenceComparer());
         private bool _disposed;
 
         public void Register<TService>(TService instance) where TService : class
@@ -46,7 +52,19 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ServiceContainer));
             if (instance == null) throw new ArgumentNullException(nameof(instance));
-            _singletons[typeof(TService)] = instance;
+            Type key = typeof(TService);
+            // Plugin-owned services are singletons for their whole registered
+            // lifetime. Replacing one would invalidate existing consumers and
+            // lose the previous owner's disposal record. Internal composition
+            // (no owner key) keeps its existing behavior.
+            if (!string.IsNullOrEmpty(ownerKey) && _singletons.TryGetValue(key, out object previous))
+            {
+                if (ReferenceEquals(previous, instance) && _singletonOwners.TryGetValue(key, out string previousOwner) &&
+                    string.Equals(previousOwner, ownerKey, StringComparison.OrdinalIgnoreCase))
+                    return;
+                throw new InvalidOperationException("Service is already registered: " + key.FullName);
+            }
+            _singletons[key] = instance;
             if (!string.IsNullOrEmpty(ownerKey))
                 _singletonOwners[typeof(TService)] = ownerKey;
             else
@@ -73,7 +91,8 @@ namespace SailwindCoop.WorldServer
                     if (instance is IDisposable disposable && !IsStillReferenced(instance))
                     {
                         _trackedDisposables.Remove(instance);
-                        _disposables.Remove(disposable);
+                        int trackedIndex = _disposables.FindIndex(x => ReferenceEquals(x, disposable));
+                        if (trackedIndex >= 0) _disposables.RemoveAt(trackedIndex);
                         toDispose.Add(disposable);
                     }
                 }
@@ -142,6 +161,19 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        internal bool HasDifferentIdentity(Type requested)
+        {
+            // A type in another private AssemblyLoadContext may have exactly
+            // the same name and assembly name yet be a distinct CLR type.
+            // Detect, never bridge or cast across those assembly identities.
+            string assemblyName = requested.Assembly.GetName().Name;
+            foreach (Type key in _singletons.Keys)
+                if (key != requested && string.Equals(key.FullName, requested.FullName, StringComparison.Ordinal) &&
+                    string.Equals(key.Assembly.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         public bool TryGet(Type serviceType, out object service)
         {
             if (serviceType != null && _singletons.TryGetValue(serviceType, out object obj))
@@ -181,6 +213,7 @@ namespace SailwindCoop.WorldServer
             _disposables.Clear();
             _trackedDisposables.Clear();
             _singletons.Clear();
+            _singletonOwners.Clear();
             _collections.Clear();
         }
     }

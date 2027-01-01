@@ -33,6 +33,9 @@ namespace SailwindCoop.Server.Contracts
         PluginMetadata Metadata { get; }
         void OnLoad(IPluginContext context);
         void OnStart(IPluginContext context);
+        /// <summary>Best-effort cleanup, called once after OnLoad has been invoked even if
+        /// startup failed or the plugin is suspended. Required dependents are stopped before
+        /// their provider. Optional dependencies may become unavailable while running.</summary>
         void OnStop();
     }
 

@@ -12,6 +12,10 @@ namespace SailwindCoop.Server.Contracts
 
     public interface IPluginServiceRegistry
     {
+        /// <summary>Registers one plugin-owned singleton for this CLR type. Registering the
+        /// same instance again is harmless; a different existing registration is rejected.
+        /// Custom service contracts must share CLR type identity (for example, entry points in the same plugin DLL).
+        /// Independently loaded DLLs have isolated private dependencies.</summary>
         void Register<TService>(TService instance) where TService : class;
         bool TryGet<TService>(out TService service) where TService : class;
     }

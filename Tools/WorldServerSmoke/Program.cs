@@ -1222,6 +1222,9 @@ internal static partial class Program
                 () => TestVesselDeckItemCoordinateContract(tempRoot));
             Test("Unified VesselSpawnService: purchased boats share starter pier-first -> anchorage pipeline, WAL replay, and showcase clearance",
                 () => TestUnifiedVesselSpawnServiceForPurchasedAndStarterBoats(tempRoot));
+            Test("Plugin duplicate service registration preserves owner", TestPluginDuplicateServiceRegistration);
+            Test("Plugin separately compiled DI contract diagnostics", () => TestPluginDiLoadContexts(tempRoot));
+            Test("Plugin required dependency fault lifecycle", () => TestPluginRequiredDependencyFaultLifecycle(tempRoot));
             Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
