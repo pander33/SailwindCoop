@@ -975,6 +975,7 @@ namespace SailwindCoop.WorldServer
         public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers)
         {
             if (netId == 0u) return;
+            RetirePetPurchaseSimulator(netId);
             _fleetQueries.Remove(netId);
             _legacyClimateTicks.Remove(netId);
             if (netId == _primaryEconomyNetId)
@@ -1416,6 +1417,7 @@ namespace SailwindCoop.WorldServer
             RetireMjolnirRoutes();
             _postalTargets.Clear();
             _petPurchaseTargets.Clear();
+            _petPurchaseAdmissions.Clear();
             _primaryEconomyNetId = 0u;
             _marketContinuation = null;
             ResetEoTraders();

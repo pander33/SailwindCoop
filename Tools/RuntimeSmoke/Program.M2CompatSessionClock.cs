@@ -35,6 +35,22 @@ internal static partial class Program
         Require(pets.NestedTypes.Single(t => t.Name == "PetPlayback"), "Apply", "NetClock", "get_ServerTimeMs");
         Require(pets, "Send", "SessionGateway", "SendMod");
         Require(pets, "ReplyDogPurchase", "SessionGateway", "Send");
+        Require(pets, "QueryDogPurchase", "DogPurchaseJournal", "QueryResult");
+        Require(pets, "QueryDogPurchase", "SessionGateway", "get_IsDedicatedPlaying");
+        Require(pets, "SettleDogPurchase", "FurstMatePurchaseOutcome", "IsWitnessed");
+        Require(pets, "SettleDogPurchase", "SessionGateway", "get_IsDedicatedActive");
+        Require(pets, "Tick", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
+        Require(pets, "OnAuthorityChanged", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
+        Require(pets, "OnWorld", "FurstMateCompat", "CapturePendingWorldScope");
+        Require(pets, "DrivePet", "FurstMateAudioPolicy", "ShouldReplayDogLoop");
+        Require(pets, "OnEvent", "FurstMateAudioPolicy", "ShouldReplaySolitudeHowl");
+        foreach (var method in new[] { "DrivePet", "OnEvent" })
+            Assert(Find(pets, method).Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                f.DeclaringType.Name == "GameState" && f.Name == "sleeping"),
+                "replicated dog audio respects local sleep, not only the simulator's sleep");
+        Assert(!Find(pets, "Tick").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
+            i.Operand is FieldReference f && f.Name == "_dogPurchaseWorld"),
+            "provisional purchase world is not installed without the server's canonical frame");
         foreach (var method in new[] { "Send", "ReplyDogPurchase" })
         {
             Require(pets, method, "FurstMateCompat", "get_Clock");
@@ -63,6 +79,40 @@ internal static partial class Program
 
         WithRuntimeAssembly(asm =>
         {
+            var audioPolicy = asm.GetType("SailwindCoop.Sync.FurstMateAudioPolicy", true);
+            var dogLoop = audioPolicy.GetMethod("ShouldReplayDogLoop", BindingFlags.Static | BindingFlags.NonPublic);
+            var howl = audioPolicy.GetMethod("ShouldReplaySolitudeHowl", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Loop(bool sleeping, bool petting, bool stormy, bool severe, string sound) =>
+                (bool)dogLoop.Invoke(null, new object[] { sleeping, petting, stormy, severe, sound });
+            Assert(!Loop(true, false, true, false, "pant") && !Loop(true, false, false, true, "pant"),
+                "a sleeping follower does not replay the awake simulator's storm or severe-weather pant");
+            Assert(Loop(false, false, true, true, "pant") && Loop(true, true, true, true, "pant") &&
+                Loop(true, false, false, false, "pant") && Loop(true, false, true, true, "growl") &&
+                !Loop(false, false, false, false, ""),
+                "awake pant, petting pant, non-storm loops and pirate warnings retain their existing policy");
+            Assert(!(bool)howl.Invoke(null, new object[] { true }) && (bool)howl.Invoke(null, new object[] { false }),
+                "the old direct solitude-howl playback observes the same local sleep condition as the vendor");
+            var classifier = asm.GetType("SailwindCoop.Net.FurstMatePurchaseOutcome", true)
+                .GetMethod("IsWitnessed", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Witnessed(bool success, string result) => (bool)classifier.Invoke(null, new object[] { success, result });
+            Assert(!Witnessed(false, "The dog purchase did not reach the host.") &&
+                Witnessed(false, "The dog is no longer available for this boat.") && Witnessed(true, "bought"),
+                "an old server's synthetic refusal is not an authoritative outcome, but real refusals and successes are");
+            var resultJournal = asm.GetType("SailwindCoop.Sync.DogPurchaseJournal", true);
+            var query = resultJournal.GetMethod("QueryResult", BindingFlags.Static | BindingFlags.NonPublic);
+            var record = resultJournal.GetMethod("RecordResult", BindingFlags.Static | BindingFlags.NonPublic);
+            Guid purchaseWorld = Guid.NewGuid(), purchase = Guid.NewGuid(), failedPurchase = Guid.NewGuid();
+            var state = new System.Collections.Generic.Dictionary<string, string>();
+            object Query(Guid id, bool closeMissing) => query.Invoke(null, new object[] { state, purchaseWorld, id, closeMissing });
+            Assert(Query(purchase, false) == null && state.Count == 0,
+                "a Dedicated simulator missing its journal must keep a purchase unknown without inventing a refusal");
+            record.Invoke(null, new object[] { state, purchaseWorld, purchase, true, "bought" });
+            record.Invoke(null, new object[] { state, purchaseWorld, failedPurchase, false, "declined" });
+            Assert(Equals(Query(purchase, false), "1bought") && Equals(Query(failedPurchase, false), "0declined"),
+                "known Dedicated success and actual refusal still recover");
+            Assert(Equals(Query(Guid.NewGuid(), true), "0The dog purchase did not reach the host.") && state.Count == 3,
+                "legacy non-Dedicated close-missing behavior is retained");
+
             var runtimePets = asm.GetType("SailwindCoop.Sync.FurstMatePacket", true);
             var clockType = asm.GetType("SailwindCoop.Net.NetClock", true);
             var make = runtimePets.GetMethod("Write", BindingFlags.Static | BindingFlags.NonPublic);

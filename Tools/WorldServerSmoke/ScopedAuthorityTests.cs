@@ -28,6 +28,8 @@ internal static partial class Program
             () => TestScopedDirtSurface(tempRoot));
         Test("FurstMate uses the negotiated scoped baseline and skips unmodded peers across rejoin",
             () => TestScopedFurstMate(tempRoot));
+        Test("FurstMate purchase world is pinned across independent simulators", () => TestFurstMatePurchaseWorldAuthority(tempRoot, false));
+        Test("FurstMate purchase status never fabricates a refund across simulator changes", () => TestFurstMatePurchaseWorldAuthority(tempRoot, true));
         Test("Scoped private-reputation journal checks startup, bounded continuity, revision and viewer", TestScopedPrivateReputationWindow);
         Test("Scoped joins absorb real steady private reputation traffic but resnapshot related or unknown durable writes",
             () => TestScopedSlowCut(tempRoot));

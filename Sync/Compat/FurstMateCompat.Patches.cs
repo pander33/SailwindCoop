@@ -102,7 +102,10 @@ namespace SailwindCoop.Sync
                     _dPirate.SetValue(pet, BoxInt(pose.Pirate));
                     _dShiver.SetValue(pet, Box(pose.Shiver));
                     _dPetUntil.SetValue(pet, pose.Petting ? (object)(Time.time + 1f) : BoxFloatNegOne);
-                    AudioClip loop = pose.Loop.Length > 0 ? Call1(_sClip, null, pose.Loop) as AudioClip : null;
+                    // Followers play the simulator's loop directly, bypassing native
+                    // 0.9.9 UpdateVoice. Keep its local sleeping storm-pant gate.
+                    AudioClip loop = FurstMateAudioPolicy.ShouldReplayDogLoop(GameState.sleeping, pose.Petting,
+                        pose.Stormy, pose.Severe, pose.Loop) ? Call1(_sClip, null, pose.Loop) as AudioClip : null;
                     Call2(_dRunLoop, pet, loop, dt);
                 }
                 else
@@ -618,6 +621,11 @@ namespace SailwindCoop.Sync
 
         private static bool GuestBuyClickPrefix(object __instance)
         {
+            // Promotion does not settle a speculative guest charge. Fence the
+            // native shop path before deciding which role handles this click.
+            if (SyncEnabled && SessionGateway.IsDedicatedActive &&
+                CoopProfile.DogPurchases.BlocksNativePurchase(_dogPurchaseWorld))
+                return false;
             if (!Guest) return true;
             try { return RequestDogPurchase(__instance); }
             catch (Exception error)

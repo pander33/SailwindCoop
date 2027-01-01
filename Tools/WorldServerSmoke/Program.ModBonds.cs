@@ -603,25 +603,37 @@ internal static partial class Program
     {
         var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
         var leader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 1,
-            NetId = 2, SessionId = 10, ModFeatures = ModFeatures.FurstMate };
+            NetId = 2, SessionId = 10, PlayerId = Guid.NewGuid(), ModFeatures = ModFeatures.FurstMate };
         var peer = new ModCompatSenderContext { IsPlaying = true, BubbleId = 1,
-            NetId = 3, SessionId = 11, ModFeatures = ModFeatures.FurstMate };
+            NetId = 3, SessionId = 11, PlayerId = Guid.NewGuid(), ModFeatures = ModFeatures.FurstMate };
         var transport = new CapturingTransport();
+        Guid world = Guid.NewGuid();
         Guid Purchase(int id) => new Guid(id, 0, 0, new byte[8]);
-        void Reply(int id)
+        byte[] Frame(byte tag, int id)
         {
-            var data = new byte[41];
-            data[0] = 6;
-            Purchase(id).ToByteArray().CopyTo(data, 25);
-            Assert(compat.HandleModMessage(new PetStateMsg { Data = data }, leader, transport, new[] { leader, peer }),
-                "purchase reply accepted");
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(tag); writer.Write(100L); writer.Write(world.ToByteArray());
+            if (tag != 7) writer.Write(Purchase(id).ToByteArray());
+            if (tag == 15)
+            {
+                writer.Write(31); writer.Write(0f); writer.Write(0f); writer.Write(0f);
+                writer.Write(100); writer.Write(false);
+            }
+            if (tag == 6) { writer.Write(true); writer.Write("bought"); }
+            writer.Flush(); return stream.ToArray();
         }
-        for (int id = 1; id <= 128; id++) compat.RecordPetPurchaseRequester(1, Purchase(id), 11, 3);
-        compat.RecordPetPurchaseRequester(1, Purchase(1), 11, 3);
-        compat.RecordPetPurchaseRequester(1, Purchase(129), 11, 3);
-        Reply(2);
-        Assert(transport.Sent.Count == 0, "oldest unanswered purchase evicted");
-        Reply(1); Reply(1); Reply(3); Reply(129);
+        Assert(compat.HandleModMessage(new PetStateMsg { Data = Frame(7, 0) }, leader, transport, new[] { leader, peer }),
+            "fixture has a canonical purchase world");
+        transport.Sent.Clear();
+        bool Reply(int id) => compat.HandleModMessage(new PetStateMsg { Data = Frame(6, id) }, leader, transport, new[] { leader, peer });
+        bool Admit(byte tag, int id) => compat.AdmitPetPurchaseRequest(new PetRequestMsg { Data = Frame(tag, id) },
+            peer, leader, transport, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        for (int id = 1; id <= 128; id++) Assert(Admit(15, id), "purchase admission");
+        Assert(Admit(18, 1) && Admit(15, 129), "retry refreshes position before bounded pressure");
+        Assert(!Reply(2), "evicted receipt has no live admission");
+        Assert(!Admit(18, 2) && transport.Sent.Count == 0, "oldest unanswered purchase evicted, never fabricated as an unknown refund");
+        Assert(Reply(1) && Reply(1) && Reply(3) && Reply(129), "current receipt identities are recognized");
         Assert(transport.Sent.Count == 3, "retry refreshes position and replies route only once");
         peer.SessionId = 12;
         Reply(4);

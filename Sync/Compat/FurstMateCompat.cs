@@ -13,7 +13,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Shares pets from Dixiecapt's FurstMate 0.9.6. Reflection bindings follow the released DLL.
+    /// Shares pets from Dixiecapt's FurstMate. Reflection bindings checked against released 0.9.6 and 0.9.9 DLLs.
     /// The WorldServer bubble leader runs pet AI. Guests render relayed poses and send interactions through WorldServer.
     /// Missing bindings disable pet synchronization.
     /// </summary>
@@ -48,9 +48,12 @@ namespace SailwindCoop.Sync
         private const float WorldInterval = 1f;
         private static Guid _dogPurchaseWorld;
         private static float _nextPurchaseStatus;
-        private static bool _dedicatedDogWorldSent;
+        private static float _nextPurchaseWorldAnnounce;
+        private static float _nextPurchaseWarning;
+        private static Guid _warnedPurchase;
         private static byte[] _pendingWorldPayload;
         private static float _nextPendingWorldRetry;
+        private static uint _pendingWorldBubble, _pendingWorldEpoch, _pendingWorldLeader;
         private static Dictionary<Guid, DogPurchaseJournal.Charge> PendingPurchases => CoopProfile.DogPurchases.Pending;
 
         // Reflected FurstMate API
@@ -469,7 +472,8 @@ namespace SailwindCoop.Sync
         public static void OnAuthorityChanged()
         {
             _replaying = false;
-            _dedicatedDogWorldSent = false;
+            _nextPurchaseWorldAnnounce = 0f;
+            if (_pendingWorldPayload != null && !PendingWorldMatchesCurrentScope()) ClearPendingWorld();
             _dogGen = _catGen = _birdGen = NoGen;
             _birdVessel=-1;
             _dogSave = _catSave = null;
@@ -490,9 +494,10 @@ namespace SailwindCoop.Sync
         {
             _dogPurchaseWorld = System.Guid.Empty;
             _nextPurchaseStatus = 0f;
-            _dedicatedDogWorldSent = false;
-            _pendingWorldPayload = null;
-            _nextPendingWorldRetry = 0f;
+            _nextPurchaseWorldAnnounce = 0f;
+            _nextPurchaseWarning = 0f;
+            _warnedPurchase = System.Guid.Empty;
+            ClearPendingWorld();
             _replaying = false;
             _dogGen = _catGen = _birdGen = NoGen;
             _birdVessel=-1;
@@ -603,10 +608,36 @@ namespace SailwindCoop.Sync
             return walk.InverseTransformPoint(cc.transform.position);
         }
 
-        // Periodic pet updates
+        private static void ClearPendingWorld()
+        {
+            _pendingWorldPayload = null;
+            _nextPendingWorldRetry = 0f;
+            _pendingWorldBubble = _pendingWorldEpoch = _pendingWorldLeader = 0;
+        }
 
+        private static void CapturePendingWorldScope()
+        {
+            var route = CoopBehaviour.Instance?.Authority;
+            if (route?.HasBubbleAssignment != true) return;
+            _pendingWorldBubble = route.ActiveBubbleId;
+            _pendingWorldEpoch = route.ActiveBubbleEpoch;
+            _pendingWorldLeader = route.LeaderNetId;
+        }
+
+        private static bool PendingWorldMatchesCurrentScope()
+        {
+            var route = CoopBehaviour.Instance?.Authority;
+            if (route?.HasBubbleAssignment != true) return _pendingWorldBubble == 0;
+            // A catch-up baseline can precede the very first assignment.
+            if (_pendingWorldBubble == 0) CapturePendingWorldScope();
+            return _pendingWorldBubble == route.ActiveBubbleId && _pendingWorldEpoch == route.ActiveBubbleEpoch &&
+                _pendingWorldLeader == route.LeaderNetId;
+        }
+
+        // Periodic pet updates
         public static void Tick()
         {
+            if (_pendingWorldPayload != null && !PendingWorldMatchesCurrentScope()) ClearPendingWorld();
             if (Guest && _pendingWorldPayload != null && Time.unscaledTime >= _nextPendingWorldRetry)
             {
                 _nextPendingWorldRetry = Time.unscaledTime + 0.5f;
@@ -620,24 +651,35 @@ namespace SailwindCoop.Sync
                 }
                 catch (Exception e) { Plugin.Logger.LogWarning("[FurstMateCompat] Pending world retry failed: " + e.Message); }
             }
-            if (Guest && _dogPurchaseWorld != System.Guid.Empty && Time.unscaledTime >= _nextPurchaseStatus &&
-                PendingPurchases.TryGetValue(_dogPurchaseWorld, out var purchase))
+            float now = Time.unscaledTime;
+            if (_dogPurchaseWorld != System.Guid.Empty && PendingPurchases.TryGetValue(_dogPurchaseWorld, out var purchase))
             {
-                _nextPurchaseStatus = Time.unscaledTime + 3f;
-                Request(ReqDogPurchaseStatus, w => WritePurchaseId(w, _dogPurchaseWorld, purchase.Purchase));
-            }
-            if (!Host) return;
-            if (SessionGateway.IsDedicatedPlaying && !_dedicatedDogWorldSent)
-            {
-                _dedicatedDogWorldSent = true;
-                var world = HostPurchaseWorld();
-                if (_dogPurchaseWorld == System.Guid.Empty)
+                if (Guest && now >= _nextPurchaseStatus)
                 {
-                    _dogPurchaseWorld = world;
-                    Send(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray()));
+                    _nextPurchaseStatus = now + 3f;
+                    Request(ReqDogPurchaseStatus, w => WritePurchaseId(w, _dogPurchaseWorld, purchase.Purchase));
+                }
+                if (_nextPurchaseWarning == 0f) _nextPurchaseWarning = now + 9f;
+                if (now >= _nextPurchaseWarning && _warnedPurchase != purchase.Purchase)
+                {
+                    _warnedPurchase = purchase.Purchase;
+                    Note("Dog purchase outcome is unconfirmed. Do not buy again; contact the server administrator if it remains unresolved.");
                 }
             }
-            float now = Time.unscaledTime;
+            else
+            {
+                _nextPurchaseWarning = 0f;
+                _warnedPurchase = System.Guid.Empty;
+            }
+            if (!Host) return;
+            if (SessionGateway.IsDedicatedPlaying && _dogPurchaseWorld == System.Guid.Empty && now >= _nextPurchaseWorldAnnounce)
+            {
+                _nextPurchaseWorldAnnounce = now + 3f;
+                var world = HostPurchaseWorld();
+                // Do not publish our provisional token as a confirmed world.
+                // The server echoes the durable canonical token to its author.
+                Send(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray()));
+            }
             if (now >= _nextWorld)
             {
                 _nextWorld = now + WorldInterval;
@@ -649,6 +691,17 @@ namespace SailwindCoop.Sync
                 try { SendPoses(); } catch (Exception e) { Plugin.Logger.LogWarning("[FurstMateCompat] Pose send failed: " + e.Message); }
             }
         }
+    }
+
+    // Pure playback policy; only guest presentation calls it, never native AI
+    // or a leader's original audio. Preserve petting pant and pirate warnings.
+    internal static class FurstMateAudioPolicy
+    {
+        internal static bool ShouldReplayDogLoop(bool sleeping, bool petting, bool stormy, bool severe, string sound) =>
+            !string.IsNullOrEmpty(sound) &&
+            !(sleeping && !petting && (stormy || severe) && string.Equals(sound, "pant", StringComparison.Ordinal));
+
+        internal static bool ShouldReplaySolitudeHowl(bool sleeping) => !sleeping;
     }
 
     internal static class FurstMatePacket
