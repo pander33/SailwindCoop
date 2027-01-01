@@ -182,11 +182,25 @@ namespace SailwindCoop.Net
             stamp = 0;
             lock (_hintLock)
             {
-                if (_stopped || _socket == 0 || !_sockets.TryInfo(connection, out var info) ||
-                    info.Listen != _socket || info.Stamp > 0) return false;
+                uint listen = _socket;
+                if (_stopped || listen == 0 || !_sockets.TryInfo(connection, out var info) ||
+                    info.Listen != listen || info.Stamp > 0) return false;
                 stamp = RelaySockets.NextStamp();
-                return _sockets.TryStamp(connection, stamp) && _sockets.TryInfo(connection, out claimed) &&
-                    RelaySockets.MatchesStamp(claimed, _socket, stamp) && claimed.Account == info.Account;
+                bool verified = false;
+                try
+                {
+                    verified = _sockets.TryStamp(connection, stamp) && _sockets.TryInfo(connection, out claimed) &&
+                        RelaySockets.MatchesStamp(claimed, listen, stamp) && claimed.Account == info.Account;
+                    return verified;
+                }
+                finally
+                {
+                    // A successful stamp can precede a failed identity observation.
+                    // Never strand our now-stamped caller in the unclaimed hint path.
+                    // Check the exact stamp again; an unclaimed or recycled handle
+                    // belongs to somebody else and must stay untouched.
+                    if (!verified) RelaySockets.CloseOwned(_sockets, connection, listen, stamp);
+                }
             }
         }
 
