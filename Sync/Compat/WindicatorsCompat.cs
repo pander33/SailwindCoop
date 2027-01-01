@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 
@@ -173,6 +174,14 @@ namespace SailwindCoop.Sync
         internal static void SyncVisual(ShipItem item, bool remoteHeld, bool inInventory, bool attached)
         {
             if (!_invSwitcherReady || _invSwitcherType == null || item == null || !SyncEnabled) return;
+            SyncVisualCore(item, remoteHeld, inInventory, attached);
+        }
+
+        // Kept apart so that callers never compile Unity calls while Windicators is absent. The offline
+        // smoke cannot compile them at all, and the failure would cut short the item cleanup around it.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SyncVisualCore(ShipItem item, bool remoteHeld, bool inInventory, bool attached)
+        {
             try
             {
                 var switcher = item.GetComponent(_invSwitcherType) ?? item.GetComponentInChildren(_invSwitcherType, true);

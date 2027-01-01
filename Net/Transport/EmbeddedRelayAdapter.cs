@@ -17,8 +17,9 @@ namespace SailwindCoop.Net
         internal const int BatchPerRoute = 8;
         internal const int IdleMs = 60000; // Beyond the ordinary Embedded 45 s disconnect timeout.
         // While the main thread saves the world, nobody reads a route's socket. A full buffer would
-        // drop the newest packet, and at a stop that is the farewell.
-        private const int WorldReceiveBuffer = 1 << 20;
+        // drop the newest packet, and at a stop that is the farewell. LiteNetLib repeats every packet the
+        // guest has not confirmed: 40 of them filled 1 MB in 0.7 s. The system takes the memory only as it fills.
+        private const int WorldReceiveBuffer = 1 << 23;
         private const int PortAttempts = 8;
 
         // A transport lifetime, not a credential. The controller must capture this object at bind

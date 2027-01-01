@@ -304,7 +304,7 @@ internal static class NativeSteamRelayTests
             foreach (var peer in rig.Server.ConnectedPeerList.ToArray())
                 for (int i = 0; i < (reliable ? 40 : 300); i++)
                     peer.Send(new byte[900], reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
-            Thread.Sleep(reliable ? 600 : 150);
+            Thread.Sleep(reliable ? 1500 : 150); // The repeats of a long save outgrow a 1 MB socket.
             rig.DrainWorld();
             rig.Stop();
             guest.WaitFarewell(Farewell);

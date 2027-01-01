@@ -51,8 +51,10 @@ namespace ProtocolSmoke
             foreach (string key in new[] { "Visible traders", "Enable water damage", "Water damage speed", "Drying speed",
                 "Lantern drying as % covered", "Enable fragile cargo", "Planks needed", "Pole weight", "Tarp wearing" })
                 Check(ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.EconomyOverhaulGuid && r.Key == key) == 1, "compared once: " + key);
-            Check(ModCatalog.SimulationSettings.Where(r => ModCatalog.RemovedSetting(r, new System.Version(1, 3, 3))).Single().Key == "Join side by side" &&
-                !ModCatalog.SimulationSettings.Any(r => ModCatalog.RemovedSetting(r, new System.Version(1, 2, 4))), "only 1.3 lacks a setting");
+            // Each mod has its own versions, so only this mod's rows may be asked about them.
+            var economyRows = ModCatalog.SimulationSettings.Where(r => r.Guid == ModCatalog.EconomyOverhaulGuid).ToArray();
+            Check(economyRows.Where(r => ModCatalog.RemovedSetting(r, new System.Version(1, 3, 3))).Single().Key == "Join side by side" &&
+                !economyRows.Any(r => ModCatalog.RemovedSetting(r, new System.Version(1, 2, 4))), "only 1.3 lacks a setting");
 
             FishCatchMsg Buy(EoCargoPurchase purchase, out byte[] bytes)
             {
