@@ -9,6 +9,29 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestLeopardCutterPromotionProjection()
+    {
+        var projection = new LeopardCutterProjection();
+        var cut = new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Flag = true,
+            ReadyMask = 900, X = 100, Y = 4, Z = 200, Rw = 1 };
+        projection.Confirm(cut);
+        Assert(projection.Pending && !projection.Complete(false), "active baseline received while native body absent");
+        Assert(!projection.TryClear() && ReferenceEquals(projection.Confirmed, cut), "authority change cannot discard unprojected reliable cut");
+        projection.BeginRetry();
+        Assert(!projection.Complete(false) && !projection.TryClear() && projection.Confirmed.X == 100,
+            "new simulator must retain exact confirmed position while body still absent");
+        projection.BeginRetry();
+        Assert(projection.Complete(true) && !projection.Pending && ReferenceEquals(projection.Confirmed, cut),
+            "once the body is available, project the original reliable cut before publishing");
+        Assert(projection.TryClear() && projection.Confirmed == null, "completed projection may be retired after own snapshot");
+        projection.Confirm(cut);
+        projection.Complete(false);
+        var hoist = new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Flag = false, ReadyMask = 901 };
+        projection.Confirm(hoist);
+        Assert(projection.Complete(true) && !projection.Confirmed.Flag && projection.TryClear(),
+            "new hoist supersedes pending active cut and is safe without an active body");
+    }
+
     private static void TestLeopardCutterLifecycle()
     {
         ulong wireTick = 0;

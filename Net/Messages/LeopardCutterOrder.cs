@@ -52,4 +52,31 @@ namespace SailwindCoop.Net
             return true;
         }
     }
+    // Reliable cut retained until native projection succeeds; promotion is not a new cut.
+    internal sealed class LeopardCutterProjection
+    {
+        internal LeopardStateMsg Confirmed { get; private set; }
+        internal bool Pending { get; private set; }
+
+        internal void Confirm(LeopardStateMsg cut)
+        {
+            Confirmed = cut;
+            Pending = true;
+        }
+
+        internal void BeginRetry() => Pending = true;
+        internal bool Complete(bool projected)
+        {
+            Pending = !projected;
+            return projected;
+        }
+
+        // Only a completed projection may be discarded on loss of authority or own snapshot.
+        internal bool TryClear()
+        {
+            if (Pending) return false;
+            Confirmed = null;
+            return true;
+        }
+    }
 }

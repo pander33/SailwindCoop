@@ -16,7 +16,7 @@ internal static partial class Program
         Assert(Calls("ApplyConfirmedCutter", "ApplyTransition") && Calls("ApplyConfirmedCutter", "ApplySnapshot") &&
             Calls("ApplyConfirmedCutter", "ApplyClientCutter"), "only confirmed reliable lifecycle projects active state");
         Assert(Calls("HandleOnClient", "ReplayPending") && Calls("ReplayPending", "ApplyPendingMessage") &&
-            Calls("OnCloneCreated", "ReplayPending") && Calls("TickClientCutter", "ApplyClientCutter"),
+            Calls("OnCloneCreated", "ReplayPending") && Calls("TickClientCutter", "EnsureConfirmedCutterProjected"),
             "reliable state must survive absent local body and be replayed when it is available");
         Assert(Calls("PreCutterLaunch", "SimulatesLeopard") && Calls("PreCutterHoist", "SimulatesLeopard") &&
             Calls("PostCutterToggle", "SimulatesLeopard") && Calls("HandleOnHost", "SimulatesLeopard") &&
@@ -24,5 +24,9 @@ internal static partial class Program
         Assert(Calls("TrySendInitialSnapshot", "BroadcastCutterToggle") && Calls("BroadcastCutterToggle", "NextWireTick") &&
             Calls("TickHostCutter", "NextWireTick"),
             "first reliable cutter lifecycle cut must include transition timing even when hoisted");
+        Assert(Calls("Tick", "EnsureConfirmedCutterProjected") && Calls("TrySendInitialSnapshot", "TryCaptureCutterPose") && Calls("BroadcastCutterToggle", "TryCaptureCutterPose"),
+            "promotion must wait for confirmed cutter projection and never publish an absent active body");
+        Assert(Calls("PreTrapdoorActivate", "SimulatesLeopard") && Calls("PreCarriageActivate", "SimulatesLeopard") && Calls("PreCannonActivate", "SimulatesLeopard") && Calls("PreCarriageMove", "SimulatesLeopard") && Calls("PreCannonFire", "SimulatesLeopard") && Calls("PostCarriageMove", "SimulatesLeopard") && Calls("PostCannonFire", "SimulatesLeopard"),
+            "local mutations and state publication must require granted hull simulation");
     }
 }

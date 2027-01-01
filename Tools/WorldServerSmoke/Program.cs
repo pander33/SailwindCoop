@@ -1172,6 +1172,7 @@ internal static partial class Program
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
             Test("HMS Leopard multi-copy cloned purchases, per-vessel isolation/reload and SailCollisionFix known-mod registration", () => TestLeopardMultiCopyPurchaseAndSailCollisionFix(tempRoot));
             Test("HMS Leopard cutter lifecycle fences delayed poses, relaunch and cold baseline", TestLeopardCutterLifecycle);
+            Test("HMS Leopard cutter promotion retains pending reliable cut until native body projection", TestLeopardCutterPromotionProjection);
             Test("HMS Leopard cutter authority follows the current vessel simulator", () => TestLeopardCutterAuthority(tempRoot));
             Test("HMS Leopard cutter follower keeps output order across producer clocks", TestLeopardCutterOutputOrder);
             Test("Dedicated Mod API Sprint 3B: HasCompatibleClient, EnumerateKeys, SubmitTransaction atomic CAS+WAL, ItemSpawned/Transferred/Despawned events", () => TestSprint3BServerContractsV41(tempRoot));
