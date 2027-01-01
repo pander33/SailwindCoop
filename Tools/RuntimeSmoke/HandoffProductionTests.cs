@@ -399,7 +399,7 @@ internal static class HandoffProductionTests
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
-            var route = coop.Methods.Single(m => m.HasBody && Calls(m, "RequestWhaleCensus"));
+            var route = coop.Methods.Single(m => m.HasBody && Calls(m, "RequestEncounterCensus"));
             assert(Calls(route, "OnRouteChanged") && Calls(route, "get_IsBubbleLeader") &&
                 Calls(route, "OnDedicatedAuthorityRouteChanged"), "a follower can switch wildlife streams without a role change");
             var re = plugin.MainModule.Types.Single(t => t.Name == "RandomEncountersCompat");
@@ -407,6 +407,10 @@ internal static class HandoffProductionTests
             assert(patch.Body.Instructions.Any(i => i.Operand is string name && name == "PreCheckWhaleDistance") &&
                 Calls(re.Methods.Single(m => m.Name == "PreCheckWhaleDistance"), "get_ClientActive"),
                 "local observer distance can retire a replicated whale before its producer does");
+            var census = re.Methods.Single(m => m.Name == "RequestEncounterCensus").Body.Instructions
+                .Select(i => (i.Operand as FieldReference)?.Name).ToList();
+            assert(census.Contains("_whaleCensusPending") && census.Contains("_sendFullEffects"),
+                "a leader that keeps its role under another bubble ID leaves its crew without its fog and storm");
         });
         test("Dedicated vanilla NPC source change releases the old puppets before accepting the next producer", () =>
         {

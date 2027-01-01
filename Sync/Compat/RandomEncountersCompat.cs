@@ -517,7 +517,13 @@ namespace SailwindCoop.Sync
         // retires a slot early cannot recover it until the next complete census.
         private static bool PreCheckWhaleDistance() => !ClientActive;
 
-        internal static void RequestWhaleCensus() => _whaleCensusPending = true;
+        // For a leader that keeps its role under another bubble ID. The server holds no encounters for that
+        // bubble, or those of the leader that led it before, and the crew has just been given them.
+        internal static void RequestEncounterCensus()
+        {
+            _whaleCensusPending = true;
+            _sendFullEffects = true;
+        }
 
         private static void PostSpawnWhale(int __0)
         {

@@ -495,7 +495,7 @@ namespace SailwindCoop.Runtime
                 // A follower can switch producers without changing roles. A continuing
                 // leader can also inherit a different bubble ID while keeping its animals.
                 SeaLifeCompat.OnRouteChanged(Authority.IsBubbleLeader);
-                if (Authority.IsBubbleLeader) RandomEncountersCompat.RequestWhaleCensus();
+                if (Authority.IsBubbleLeader) RandomEncountersCompat.RequestEncounterCensus();
                 OriginCatchUp.ForgetHostOffset();
                 Boats?.ResetRemotePoseReadiness();
                 NpcBoats?.OnDedicatedAuthorityRouteChanged();
