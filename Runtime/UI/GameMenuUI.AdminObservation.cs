@@ -113,7 +113,12 @@ namespace SailwindCoop.Runtime
                         ResetBodyPage();_observeCharacter=!_observeCharacter;Refresh();
                     });
                     if(_observeCharacter)
-                    {string info=BuildBodyPage(rows,out primary);primary=toggle;return info;}
+                    {
+                        string info=BuildBodyPage(rows,out primary);
+                        if(!string.IsNullOrEmpty(primary.Label))rows.Insert(0,primary);
+                        primary=toggle;
+                        return info;
+                    }
                     primary=toggle;
                 }
                 else _observeCharacter=false;

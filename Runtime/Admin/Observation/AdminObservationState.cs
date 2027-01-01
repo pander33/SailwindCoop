@@ -79,7 +79,39 @@ namespace SailwindCoop.Runtime
     {
         internal const float Radius = 500f; // Camera-only. Never extends simulation or triggers remote streaming.
         internal const float FirstPersonRadius = 8f; // Do not inherit a detached native view from another camera mod.
+        internal const float MinSpeedMultiplier = 1f;
+        internal const float MaxSpeedMultiplier = 100f;
+        internal const float SpeedMultiplierNotchesPerDecade = 10f; // 20 scroll notches cover 1x..100x smoothly
         internal static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        internal static float ClampSpeedMultiplier(float multiplier)
+        {
+            if (!Finite(multiplier) || multiplier <= MinSpeedMultiplier) return MinSpeedMultiplier;
+            if (multiplier >= MaxSpeedMultiplier) return MaxSpeedMultiplier;
+            return multiplier;
+        }
+        internal static float StepSpeedMultiplier(float current, float scrollDelta)
+        {
+            float baseMult = ClampSpeedMultiplier(current);
+            if (!Finite(scrollDelta) || scrollDelta == 0f) return baseMult;
+            double clampedScroll = Math.Max(-20.0, Math.Min(20.0, (double)scrollDelta));
+            double next = baseMult * Math.Pow(10.0, clampedScroll / SpeedMultiplierNotchesPerDecade);
+            if (scrollDelta < 0f && next <= MinSpeedMultiplier + 5e-4) return MinSpeedMultiplier;
+            if (scrollDelta > 0f && next >= MaxSpeedMultiplier - 5e-3) return MaxSpeedMultiplier;
+            return ClampSpeedMultiplier((float)next);
+        }
+        internal static float ComputeFreeMoveSpeed(float baseSpeed, float speedMultiplier, bool boost)
+        {
+            if (!Finite(baseSpeed) || baseSpeed <= 0f) return 0f;
+            float speed = baseSpeed * ClampSpeedMultiplier(speedMultiplier) * (boost ? 2f : 1f);
+            return Finite(speed) ? speed : 0f;
+        }
+        internal static string FormatSpeedMultiplier(float multiplier)
+        {
+            float m = ClampSpeedMultiplier(multiplier);
+            return m < 10f
+                ? m.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "x"
+                : m.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "x";
+        }
         internal static bool IsWithin(float ax, float ay, float az, float x, float y, float z, float radius)
         {
             if (!Finite(ax) || !Finite(ay) || !Finite(az) || !Finite(x) || !Finite(y) || !Finite(z) || !Finite(radius) || radius <= 0f) return false;

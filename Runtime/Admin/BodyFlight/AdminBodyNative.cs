@@ -23,6 +23,8 @@ namespace SailwindCoop.Runtime
             foreach(string name in new[]{"ObserverTriggerEnter","OnTriggerEnter"})
                 hooks.Install(typeof(PlayerEmbarkerNew),name,new[]{typeof(Collider)},m=>h.Patch(m,
                     prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeEmbark))));
+            hooks.Install(typeof(GameInput),"GetScrollAxis",Type.EmptyTypes,m=>h.Patch(m,
+                prefix:new HarmonyMethod(typeof(AdminBodyNative),nameof(RunNativeScroll))));
             Ready=hooks.Installed==hooks.Total&&BoatField!=null&&Embarked!=null&&SmallCol!=null&&FrameDelay!=null&&
                 ClimbBody?.FieldType==typeof(CharacterController)&&SwimBody?.FieldType==typeof(CharacterController)&&
                 ClimbMotor?.FieldType==typeof(OVRPlayerController)&&FallMomentum?.FieldType==typeof(float)&&
@@ -128,6 +130,11 @@ namespace SailwindCoop.Runtime
         // world's gravity/colliders are untouched. Collision-on uses CharacterController.Move.
         private static bool RunNativeController(OVRPlayerController __instance) =>
             CoopBehaviour.Instance?.BodyMovementLeased(__instance)!=true;
+        private static bool RunNativeScroll(ref float __result)
+        {
+            if(CoopBehaviour.Instance?.AdminFreeBodyWheelSpeedActive!=true)return true;
+            __result=0f;return false;
+        }
     }
 
     internal sealed class AdminBodyShoreAnchor

@@ -13,7 +13,7 @@ internal static partial class Program
             var input=oculus.MainModule.Types.Single(t=>t.Name=="GameInput");
             foreach(string method in new[]{"GetKey","GetKeyDown","GetKeyUp"})
                 Assert(input.Methods.Any(m=>m.Name==method&&m.IsStatic&&m.Parameters.Count==1&&m.Parameters[0].ParameterType.Name=="InputName"&&m.ReturnType.MetadataType==MetadataType.Boolean));
-            foreach(string method in new[]{"GetPrimaryVertical","GetPrimaryHorizontal","GetSecondaryVertical","GetSecondaryHorizontal"})
+            foreach(string method in new[]{"GetPrimaryVertical","GetPrimaryHorizontal","GetSecondaryVertical","GetSecondaryHorizontal","GetScrollAxis"})
                 Assert(input.Methods.Any(m=>m.Name==method&&m.IsStatic&&m.Parameters.Count==0&&m.ReturnType.MetadataType==MetadataType.Single));
             var look=core.MainModule.Types.Single(t=>t.Name=="MouseLook");
             Assert(look.Methods.Any(m=>m.Name=="Update"&&m.Parameters.Count==0&&!m.IsStatic));
@@ -68,6 +68,10 @@ internal static partial class Program
             Assert(picker.Count(i=>i.Operand is MethodReference mr&&mr.DeclaringType.Name=="Physics"&&mr.Name=="Raycast")==1);
             Assert(!calls.Any(m=>m.DeclaringType.Name=="Physics"&&m.Name!="Raycast"||m.Name=="set_enabled"&&m.DeclaringType.Name=="Collider"));
             Assert(ctrl.Methods.Single(m=>m.Name=="TickInspection").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="_inspectPicking"));
+            var tickCalls=ctrl.Methods.Single(m=>m.Name=="Tick").Body.Instructions.Select(i=>i.Operand).OfType<MethodReference>().ToArray();
+            Assert(tickCalls.Any(m=>m.DeclaringType.Name=="AdminObservationBounds"&&m.Name=="StepSpeedMultiplier"));
+            Assert(tickCalls.Any(m=>m.DeclaringType.Name=="AdminObservationBounds"&&m.Name=="ComputeFreeMoveSpeed"));
+            Assert(!tickCalls.Any(m=>m.Name=="SetZoom"));
             // Protocol 152 panel evacuation suspends pose publication until the
             // destination scene has loaded. Observation cannot begin or remain
             // active on that stale scene cut or while the relocation runner owns it.

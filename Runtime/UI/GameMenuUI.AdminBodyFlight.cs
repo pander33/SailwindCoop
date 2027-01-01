@@ -80,14 +80,19 @@ namespace SailwindCoop.Runtime
                 AdminBodyNative.Ready && _coop.Dedicated?.AdminTeleportInFlight!=true && (free||AdminObservationInputPatches.Ready);
             if(free)
             {
+                var fb=_coop.FreeBodyAdmin;
                 if(_coop.AdminBodyFlightActive)
-                    rows.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{_coop.FreeBodyAdmin.Stop("Character flight disabled.");Refresh();}));
+                    rows.Add(AdminEntry("Stop Character flight",AdminFreeBodyFlightWire.Fly,()=>{fb.Stop("Character flight disabled.");Refresh();}));
                 else
                 {
                     primary=AdminEntry("Start Character flight",AdminFreeBodyFlightWire.Fly,()=>PreviewBody(AdminFreeBodyFlightWire.Fly),idle);
                     rows.Add(AdminEntry("Noclip flight",AdminFreeBodyFlightWire.Noclip,()=>PreviewBody(AdminFreeBodyFlightWire.Noclip),idle));
                 }
-                return _bodyPageStatus??"Administrator Character flight. Other players see your character.\nWASD: move | Space/Ctrl: up/down | Shift: faster | Home: stop";
+                rows.Add(AdminEntry("Wheel speed (1x-100x): "+(fb.WheelSpeedEnabled?"ON":"OFF"),AdminFreeBodyFlightWire.Fly,()=>{
+                    fb.SetWheelSpeedEnabled(!fb.WheelSpeedEnabled);Refresh();
+                }));
+                return _bodyPageStatus??("Administrator Character flight. Other players see your character.\nWASD: move | Space/Ctrl: up/down | Shift: faster"+
+                    (fb.WheelSpeedEnabled?" | Wheel: 1x-100x":"")+" | Home: stop");
             }
             rows.Add(AdminEntry("Fly with collisions",AdminBodyFlightWire.Fly,()=>PreviewBody(AdminBodyFlightWire.Fly),idle));
             if(c?.HasAction(AdminBodyFlightWire.Noclip)==true)

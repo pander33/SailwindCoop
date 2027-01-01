@@ -14,6 +14,7 @@ namespace SailwindCoop.Runtime
         internal bool ProjectedAdminBodyActive=>_adminBody?.Active==true;
         internal bool AdminBodyFlightActive => ProjectedAdminBodyActive||_adminFreeBody?.Active==true;
         internal bool AdminFreeBodyDetached=>_adminFreeBody?.Detached==true;
+        internal bool AdminFreeBodyWheelSpeedActive=>_adminFreeBody?.WheelSpeedActive==true;
         internal bool AdminFreeBodyRelocationBlocked=>_adminFreeBody?.RelocationBlocked==true;
         internal bool AdminFreeBodyNeedsColdScene=>_adminFreeBody?.NeedsColdScene==true;
         internal bool PrepareAdminFreeBodySave()=>_adminFreeBody?.PrepareSaveAtCurrentBody()!=false;

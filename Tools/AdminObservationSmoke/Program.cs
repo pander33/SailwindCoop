@@ -61,6 +61,32 @@ internal static partial class Program
             Assert(!AdminObservationTarget.Vessel(target, 42, 3).Matches(AdminObservationTarget.Vessel(Guid.NewGuid(), 42, 3)));
             s.Stop(); Assert(!s.TryStart(AdminObservationMode.Follow, default, scope, true));
         });
+        Test("free camera wheel speed multiplier scales smoothly between 1x and 100x", () => {
+            float m = AdminObservationBounds.MinSpeedMultiplier;
+            Assert(m == 1f && AdminObservationBounds.FormatSpeedMultiplier(m) == "1x");
+            Assert(AdminObservationBounds.StepSpeedMultiplier(m, -1f) == 1f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(m, 0f) == 1f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(m, float.NaN) == 1f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(float.NaN, 0f) == 1f);
+            float recovered = AdminObservationBounds.StepSpeedMultiplier(float.NaN, 1f);
+            Assert(recovered > 1.2f && recovered < 1.3f);
+            for (int i = 0; i < 10; i++) m = AdminObservationBounds.StepSpeedMultiplier(m, 1f);
+            Assert(Math.Abs(m - 10f) < 0.01f && AdminObservationBounds.FormatSpeedMultiplier(m) == "10x");
+            for (int i = 0; i < 10; i++) m = AdminObservationBounds.StepSpeedMultiplier(m, 1f);
+            Assert(m == 100f && AdminObservationBounds.FormatSpeedMultiplier(m) == "100x");
+            Assert(AdminObservationBounds.StepSpeedMultiplier(m, 1f) == 100f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(1f, 10000f) == 100f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(100f, -10000f) == 1f);
+            for (int i = 0; i < 20; i++) m = AdminObservationBounds.StepSpeedMultiplier(m, -1f);
+            Assert(m == 1f && AdminObservationBounds.FormatSpeedMultiplier(m) == "1x");
+            // Tiny smooth-scroll increments away from bounds must not be swallowed
+            Assert(AdminObservationBounds.StepSpeedMultiplier(1f, 0.0001f) > 1f);
+            Assert(AdminObservationBounds.StepSpeedMultiplier(100f, -0.0001f) < 100f);
+            Assert(Math.Abs(AdminObservationBounds.ComputeFreeMoveSpeed(15f, 1f, false) - 15f) < 1e-4f);
+            Assert(Math.Abs(AdminObservationBounds.ComputeFreeMoveSpeed(15f, 100f, false) - 1500f) < 1e-2f);
+            Assert(Math.Abs(AdminObservationBounds.ComputeFreeMoveSpeed(15f, 100f, true) - 3000f) < 1e-2f);
+            Assert(AdminObservationBounds.ComputeFreeMoveSpeed(float.NaN, 10f, false) == 0f);
+        });
         Test("free camera bounds finite and clamp to radius", () => {
             Assert(AdminObservationBounds.TryClamp(0,0,0, 1000,0,0, 300, out float x, out float y, out float z));
             Assert(x == 300 && y == 0 && z == 0);

@@ -20,6 +20,8 @@ internal static class Program
             Check(!update.IsStatic&&update.Parameters.Count==0&&update.ReturnType.MetadataType==MetadataType.Void,"exact client-only movement prefix");
             Check(Calls(update,"CharacterController","Move"),"hook owns the native capsule movement rather than camera projection");
             Check(M(c,"Stop").Body.Instructions.Any(i=>i.Operand is FieldReference f&&f.Name=="FallSpeed"),"native Stop resets accumulated descent");
+            var scroll=M(o.MainModule.GetType("GameInput"),"GetScrollAxis");
+            Check(scroll.IsStatic&&scroll.Parameters.Count==0&&scroll.ReturnType.MetadataType==MetadataType.Single,"native scroll axis hook signature");
         }
         Check(SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(20f*20f)&&
             !SailwindCoop.Runtime.AdminBodyRecoveryGate.NearbyFreeCollisionCorrection(241f*241f)&&
@@ -259,7 +261,17 @@ internal static class Program
             Check(Calls(M(coop,"get_AdminBodyFlightActive"),"AdminFreeBodyController","get_Active")&&
                 !Calls(M(coop,"get_AdminBodyInputBlocked"),"AdminFreeBodyController","get_Active"),
                 "camera exclusion without globally blocking LIVE gameplay input");
+            Check(Calls(M(free,"Tick"),"AdminObservationBounds","StepSpeedMultiplier")&&
+                Calls(M(free,"Tick"),"AdminObservationBounds","ComputeFreeMoveSpeed")&&
+                Calls(M(free,"Tick"),"AdminFreeBodyController","get_WheelSpeedActive")&&
+                Calls(M(free,"get_WheelInputBlocked"),"CoopBehaviour","get_IsMoneyHandOffering")&&
+                Calls(M(free,"get_WheelInputBlocked"),"DiceTableInput","get_BlocksDirectTeleport")&&
+                Calls(M(ui,"BuildBodyPage"),"AdminFreeBodyController","get_WheelSpeedEnabled")&&
+                ui.NestedTypes.SelectMany(nt=>nt.Methods).Where(m=>m.HasBody).Any(m=>Calls(m,"AdminFreeBodyController","SetWheelSpeedEnabled")),
+                "LIVE Character flight wheel speed toggle scales 1x..100x and yields to active overlays/cameras");
             var native=types.Single(t=>t.Name=="AdminBodyNative");
+            Check(Calls(M(native,"RunNativeScroll"),"CoopBehaviour","get_AdminFreeBodyWheelSpeedActive"),
+                "native scroll is suppressed only while LIVE Character flight wheel speed is enabled and flying");
             Check(Calls(M(native,"MoveSwimmer"),"CoopBehaviour","FreeBodySecondaryMovementLeased")&&
                 Calls(M(native,"MoveSwimmer"),"CharacterController","Move"),
                 "only exact LIVE mover's buoyancy Move is skipped; native swim status remains live");

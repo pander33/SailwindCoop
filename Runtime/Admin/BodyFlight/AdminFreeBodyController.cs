@@ -55,6 +55,21 @@ namespace SailwindCoop.Runtime
         private readonly AdminBodyCollisionLease _collision=new AdminBodyCollisionLease();
         internal bool Active=>_flying||_request!=Guid.Empty;
         internal bool Detached=>_flying;
+        internal bool WheelSpeedEnabled { get; private set; }
+        internal float SpeedMultiplier { get; private set; } = AdminObservationBounds.MinSpeedMultiplier;
+        private bool WheelInputBlocked =>
+            _coop.IsMoneyHandOffering ||
+            _coop.Dice?.Input?.BlocksDirectTeleport == true ||
+            BoatCamera.on ||
+            FreeCamCompat.IsFreeCameraOn ||
+            FreeCamCompat.IsPhotoModeOpen ||
+            (MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null);
+        internal bool WheelSpeedActive => _flying && WheelSpeedEnabled && InputReady && !WheelInputBlocked;
+        internal void SetWheelSpeedEnabled(bool enabled)
+        {
+            WheelSpeedEnabled=enabled;
+            if(!enabled)SpeedMultiplier=AdminObservationBounds.MinSpeedMultiplier;
+        }
         // Home restores ordinary movement where the pilot chooses. Only an
         // accepted native landing/release allows another native travel lease.
         internal bool RelocationBlocked=>Active||_settling||_blockedScene;
@@ -125,6 +140,7 @@ namespace SailwindCoop.Runtime
             if(!AdminBodyNative.DetachForFreeFlight(_embark,_body))return false;
             _coop.Players?.ForgetLocalBoatForAdminFlight();
             _motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);
+            SpeedMultiplier=AdminObservationBounds.MinSpeedMultiplier;
             _hasClear=false;
             if(ClearAt(_body.transform.position))
             {_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
@@ -192,16 +208,22 @@ namespace SailwindCoop.Runtime
                 {Stop("Character flight ended: session or native movement changed.");return;}
                 if(InputReady&&Input.GetKeyDown(KeyCode.Home)){Stop("Character flight disabled.");return;}
                 if(!InputReady)return;
-                float speed=Input.GetKey(KeyCode.LeftShift)?(Input.GetKey(KeyCode.LeftAlt)?30:15):6;
+                if(WheelSpeedActive)
+                {
+                    float scroll=Input.mouseScrollDelta.y;
+                    if(scroll!=0f)SpeedMultiplier=AdminObservationBounds.StepSpeedMultiplier(SpeedMultiplier,scroll);
+                }
+                float baseSpeed=Input.GetKey(KeyCode.LeftShift)?(Input.GetKey(KeyCode.LeftAlt)?30f:15f):6f;
+                float speed=WheelSpeedEnabled?AdminObservationBounds.ComputeFreeMoveSpeed(baseSpeed,SpeedMultiplier,false):baseSpeed;
                 Vector3 forward=Vector3.ProjectOnPlane(_body.transform.forward,Vector3.up).normalized;
                 Vector3 right=Vector3.Cross(Vector3.up,forward);
                 Vector3 direction=forward*(Key(KeyCode.W)-Key(KeyCode.S))+right*(Key(KeyCode.D)-Key(KeyCode.A))+
                     Vector3.up*(Key(KeyCode.Space)-Key(KeyCode.LeftControl));
-                var step=Vector3.ClampMagnitude(direction,1)*speed*Mathf.Min(Time.unscaledDeltaTime,.075f);
+                var step=Vector3.ClampMagnitude(direction,1)*speed*Mathf.Clamp(Time.unscaledDeltaTime,0f,.075f);
                 if(_noclip)
                 {
                     _body.transform.position+=step;
-                    if(ClearAt(_body.transform.position)){_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
+                    if(!CoordSpace.ShiftingThisFrame&&ClearAt(_body.transform.position)){_lastClearReal=CoordSpace.LocalToReal(_body.transform.position);_hasClear=true;}
                 }
                 else _body.Move(step);
             }
@@ -306,6 +328,7 @@ namespace SailwindCoop.Runtime
                 }
                 if(_motor!=null){_motor.Stop();AdminBodyNative.ResetClimbMomentum(_climb,_motor);}
                 _flying=false;
+                SpeedMultiplier=AdminObservationBounds.MinSpeedMultiplier;
                 _settling=SameLink;
                 _nextGround=0;_stopFrame=Time.frameCount;
                 _coop.Players?.ForgetLocalBoatForAdminFlight();
@@ -402,11 +425,14 @@ namespace SailwindCoop.Runtime
         private void Clear()
         {
             _request=_token=Guid.Empty;_beforeApply=null;_flying=_settling=_noclip=_hasClear=_blockedScene=_exitRequested=_recalled=false;
+            SpeedMultiplier=AdminObservationBounds.MinSpeedMultiplier;
             _body=null;_motor=null;_climb=null;_swim=null;_embark=null;_session=null;_action=null;
         }
         internal void Draw()
         {
-            if(_flying)GUI.Label(new Rect(16,54,680,38),"Character flight | "+(_noclip?"NOCLIP":"collisions on")+" | WASD, Space/Ctrl, Shift | Home: stop");
+            if(!_flying)return;
+            string wheel=WheelSpeedEnabled?" | Wheel speed ("+AdminObservationBounds.FormatSpeedMultiplier(SpeedMultiplier)+")":"";
+            GUI.Label(new Rect(16,54,Mathf.Min(Screen.width-32,760),38),"Character flight | "+(_noclip?"NOCLIP":"collisions on")+" | WASD, Space/Ctrl, Shift"+wheel+" | Home: stop");
         }
     }
 }

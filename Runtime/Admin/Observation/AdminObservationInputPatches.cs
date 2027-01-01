@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
             var hooks=new PatchHookCatalog();
             foreach(string name in new[]{"GetKey","GetKeyDown","GetKeyUp"})
                 hooks.Install(typeof(GameInput),name,new[]{typeof(InputName)},m=>harmony.Patch(m,prefix:new HarmonyMethod(typeof(AdminObservationInputPatches),nameof(Key))));
-            foreach(string name in new[]{"GetPrimaryVertical","GetPrimaryHorizontal","GetSecondaryVertical","GetSecondaryHorizontal"})
+            foreach(string name in new[]{"GetPrimaryVertical","GetPrimaryHorizontal","GetSecondaryVertical","GetSecondaryHorizontal","GetScrollAxis"})
                 hooks.Install(typeof(GameInput),name,Type.EmptyTypes,m=>harmony.Patch(m,prefix:new HarmonyMethod(typeof(AdminObservationInputPatches),nameof(Axis))));
             hooks.Install(typeof(MouseLook),"Update",Type.EmptyTypes,m=>harmony.Patch(m,prefix:new HarmonyMethod(typeof(AdminObservationInputPatches),nameof(Mouse))));
             hooks.Install(typeof(OVRPlayerController),nameof(OVRPlayerController.UpdateMovement),Type.EmptyTypes,m=>harmony.Patch(m,prefix:new HarmonyMethod(typeof(AdminObservationInputPatches),nameof(Movement))));

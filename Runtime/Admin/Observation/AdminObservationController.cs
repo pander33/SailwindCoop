@@ -27,9 +27,11 @@ namespace SailwindCoop.Runtime
         internal Camera RenderCamera => IsActive && _camera!=null && _camera.isActiveAndEnabled ? _camera : null;
         internal Camera NativeCamera=>IsActive && _source!=null && _source.isActiveAndEnabled ? _source : null;
         internal float Speed {get;private set;}=15f;
+        internal float SpeedMultiplier {get;private set;}=AdminObservationBounds.MinSpeedMultiplier;
         internal float Zoom {get;private set;}=60f;
         internal string Status {get;private set;}="Camera inactive";
         internal void SetSpeed(float speed) { if(AdminObservationBounds.Finite(speed))Speed=Mathf.Clamp(speed,2f,60f); }
+        internal void SetSpeedMultiplier(float multiplier) { if(AdminObservationBounds.Finite(multiplier))SpeedMultiplier=AdminObservationBounds.ClampSpeedMultiplier(multiplier); }
         internal void SetZoom(float zoom) { if(AdminObservationBounds.Finite(zoom))Zoom=Mathf.Clamp(zoom,25,90); }
         internal bool TryStartFree()=>TryStart(AdminObservationMode.Free,default);
         internal bool TryFollowPlayer(uint netId)
@@ -108,7 +110,7 @@ namespace SailwindCoop.Runtime
                 _body=body;_source=source;_target=t;
                 _real=CoordSpace.LocalToReal(source.transform.position);
                 Vector3 e=source.transform.eulerAngles; _yaw=mode==AdminObservationMode.Follow && t!=null ? Mathf.DeltaAngle(t.eulerAngles.y,e.y) : e.y; _pitch=Mathf.Clamp(Mathf.DeltaAngle(0,e.x),-85,85);
-                _distance=12; Zoom=Mathf.Clamp(source.fieldOfView,25,90); _nextRenew=Time.unscaledTime+3;
+                _distance=12; SpeedMultiplier=AdminObservationBounds.MinSpeedMultiplier; Zoom=Mathf.Clamp(source.fieldOfView,25,90); _nextRenew=Time.unscaledTime+3;
                 var go=_rig=new GameObject("Coop Admin Observation Camera");
                 _camera=go.AddComponent<Camera>(); _camera.enabled=false;
                 _camera.CopyFrom(source); _camera.enabled=false;
@@ -146,18 +148,18 @@ namespace SailwindCoop.Runtime
                 _yaw=Mathf.Repeat(_yaw+Mathf.Clamp(Input.GetAxisRaw("Mouse X"),-20,20)*3f,360f);
                 _pitch=Mathf.Clamp(_pitch-Mathf.Clamp(Input.GetAxisRaw("Mouse Y"),-20,20)*3f,-85,85);
                 TickInspection(); float scroll=Input.mouseScrollDelta.y;
-                if(_state.Mode==AdminObservationMode.Free)SetZoom(Zoom-scroll*4f);
-                else _distance=Mathf.Clamp(_distance-scroll*2,3,80);
                 if(_state.Mode==AdminObservationMode.Free)
                 {
+                    if(scroll!=0f)SpeedMultiplier=AdminObservationBounds.StepSpeedMultiplier(SpeedMultiplier,scroll);
                     Quaternion rotation=Quaternion.Euler(_pitch,_yaw,0);
                     Vector3 input=new Vector3(Key(KeyCode.D)-Key(KeyCode.A),Key(KeyCode.Space)-Key(KeyCode.LeftControl),Key(KeyCode.W)-Key(KeyCode.S));
                     if(input.sqrMagnitude>1)input=input.normalized;
                     Vector3 motion=(rotation*new Vector3(input.x,0,input.z)+Vector3.up*input.y);
                     if(motion.sqrMagnitude>1)motion=motion.normalized;
-                    float speed=Speed*(Input.GetKey(KeyCode.LeftShift)?2:1);
-                    _real+=motion*Mathf.Min(60,speed)*Mathf.Min(.1f,Time.unscaledDeltaTime);
+                    float speed=AdminObservationBounds.ComputeFreeMoveSpeed(Speed,SpeedMultiplier,Input.GetKey(KeyCode.LeftShift));
+                    _real+=motion*speed*Mathf.Clamp(Time.unscaledDeltaTime,0f,.1f);
                 }
+                else _distance=Mathf.Clamp(_distance-scroll*2,3,80);
             }
             catch(Exception e){Plugin.Logger.ReportError("[Admin Observation] update failed",e,ref _errors);Stop("Camera stopped safely.");}
         }
@@ -207,9 +209,11 @@ namespace SailwindCoop.Runtime
         internal void Draw()
         {
             if(!IsActive)return;
-            float w=Mathf.Min(Screen.width-24,580);
-            GUI.Box(new Rect((Screen.width-w)/2,12,w,54),"ADMIN CAMERA - "+Mode+" (body unchanged)\n"+
-                (Mode==AdminObservationMode.Free?"WASD / Space / Ctrl | Shift boost | Mouse | Wheel zoom":"Mouse orbit | Wheel distance")+" | Esc return"); DrawInspection();
+            float w=Mathf.Min(Screen.width-24,640);
+            string controls=Mode==AdminObservationMode.Free
+                ? "WASD / Space / Ctrl | Shift boost | Mouse | Wheel speed ("+AdminObservationBounds.FormatSpeedMultiplier(SpeedMultiplier)+")"
+                : "Mouse orbit | Wheel distance";
+            GUI.Box(new Rect((Screen.width-w)/2,12,w,54),"ADMIN CAMERA - "+Mode+" (body unchanged)\n"+controls+" | Esc return"); DrawInspection();
         }
     }
 }
