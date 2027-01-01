@@ -1192,6 +1192,9 @@ namespace SailwindCoop.Net
         public byte Index;
         public bool Flag;
         public byte Extra;
+        // Snapshot: native ship readiness mask. CutterState: index 0 reliable phase tick (0 for
+        // legacy clients), index 1 transient pose tick. Producer ticks are validated on ingress;
+        // live server output carries its own per-vessel monotonic tick. Wire width is unchanged.
         public ulong ReadyMask;
         public float X, Y, Z;
         public float Rx, Ry, Rz, Rw = 1f;

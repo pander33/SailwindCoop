@@ -86,6 +86,7 @@ namespace SailwindCoop.Sync
             {
                 RequestId = Guid.NewGuid(), CrewId = source.CrewId, WorldEpoch = ded.WorldEpoch,
                 JournalRevision = _journalRevision,
+                AtomicOffice = ded.SupportsAtomicMissionOffice,
                 DockPosition = CoordSpace.LocalToReal(dock.position), DockRotation = dock.rotation,
                 Offer = offer,
             };
@@ -143,7 +144,8 @@ namespace SailwindCoop.Sync
                 if (notification != null) notification.ShowNotification(detail.Length > 0 ? detail : "Mission could not be accepted.");
                 return;
             }
-            if (!CanonicalMissionAcceptRequest.TryReadAccepted(receipt.ResultPayload, out var crew, out var generation, out byte slot, out var ids) ||
+            if (!CanonicalMissionAcceptRequest.TryReadAccepted(receipt.ResultPayload, out var crew, out var generation, out byte slot, out var ids, out bool atomicOffice) ||
+                atomicOffice != pending.Request.AtomicOffice ||
                 crew != pending.Request.CrewId || ids.Length != pending.Request.Offer.GoodCount)
             {
                 // Incomplete confirmation is not a definitive rejection. Keep the same request GUID.
@@ -175,7 +177,9 @@ namespace SailwindCoop.Sync
                         destination == accepted.destinationPort)
                     {
                         var office = origin.GetComponent<IslandMissionOffice>();
-                        if (office != null) office.AcceptMission(accepted);
+                        // The canonical office snapshot is authoritative when the request
+                        // negotiated atomic stock. The legacy native hook would debit twice.
+                        if (office != null && !pending.Request.AtomicOffice) office.AcceptMission(accepted);
                         destination.ReduceDemand(accepted);
                         NotificationUi.instance?.ShowNotification("Accepted mission:\n" + accepted.missionName);
                     }

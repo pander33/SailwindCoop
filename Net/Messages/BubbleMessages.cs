@@ -203,6 +203,8 @@ namespace SailwindCoop.Net
         // A transport capability, not a mod: a challenge with this otherwise unused bit
         // permits the final login to echo LJB1. Unmodified peers keep their original bytes.
         internal const ulong LargeWorldOffer = 1UL << 58;
+        // Transport offer only in Mode 0. No mod requirement or CAP1 count expansion.
+        internal const ulong AtomicMissionOfficeOffer = 1UL << 61;
         private const uint LargeWorldTag = 0x31424a4cu; // LJB1, negotiated JBOT item count.
         internal bool LargeWorldBootstrap;
         private const uint ScrollPresentationTag = 0x31505357u; // WSP1; echo only after a CAP1/25 challenge.

@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
         public string Version = "";
         /// <summary>Full path of the plugin DLL.</summary>
         public string Location = "";
+        // Unity Behaviour.enabled is a runtime hint, not proof the plugin is absent.
+        internal bool BehaviourEnabled = true;
     }
 
     public enum ModDiffKind : byte
@@ -851,22 +853,20 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// Pure preview of runtime-adaptable server settings before computing setting diffs and rule digests.
-        /// Any live mod mutation (releasing SeaLifeMod from RandomEncounters) is deferred until the join proceeds.
+        /// Pure preview of server settings before computing setting diffs and rule digests.
+        /// RandomEncounters takes ownership of an installed Sea Life at plugin startup; that
+        /// ownership cannot be safely changed by joining a server.
         /// </summary>
-        internal static void PreviewRuntimeServerSettings(
+        internal static string PreviewRuntimeServerSettings(
             ModSetting[] remoteSettings,
             List<ModSetting> localSettings,
-            bool seaLifeInstalled,
-            bool canReleaseSeaLife,
-            out bool needsSeaLifeRelease)
+            bool seaLifeInstalled)
         {
-            needsSeaLifeRelease = false;
-            if (remoteSettings == null || localSettings == null) return;
+            if (remoteSettings == null || localSettings == null) return null;
             string remoteControl = SettingValue(
                 remoteSettings, EncounterGuid, "Encounter Types", "Control SeaLifeMod spawns");
-            if (string.IsNullOrEmpty(remoteControl) || !bool.TryParse(remoteControl.Trim(), out bool control) || control)
-                return;
+            if (string.IsNullOrEmpty(remoteControl) || !bool.TryParse(remoteControl.Trim(), out bool control))
+                return null;
 
             ModSetting localControl = null;
             for (int i = 0; i < localSettings.Count; i++)
@@ -881,21 +881,23 @@ namespace SailwindCoop.Sync
                     break;
                 }
             }
-            if (localControl == null || !bool.TryParse((localControl.Value ?? "").Trim(), out bool localVal) || !localVal)
-                return;
+            if (localControl == null || !bool.TryParse((localControl.Value ?? "").Trim(), out bool localVal) || localVal == control)
+                return null;
 
-            // Without SeaLifeMod installed, RandomEncounters already leaves SeaLifeModPluginInstance == null
-            // so Control SeaLifeMod spawns has no runtime effect; with SeaLifeMod installed, require a live release.
+            // Without the optional Sea Life plugin, encounter control has no effect in either
+            // direction: RandomEncounters' startup takeover and whale encounters require that plugin.
+            // Match only the comparison snapshot, leaving the actual configuration untouched.
             if (!seaLifeInstalled)
             {
-                localControl.Value = "false";
-                return;
+                localControl.Value = control ? "true" : "false";
+                return null;
             }
-            if (!canReleaseSeaLife)
-                return;
 
-            localControl.Value = "false";
-            needsSeaLifeRelease = true;
+            // Do not change another mod's Harmony patches, coroutines or objects, even if the player
+            // proceeds with joining. The failed join or subsequent Solo session must see the original state.
+            // The native mod-check scroll reserves two 47-character lines for this reason.
+            return "Required: Control SeaLifeMod spawns = " + (control ? "true" : "false") +
+                ". Edit RandomEncounters config; restart game.";
         }
 
         private static string CanonicalRuleValue(ModSettingRule rule, string value)

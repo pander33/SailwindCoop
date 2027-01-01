@@ -10,6 +10,8 @@ namespace SailwindCoop.Net
     {
         internal const int MaxCargo = 256;
         internal const int MaxReceiptBytes = 1200;
+        private const uint AtomicOfficeTag = 0x314F4D43u; // CMO1, offered by the new server challenge.
+        internal bool AtomicOffice;
         internal Guid RequestId, CrewId;
         internal ulong WorldEpoch;
         internal uint JournalRevision;
@@ -27,6 +29,7 @@ namespace SailwindCoop.Net
             CrewMissionRequestMsg.WriteMissionEntry(w, Offer);
             w.PutVector3(DockPosition);
             w.PutQuaternion(DockRotation);
+            if (AtomicOffice) w.Put(AtomicOfficeTag);
             return new WorldAdminEnvelopeMsg
             { SubType = (ushort)WorldAdminSubType.CanonicalMissionAcceptV1, Payload = w.CopyData() };
         }
@@ -47,6 +50,8 @@ namespace SailwindCoop.Net
                     Offer = CrewMissionRequestMsg.ReadMissionEntry(r),
                     DockPosition = r.GetVector3(), DockRotation = r.GetQuaternion(),
                 };
+                if (r.AvailableBytes == sizeof(uint) && r.PeekUInt() == AtomicOfficeTag)
+                    value.AtomicOffice = r.GetUInt() == AtomicOfficeTag;
                 if (r.AvailableBytes != 0 || value.RequestId == Guid.Empty || value.CrewId == Guid.Empty ||
                     value.WorldEpoch == 0) return false;
                 request = value;
@@ -86,10 +91,10 @@ namespace SailwindCoop.Net
             { return false; }
         }
 
-        internal static byte[] EncodeAccepted(Guid crew, Guid generation, byte slot, uint[] ids)
+        internal static byte[] EncodeAccepted(Guid crew, Guid generation, byte slot, uint[] ids, bool atomicOffice = false)
         {
             var w = new NetDataWriter();
-            w.Put(0x31414D43u); // CMA1: do not confuse another domain's cached receipt with acceptance
+            w.Put(atomicOffice ? 0x32414D43u : 0x31414D43u); // CMA2 proves office debit; CMA1 remains byte-exact.
             BubbleWire.PutGuid(w, crew);
             BubbleWire.PutGuid(w, generation);
             w.Put(slot);
@@ -99,14 +104,20 @@ namespace SailwindCoop.Net
         }
 
         internal static bool TryReadAccepted(byte[] payload, out Guid crew, out Guid generation, out byte slot,
-            out uint[] ids)
+            out uint[] ids) => TryReadAccepted(payload, out crew, out generation, out slot, out ids, out _);
+
+        internal static bool TryReadAccepted(byte[] payload, out Guid crew, out Guid generation, out byte slot,
+            out uint[] ids, out bool atomicOffice)
         {
+            atomicOffice = false;
             crew = generation = Guid.Empty;
             slot = byte.MaxValue;
             ids = Array.Empty<uint>();
             if (payload == null || payload.Length < 43 || payload.Length > 39 + 4 * MaxCargo) return false;
             var r = new NetDataReader(payload);
-            if (r.GetUInt() != 0x31414D43u) return false;
+            uint tag = r.GetUInt();
+            if (tag != 0x31414D43u && tag != 0x32414D43u) return false;
+            atomicOffice = tag == 0x32414D43u;
             crew = BubbleWire.ReadGuid(r);
             generation = BubbleWire.ReadGuid(r);
             slot = r.GetByte();

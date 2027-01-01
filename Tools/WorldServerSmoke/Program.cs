@@ -173,6 +173,7 @@ internal static partial class Program
         Test("NoDeadline pays full cash and reputation for overdue cargo", () =>
             TestPreparedMissionLog(tempRoot, shared: true, zero: false, noDeadline: true));
         Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
+        Test("Canonical mission office debit survives lost result, retry and cold restart", () => TestCanonicalMissionOfficeAtomic(tempRoot));
         Test("Canonical Dedicated mission accepts all cargo across crews and restarts exactly once",
             () => TestCanonicalMissionAccept(tempRoot));
         Test("Native freight grants share settlement limits and preserve historic WAL facts",
@@ -1164,6 +1165,9 @@ internal static partial class Program
             Test("Compat scope C07: Climate same-day restart and authority succession", TestClimateAuthorityRestart);
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
             Test("HMS Leopard multi-copy cloned purchases, per-vessel isolation/reload and SailCollisionFix known-mod registration", () => TestLeopardMultiCopyPurchaseAndSailCollisionFix(tempRoot));
+            Test("HMS Leopard cutter lifecycle fences delayed poses, relaunch and cold baseline", TestLeopardCutterLifecycle);
+            Test("HMS Leopard cutter authority follows the current vessel simulator", () => TestLeopardCutterAuthority(tempRoot));
+            Test("HMS Leopard cutter follower keeps output order across producer clocks", TestLeopardCutterOutputOrder);
             Test("Dedicated Mod API Sprint 3B: HasCompatibleClient, EnumerateKeys, SubmitTransaction atomic CAS+WAL, ItemSpawned/Transferred/Despawned events", () => TestSprint3BServerContractsV41(tempRoot));
             Test("Dedicated Mod Platform Sprint 4: SailCatalogService, CatalogOverrideGuard pin/collision, and IAtomicCatalogRegistrarV1 permission+namespace guard", () => TestSprint4CatalogOverridesAndAtomicRegistrar(tempRoot));
             RunModApiV5Tests(tempRoot);

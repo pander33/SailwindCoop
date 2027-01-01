@@ -638,7 +638,18 @@ namespace SailwindCoop.WorldServer
                     (type != MsgType.EoTraderFleet || method == DeliveryMethod.ReliableOrdered && channel == PeerExt.MarketChannel))
                 {
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble compatBubble);
-                    ModCompat?.HandleDeliveredModMessage(type, payload, BuildModCompatSender(session, compatBubble),
+                    var compatSender = BuildModCompatSender(session, compatBubble);
+                    if (type == MsgType.LeopardState)
+                    {
+                        var leopardReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(type, leopardReader) is LeopardStateMsg leopard) ||
+                            !MayRouteLeopardVessel(session, compatBubble, leopard)) return;
+                        ushort boat = leopard.BoatIndex == 0 ? (ushort)207 : leopard.BoatIndex;
+                        compatSender.LeopardServerTick = CurrentLogicMs();
+                        if (RequiresScopedAuthorityV1 && _scopedLeases.TryGetValue(boat, out var leopardLease))
+                            compatSender.LeopardLeaseTransfer = leopardLease.Transfer;
+                    }
+                    ModCompat?.HandleDeliveredModMessage(type, payload, compatSender,
                         _transport, BuildActiveModCompatPeers(), channel, method);
                 }
                 return;
@@ -1324,6 +1335,35 @@ namespace SailwindCoop.WorldServer
             ModCompat.OnClimateCalendarChanged(previousDay);
             if (_sessionsByNetId.TryGetValue(ModCompat.PrimaryEconomyNetId,out var writer) && writer.Stage==PeerJoinStage.Playing)
                 SendClimateGrant(writer);
+        }
+
+        // A Leopard packet names its parent hull, not the group as a whole. A bubble leader
+        // that is still waiting for a particular vessel must not simulate its cutter or publish its state.
+        private bool MayRouteLeopardVessel(WorldClientSession sender, ActiveBubble bubble, LeopardStateMsg msg)
+        {
+            ushort boat = msg.BoatIndex == 0 ? (ushort)207 : msg.BoatIndex;
+            if (bubble == null || sender.Routing.BubbleEpoch != bubble.BubbleEpoch ||
+                !bubble.MemberNetIds.Contains(sender.NetId) || !bubble.SimulatedBoatIndices.Contains(boat) ||
+                !Database.TryGetVesselByBoatIndex(boat, out var vessel) || vessel.IsStored || vessel.PrefabIndex != 207 ||
+                vessel.AssignedBubbleId != bubble.BubbleId || Handovers.HasActiveHandover(boat) ||
+                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                leader.Stage != PeerJoinStage.Playing || !leader.Routing.IsBubbleLeader ||
+                leader.Routing.BubbleId != bubble.BubbleId || leader.Routing.BubbleEpoch != bubble.BubbleEpoch ||
+                !CanPublishScopedVessel(leader, boat)) return false;
+            switch (msg.Kind)
+            {
+                case LeopardEventKind.Bell:
+                case LeopardEventKind.GunportToggle:
+                case LeopardEventKind.CarriageReq:
+                case LeopardEventKind.CannonFireReq:
+                case LeopardEventKind.CannonFireAllReq:
+                case LeopardEventKind.CutterLaunchReq:
+                case LeopardEventKind.CutterHoistReq:
+                case LeopardEventKind.OarInput:
+                    return true; // Member input will be forwarded to the exact current simulator.
+                default:
+                    return ReferenceEquals(sender, leader);
+            }
         }
 
         private static ModCompatSenderContext BuildModCompatSender(WorldClientSession session, ActiveBubble bubble)
