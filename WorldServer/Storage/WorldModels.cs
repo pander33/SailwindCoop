@@ -260,6 +260,7 @@ namespace SailwindCoop.WorldServer
         // Live projection only. A rapid resale can have both legs pending at once.
         internal bool UnpaidPurchase;
         internal ItemRecord BeforeSale;
+        internal bool HasPendingWalletTrade => UnpaidPurchase || BeforeSale != null;
 
         public ItemRecord Clone()
         {

@@ -132,7 +132,7 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (!rad && mods.ScopeAuthority?.Invoke(new ModStateKey {ModId=mod,Scope=ModStateScope.Item,EntityUInt=src.Id})!=net)
                         return Deny("The player is not responsible for this item.");
-                    if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold || item.UnpaidPurchase || item.BeforeSale != null ||
+                    if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold || item.HasPendingWalletTrade ||
                         item.AtomicMissionRecoveryFence || item.AtomicMissionFenceRevision!=0 || item.AtomicMissionFenceLifecycle!=0 ||
                         // Cart storage days and the active stay have their own journal/calendar. A generic
                         // item postimage cannot edit or retire that placement, including unmanaged native carts.

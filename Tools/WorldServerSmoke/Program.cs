@@ -284,6 +284,8 @@ internal static partial class Program
         Test("Trade settlement: previous-world receipt cannot restore a current guest batch", () => TestGuestSaleExactProof(tempRoot, true));
         Test("Trade settlement: protected sale and marked purchase require the legal actor", () => TestOrdinaryTradeOwner(tempRoot));
         Test("Trade settlement: reentrant expiry cannot remove the reciprocal leg of an in-progress item commit", () => TestTradeRetirementReentrancy(tempRoot));
+        Test("Trade settlement: ownership request waits until purchase is committed", () => TestTradeOwnershipMutationFence(tempRoot));
+        Test("Trade settlement: plugin ownership and despawn wait until purchase is committed", () => TestTradePluginOwnershipMutationFence(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
         Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));

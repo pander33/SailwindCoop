@@ -31,16 +31,16 @@ namespace SailwindCoop.WorldServer
 
         // EO, not a server-side outright sale, must settle collateral first.
         internal Func<uint, bool> CollateralLocked;
-        internal bool CanSellCargo(PlayerRecord seller, ItemRecord item)
+        internal bool CanSellCargo(PlayerRecord seller, ItemRecord item, bool requireSettledTrade = false)
             => item != null && !BlocksNativeSocketItem(item.ItemId) &&
-                ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, seller, item, CollateralLocked);
+                ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, seller, item, CollateralLocked, requireSettledTrade);
 
         internal bool ChangeAccess(PlayerRecord actor, uint id, ItemAccessMode mode, Guid recipient, long now)
         {
             lock (_txLock)
             {
                 if (!_db.Items.TryGetValue(id, out ItemRecord item) || item.Placement == ItemPlacementKind.Tombstone ||
-                    item.AccessMode == ItemAccessMode.Public || !CanUse(actor, item) || !CanSellCargo(actor, item) ||
+                    item.AccessMode == ItemAccessMode.Public || !CanUse(actor, item) || !CanSellCargo(actor, item, requireSettledTrade: true) ||
                     !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) ||
                     (item.AccessMode == ItemAccessMode.Crew && crew.LeaderPlayerId != actor.PlayerId)) return false;
                 if (mode == ItemAccessMode.Crew && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew)) recipient = crew.CrewId;

@@ -344,6 +344,70 @@ internal static partial class Program
             "the correct wallet legs replay"));
     }
 
+    private static void TestTradeOwnershipMutationFence(string root)
+    {
+        Guid buyer = Guid.Empty, recipient = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "trade-ownership-fence", w =>
+        {
+            buyer = w.FollowerId;
+            recipient = w.LeaderId;
+            balance = DurableMoney(w.Host, buyer);
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            var pending = w.Host.Database.Items[4300];
+            Assert(pending.OwnerPlayerId == buyer && pending.UnpaidPurchase, "marked buyer");
+            int attempts = 0;
+            using (w.Host.Events.Subscribe<CrewActionValidatingEvent>(ev =>
+            {
+                if (ev.ActionKind == (byte)CrewActionKind.SetItemAccess && ev.PlayerId == buyer) attempts++;
+            }))
+            {
+                void Give()
+                {
+                    w.Follower.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetItemAccess,
+                        TargetItemId = 4300, CurrencyRegion = (byte)ItemAccessMode.Personal, TargetPlayerId = recipient });
+                }
+                ulong head = w.Host.Database.LastOperationId;
+                Give();
+                w.Wait(() => attempts == 1);
+                Assert(pending.UnpaidPurchase && pending.OwnerPlayerId == buyer && w.Host.Database.LastOperationId == head,
+                    "an actual ownership request cannot publish a WAL mutation before the buyer's settlement");
+                w.Pay(w.Follower, 1, -2, 4300);
+                Give();
+                w.Wait(() => attempts == 2 && pending.OwnerPlayerId == recipient);
+                Assert(!pending.UnpaidPurchase && pending.Placement != ItemPlacementKind.Tombstone,
+                    "normal ownership transfer remains available immediately after debit");
+                w.Checkpoint();
+            }
+        }, h => Assert(DurableMoney(h, buyer) == balance - 2 && h.Database.Items[4300].OwnerPlayerId == recipient,
+            "the paid purchase and following transfer both survive reopening"));
+    }
+
+    private static void TestTradePluginOwnershipMutationFence(string root)
+    {
+        Guid buyer = Guid.Empty, recipient = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "trade-plugin-ownership-fence", w =>
+        {
+            buyer = w.FollowerId;
+            recipient = w.LeaderId;
+            balance = DurableMoney(w.Host, buyer);
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            w.Spawn(4301, w.Follower, purchased: true, trade: true);
+            var pending = w.Host.Database.Items[4300];
+            ulong head = w.Host.Database.LastOperationId;
+            bool owner = w.Host.ItemService.SetItemOwner(4300, recipient, Guid.Empty, ItemAccessMode.Personal, out _);
+            bool despawn = w.Host.ItemService.DespawnItem(4301, out _);
+            Assert(!owner && !despawn && pending.OwnerPlayerId == buyer && pending.UnpaidPurchase &&
+                !w.Gone(4301) && w.Host.Database.LastOperationId == head,
+                $"durable plugin mutations cannot consume or reassign a pending purchase (owner={owner}, despawn={despawn})");
+            w.Pay(w.Follower, 1, -4, 4300, 4301);
+            Assert(w.Host.ItemService.SetItemOwner(4300, recipient, Guid.Empty, ItemAccessMode.Personal, out _) &&
+                w.Host.ItemService.DespawnItem(4301, out _) && w.Gone(4301),
+                "ordinary paid sources remain supported by existing plugin API");
+        }, h => Assert(DurableMoney(h, buyer) == balance - 4 && h.Database.Items[4300].OwnerPlayerId == recipient &&
+            h.Database.Items[4301].Placement == ItemPlacementKind.Tombstone, "normal WAL mutation and replay remain valid"));
+    }
     private static void TestTradeRetirementReentrancy(string root)
     {
         Guid buyer = Guid.Empty;

@@ -18,6 +18,8 @@ namespace SailwindCoop.WorldServer
             internal long Until;
             internal bool Sale;
             internal GuestSale Guest;
+            // Captured at the purchase observation, never from a later mutable owner.
+            internal Guid PurchaseBuyer;
         }
 
         private readonly List<TradeItem> _tradeItems = new List<TradeItem>();
@@ -326,7 +328,7 @@ namespace SailwindCoop.WorldServer
             foreach (uint id in payment.TradeItems)
             {
                 if (!Database.Items.TryGetValue(id, out var row) || row == null || !row.UnpaidPurchase) continue;
-                if (row.OwnerPlayerId != Guid.Empty && row.OwnerPlayerId != session.PlayerId) continue;
+
                 var evidence = _tradeItems.Find(t => t.Row == row && !t.Sale);
                 if (evidence == null || !IsPlayerEligibleForTradeItem(session, evidence, row)) continue;
                 RetireTradeEvidence(evidence);
@@ -355,7 +357,8 @@ namespace SailwindCoop.WorldServer
             {
                 Row = row, Observed = row.Clone(),
                 Bubble = bubble != null ? bubble.BubbleId : 0u, EligiblePlayers = eligible,
-                Sale = sale, Until = wallNowMs + 30000, Guest = guest
+                Sale = sale, Until = wallNowMs + 30000, Guest = guest,
+                PurchaseBuyer = !sale && row.UnpaidPurchase ? row.OwnerPlayerId : Guid.Empty
             };
             // Keep the separate, exact same-session guest-sale lifetime unchanged.
             if (!KeepGuestEvidence(entry) && _tradeItems.Count >= OrdinaryTradeEvidenceLimit)
@@ -405,8 +408,8 @@ namespace SailwindCoop.WorldServer
             // For a marked purchase the canonical personal attribution is the
             // buyer, even in an open-ownership world. A broad bubble match does
             // not authorize spending on that buyer's speculative item.
-            if (!evidence.Sale && row.UnpaidPurchase && row.OwnerPlayerId != Guid.Empty &&
-                row.OwnerPlayerId != session.PlayerId) return false;
+            if (!evidence.Sale && row.UnpaidPurchase && evidence.PurchaseBuyer != Guid.Empty &&
+                evidence.PurchaseBuyer != session.PlayerId) return false;
             // A marked sale has a server-owned preimage. Use the existing
             // ownership policy (open worlds still permit selling another player's
             // property), not the presence of a nearby actor, to authorize its

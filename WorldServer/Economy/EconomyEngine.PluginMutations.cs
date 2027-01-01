@@ -356,6 +356,11 @@ namespace SailwindCoop.WorldServer
                     error = "Item not found.";
                     return false;
                 }
+                if (item.HasPendingWalletTrade)
+                {
+                    error = "The item has an unsettled wallet trade.";
+                    return false;
+                }
                 if (BlocksNativeSocketItem(itemId) || item.NativeSocketReleaseRevision != 0)
                 {
                     error = "Native socket custody cannot be removed by a generic item command.";
@@ -383,6 +388,11 @@ namespace SailwindCoop.WorldServer
                 if (!_db.Items.TryGetValue(itemId, out ItemRecord item) || item == null || item.Placement == ItemPlacementKind.Tombstone)
                 {
                     error = "Item not found.";
+                    return false;
+                }
+                if (item.HasPendingWalletTrade)
+                {
+                    error = "The item has an unsettled wallet trade.";
                     return false;
                 }
                 CommitCrewMutation(ownerPlayerId, CrewMutationSubOp.PluginItemMutation, nowUtcMs, bw =>
