@@ -407,6 +407,7 @@ namespace SailwindCoop.Net
         BetterPorts = 1UL << 30,
         VittlesSoup = 1UL << 31,
         CustomPaintings = 1UL << 32,
+        KeepsakesFireflyVisual = 1UL << 35, // optional per-peer transient release visual; no world requirement
         ClassicEconomyBatch = 1UL << 36, // retired, do not reuse
         EoTraderVisual124 = 1UL << 41,
         EoTraderFleet124 = 1UL << 47,
@@ -499,6 +500,7 @@ namespace SailwindCoop.Net
                     ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 |
                     ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124 | ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1;
             if (baseFlags == ModFeatures.Climate) return baseFlags | ModFeatures.ClimateWriterLease;
+            if (baseFlags == ModFeatures.SailorsKeepsakes) return baseFlags | ModFeatures.KeepsakesFireflyVisual;
             if (baseFlags == ModFeatures.BetterStoves)
                 return ModFeatures.BetterStoves | ModFeatures.VittlesSoup | ModFeatures.GalleyPotV1;
             return baseFlags;

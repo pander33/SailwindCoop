@@ -770,7 +770,7 @@ namespace SailwindCoop.WorldServer
                         // Native cargo quote readiness is enforced by the pinned
                         // provider descriptor, not by an ordinary inventory pin.
                         ulong nonPinned = (ulong)(ModFeatures.EconomyCreditPayoff124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
-                        nonPinned |= (ulong)(ModFeatures.ClimateWriterLease | ModFeatures.GalleyPotV1 | ModFeatures.CargoUnitReceiptV1);
+                        nonPinned |= (ulong)(ModFeatures.ClimateWriterLease | ModFeatures.GalleyPotV1 | ModFeatures.CargoUnitReceiptV1 | ModFeatures.KeepsakesFireflyVisual);
                         if (!CargoCreditActive) nonPinned |= (ulong)ModFeatures.AtomicCargoCredit124;
                         foreach (var cap in _pinnedCaps) cap.FeatureFlags &= ~nonPinned;
                         _hasPinnedCaps = true;
@@ -879,6 +879,8 @@ namespace SailwindCoop.WorldServer
                 ulong optionalFeatures = isEconomyOverhaul ? (ulong)(ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1 | OfficeWagesReceipt.Feature) : 0;
                 if (string.Equals(p.Guid, "com.dixiecapt.sailwind.betterstoves", StringComparison.OrdinalIgnoreCase))
                     optionalFeatures |= (ulong)ModFeatures.GalleyPotV1;
+                if (string.Equals(p.Guid, "com.vikingdmike.adornosmod", StringComparison.OrdinalIgnoreCase))
+                    optionalFeatures |= (ulong)ModFeatures.KeepsakesFireflyVisual;
                 if (string.Equals(p.Guid, SailwindCoop.Sync.ModCatalog.ClimateGuid, StringComparison.OrdinalIgnoreCase))
                     optionalFeatures |= (ulong)ModFeatures.ClimateWriterLease;
                 if (((c.FeatureFlags & p.FeatureFlags) | optionalFeatures) != (p.FeatureFlags | optionalFeatures) ||

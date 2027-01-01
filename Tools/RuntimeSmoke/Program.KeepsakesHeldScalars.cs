@@ -146,6 +146,86 @@ internal static partial class Program
                 }
             });
         });
+        test("Keepsakes remote release visuals stay cosmetic and bounded", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var compat = dll.MainModule.GetType("SailwindCoop.Sync.SailorsKeepsakesCompat");
+            var fx = dll.MainModule.GetType("SailwindCoop.Sync.KeepsakesFireflyVisual");
+            assert(fx != null, "Released fireflies currently have no observer-only projection");
+            MethodDefinition Find(TypeDefinition t, string n) => t.Methods.Single(m => m.Name == n);
+            bool Calls(MethodDefinition m, string n) => m.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == n);
+            assert(Calls(Find(compat, "OnRemote"), "TryShowRemoteFireflies") && Calls(Find(compat, "TryShowRemoteFireflies"), "IsServerPushInDedicated"), "Observer effect must accept only server-originated live release");
+            assert(Calls(Find(compat, "Tick"), "Tick") && Calls(Find(compat, "Reset"), "Clear"), "Transient effect must expire and reset with the session");
+            assert(fx.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).All(i => !(i.Operand is MethodReference c) || (c.Name != "Soltar" && c.Name != "Crear" && c.Name != "AtraparApuntada" && c.Name != "Instantiate")), "Observer must never create a native catchable swarm or instantiate a gameplay prefab");
+            var added = fx.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as GenericInstanceMethod).Where(m => m != null && m.Name == "AddComponent")
+                .Select(m => m.GenericArguments[0].FullName).Distinct().OrderBy(n => n).ToArray();
+            assert(added.SequenceEqual(new[] { "UnityEngine.Light", "UnityEngine.MeshFilter", "UnityEngine.MeshRenderer" }), "Observer creates only optical components, no colliders, native catchable or saveable objects");
+            assert(dll.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .Count(m => m.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == "get_FireflyVisualReady")) >= 3,
+                "Observer capability readiness must feed both feature negotiation paths and live receive gate");
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var type = asm.GetType("SailwindCoop.Sync.KeepsakesFireflyVisual", true);
+                const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+                var decode = type.GetMethod("TryDecodePacked", f);
+                var colors = new int[8];
+                object[] Decode(int packed) { var args = new object[] { packed, colors, 0 }; return (bool)decode.Invoke(null, args) ? args : null; }
+                assert(Decode(1 | 7 << 3) is object[] two && (int)two[2] == 2 && colors[0] == 0 && colors[1] == 6, "Exact released color order");
+                assert(Decode(16777215) is object[] eight && (int)eight[2] == 8 && colors.All(c => c == 6), "All eight maximum packed colors");
+                assert(Decode(0) == null && Decode(1 | 1 << 6) == null && Decode(16777216) == null && Decode(-1) == null, "Reject empty, noncontiguous or out-of-range payloads");
+                var lifetime = type.GetMethod("StillVisible", f);
+                bool Visible(float elapsed, float distanceSq, float night) => (bool)lifetime.Invoke(null, new object[] { elapsed, distanceSq, night });
+                assert(Visible(59.99f, 44f * 44f, 1f) && !Visible(60f, 0f, 1f) && !Visible(1f, 46f * 46f, 1f) && !Visible(1f, 0f, .29f), "Observer cannot outlive or out-range native swarm");
+            });
+        });
+        test("Keepsakes anchored observer releases never rebind a reused vessel slot", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var fx = dll.MainModule.GetType("SailwindCoop.Sync.KeepsakesFireflyVisual");
+            MethodDefinition Find(string n) => fx.Methods.SingleOrDefault(m => m.Name == n);
+            bool Calls(MethodDefinition m, string n) => m != null && m.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == n);
+            assert(Calls(Find("TryShow"), "ResolveLiveHull") && Calls(Find("Tick"), "StillBoundToHull"),
+                "Observer effects are fixed in the world even for a server-stamped active moving hull");
+            var retained = Find("StillBoundToHull");
+            // Roslyn may lower ReferenceEquals to a reference equality/branch instruction.
+            bool comparesReference = Calls(retained, "ReferenceEquals") || retained.Body.Instructions.Any(i =>
+                i.OpCode.Code == Mono.Cecil.Cil.Code.Ceq || i.OpCode.Code == Mono.Cecil.Cil.Code.Beq || i.OpCode.Code == Mono.Cecil.Cil.Code.Beq_S ||
+                i.OpCode.Code == Mono.Cecil.Cil.Code.Bne_Un || i.OpCode.Code == Mono.Cecil.Cil.Code.Bne_Un_S);
+            assert(Calls(Find("ResolveLiveHull"), "TryGetKnownVesselState") && Calls(Find("ResolveLiveHull"), "FindByIndex") &&
+                Calls(Find("ResolveLiveHull"), "ValidAnchorIdentity") && Calls(retained, "ResolveLiveHull") && comparesReference &&
+                retained.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && i.Operand is FieldReference field && field.Name == "Hull"),
+                "Resolve only exact current generation and manifest, and compare the retained live body rather than rebinding a reused index");
+            // A replacement may reuse both the numeric slot and generation 1. The
+            // already-bound effect must compare both persistent vessel and live Transform.
+            assert(retained.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld &&
+                    i.Operand is FieldReference field && field.Name == "Vessel") &&
+                retained.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == "op_Equality" && c.DeclaringType.FullName == "System.Guid"),
+                "Same-slot, same-generation replacement with a different persistent vessel ID must retire the old effect");
+            assert(Calls(Find("Tick"), "RemoveAt") && !Calls(Find("Tick"), "SetParent") &&
+                !retained.Body.Instructions.Concat(Find("Tick").Body.Instructions).Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+                    i.Operand is FieldReference field && (field.Name == "Hull" || field.Name == "Vessel" || field.Name == "Boat" || field.Name == "Generation")),
+                "A changed live hull or persistent vessel must destroy the group, not rebind its numeric slot");
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var type = asm.GetType("SailwindCoop.Sync.KeepsakesFireflyVisual", true);
+                const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+                var peerExt = asm.GetType("SailwindCoop.Net.PeerExt", true);
+                var msgType = asm.GetType("SailwindCoop.Net.MsgType", true);
+                var channelFor = peerExt.GetMethod("ChannelFor", new[] { msgType, typeof(bool) });
+                byte Lane(string kind) => (byte)channelFor.Invoke(null, new object[] { Enum.Parse(msgType, kind), false });
+                assert(Lane("KeepsakeState") == Lane("VesselLifecycleState") && Lane("KeepsakeState") == 0,
+                    "Firefly release and replacement lifecycle must share the same reliable interactive lane");
+                var gate = type.GetMethod("ValidAnchorIdentity", f);
+                bool Valid(ushort boat,uint wire,uint manifest,uint current,bool active,bool live,bool fenced)
+                    => (bool)gate.Invoke(null,new object[]{ boat,wire,manifest,current,active,live,fenced });
+                assert(Valid(2000,9,9,9,true,true,false), "Exact active hull supports a moving effect");
+                assert(!Valid(2000,9,8,9,true,true,false) && !Valid(2000,9,9,10,true,true,false), "Prior or replacement generation cannot bind");
+                assert(!Valid(65535,0,9,9,true,true,false) && !Valid(0,9,9,9,true,true,false) &&
+                    !Valid(2000,9,9,9,false,true,false) && !Valid(2000,9,9,9,true,false,false) && !Valid(2000,9,9,9,true,true,true),
+                    "World sentinel, invalid ID, unloaded, inactive or staged projection fall back to real-space");
+            });
+        });
         string vendor = Environment.GetEnvironmentVariable("SAILWIND_KEEPSAKES131_PLUGIN");
         if (string.IsNullOrEmpty(vendor)) { Console.WriteLine("SKIP Keepsakes 1.3.1 released IL: set SAILWIND_KEEPSAKES131_PLUGIN"); return; }
         test("Keepsakes 1.3.1 released vendor jar and cube IL contract", () =>
@@ -160,6 +240,10 @@ internal static partial class Program
             var metadata = plugin.CustomAttributes.Single(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
             assert((string)metadata.ConstructorArguments[2].Value == "1.3.1", "Only the qualified released version is the fixture");
             assert(jar.Fields.Single(f => f.Name == "item").FieldType.FullName == "ShipItem", "Jar must expose its exact native ShipItem");
+            assert(jar.Fields.Any(f => f.Name == "bola" && f.IsStatic && f.FieldType.FullName == "UnityEngine.Mesh") &&
+                jar.Fields.Any(f => f.Name == "mats" && f.IsStatic && f.FieldType.FullName == "UnityEngine.Material[]") &&
+                jar.Fields.Any(f => f.Name == "Colores" && f.IsStatic && f.FieldType.FullName == "UnityEngine.Color[]"),
+                "Released visual assets are exact shared static fields, not native catchable objects");
             MethodDefinition Method(TypeDefinition t, string n) => t.Methods.Single(m => m.Name == n && m.Parameters.Count == 0);
             bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == name);
             assert(Calls(Method(jar, "Atrapar"), "Escribir") && Calls(Method(jar, "Soltar"), "Escribir"), "Both actual vendor jar actions must update packed amount");

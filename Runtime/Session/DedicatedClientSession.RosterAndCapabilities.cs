@@ -108,7 +108,8 @@ namespace SailwindCoop.Runtime
                 if (string.Equals(guid, TentandPlankCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return TentandPlankCompat.SyncEnabled ? (ulong)ModFeatures.TentandPlank : 0UL;
                 if (string.Equals(guid, SailorsKeepsakesCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                    return SailorsKeepsakesCompat.SyncEnabled ? (ulong)ModFeatures.SailorsKeepsakes : 0UL;
+                    return (ulong)((SailorsKeepsakesCompat.SyncEnabled ? ModFeatures.SailorsKeepsakes : ModFeatures.None) |
+                        (SailorsKeepsakesCompat.FireflyVisualReady ? ModFeatures.KeepsakesFireflyVisual : ModFeatures.None));
                 if (string.Equals(guid, PlayerHomeCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return PlayerHomeCompat.SyncEnabled ? (ulong)ModFeatures.PlayerHome : 0UL;
                 if (string.Equals(guid, LeopardCompat.Guid, StringComparison.OrdinalIgnoreCase))

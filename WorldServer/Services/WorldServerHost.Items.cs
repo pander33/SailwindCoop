@@ -1137,6 +1137,7 @@ namespace SailwindCoop.WorldServer
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             uint previousItemRevision = rec.ItemRevision;
+            int releasedFireflies = KeepsakeFireflyReleaseAmount(stateBubble, leaderSess, holderSess, rec, st, orderedItemState && !preserveWater);
             if (st.InventorySlot >= 0)
             {
                 Guid beltHolderId = holderSess?.PlayerId ?? rec.HolderPlayerId;
@@ -1274,6 +1275,9 @@ namespace SailwindCoop.WorldServer
             }
             ObservePublicHand(stateBubble, leaderSess, holderSess, rec, st);
             ObserveGroundScrollPlacement(rec, previousItemRevision, stateBubble);
+            if (releasedFireflies != 0 && rec.Amount == 0f && rec.Placement == ItemPlacementKind.PlayerHand &&
+                rec.HolderPlayerId == holderSess.PlayerId)
+                BroadcastKeepsakeFireflyRelease(stateBubble, holderSess, st, releasedFireflies);
             if (rec.MissionIndex >= 0 && _missionReleases.Count != 0)
                 ConfirmMissionRelease(stateBubble, leaderSess, rec, st, previousHand);
             if (AtomicMissionStageConfigured)

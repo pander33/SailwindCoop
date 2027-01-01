@@ -1015,6 +1015,7 @@ namespace SailwindCoop.Sync
             (BoatColorsCompat.SyncEnabled ? ModFeatures.BoatColors : ModFeatures.None) |
             (TentandPlankCompat.SyncEnabled ? ModFeatures.TentandPlank : ModFeatures.None) |
             (SailorsKeepsakesCompat.SyncEnabled ? ModFeatures.SailorsKeepsakes : ModFeatures.None) |
+            (SailorsKeepsakesCompat.FireflyVisualReady ? ModFeatures.KeepsakesFireflyVisual : ModFeatures.None) |
             (PlayerHomeCompat.SyncEnabled ? ModFeatures.PlayerHome : ModFeatures.None) |
             (BetterNpcBoatsCompat.SyncEnabled ? ModFeatures.BetterNpcBoats : ModFeatures.None) |
             (RandomEncountersCompat.SyncEnabled ? ModFeatures.RandomEncounters : ModFeatures.None) |

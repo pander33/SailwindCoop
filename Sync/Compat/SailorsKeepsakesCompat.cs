@@ -34,6 +34,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fJarItem, _fCubePointer;
         private static MethodInfo _mJarCatch, _mJarRelease, _mAdornoAlt;
         private static bool _jarScalarReady, _cubeScalarReady;
+        internal static bool FireflyVisualReady => SyncEnabled && _jarScalarReady && KeepsakesFireflyVisual.BindingReady;
 
         private static Type _espaderoType, _soporteType, _soporteLamparaType, _adornoType, _incensoType, _mjolnirType, _pluginType;
         private static FieldInfo _fPuestas, _fDesdeEsp, _fTodos;
@@ -75,6 +76,7 @@ namespace SailwindCoop.Sync
 
         public static void Tick()
         {
+            KeepsakesFireflyVisual.Tick(SyncEnabled && SessionGateway.IsGameplayConnected());
             if (!Active || _pendingStates.Count == 0) return;
             float now = Time.unscaledTime;
             if (now < _nextPendingPoll) return;
@@ -108,6 +110,7 @@ namespace SailwindCoop.Sync
             IsInstalled = false;
             _syncEnabled = false;
             _jarScalarReady = _cubeScalarReady = false;
+            KeepsakesFireflyVisual.Bind(null);
             _cubeType = null; _fJarItem = _fCubePointer = null; _mJarCatch = _mJarRelease = _mAdornoAlt = null;
             try
             {
@@ -125,7 +128,7 @@ namespace SailwindCoop.Sync
                 _incensoType = asm.GetType("AdornosMod.IncensoItem");
                 _mjolnirType = asm.GetType("AdornosMod.MjolnirItem");
                 _pluginType = asm.GetType("AdornosMod.Plugin");
-                BindHeldScalarActions(asm);
+                BindHeldScalarActions(asm, string.Equals(info.Metadata.Version?.ToString(), "1.3.1", StringComparison.Ordinal));
 
                 if (_espaderoType != null)
                 {
@@ -252,9 +255,10 @@ namespace SailwindCoop.Sync
             return method?.ReturnType == typeof(void) ? method : null;
         }
 
-        private static void BindHeldScalarActions(Assembly asm)
+        private static void BindHeldScalarActions(Assembly asm, bool qualifiedFireflyVersion)
         {
             var jar = asm.GetType("AdornosMod.LuciernagasTarro");
+            KeepsakesFireflyVisual.Bind(qualifiedFireflyVersion ? jar : null);
             if (jar != null && typeof(Component).IsAssignableFrom(jar))
             {
                 _fJarItem = jar.GetField("item", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
@@ -410,6 +414,7 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
+            KeepsakesFireflyVisual.Clear();
             _applying = false;
             _pendingStates.Clear();
             _nextPendingPoll = 0f;
@@ -877,9 +882,22 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] OnMjolnirResult: " + e.Message); }
         }
 
+        private static void TryShowRemoteFireflies(KeepsakeStateMsg msg, NetPeer fromPeer)
+        {
+            if (!FireflyVisualReady || !SessionGateway.IsGameplayConnected() || fromPeer == null ||
+                !SessionGateway.IsServerPushInDedicated(fromPeer)) return;
+            KeepsakesFireflyVisual.TryShow(msg);
+        }
+
         public static void OnRemote(KeepsakeStateMsg msg, NetPeer fromPeer)
         {
-            if (!Active || msg == null) return;
+            if (msg == null) return;
+            if (msg.Kind == KeepsakeKind.FirefliesReleased)
+            {
+                TryShowRemoteFireflies(msg, fromPeer);
+                return;
+            }
+            if (!Active) return;
             try
             {
                 var items = ItemSync.Instance;

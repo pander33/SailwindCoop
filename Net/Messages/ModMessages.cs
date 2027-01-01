@@ -918,9 +918,41 @@ namespace SailwindCoop.Net
         IncenseToggle = 2,
         MjolnirStorm = 3,
         TreasureTaken = 4,
+        FirefliesReleased = 5, // server-generated observer-only visual
     }
 
     /// <summary>Sailor's Keepsakes (AdornosMod) racks/stands, incense smoke toggle, and Mjolnir storm relay.</summary>
+    // Fixed 23-byte KeepsakeState body; the observer-only wire kind was introduced with this format.
+    // Its low 24 colour bits are independent of the two unsigned boat-index bytes. The world
+    // sentinel keeps the jar id; an anchored event instead carries the full nonzero hull generation.
+    internal static class KeepsakeFireflyVisualWire
+    {
+        internal const ushort World = ushort.MaxValue;
+        internal const int ColourMask = 0x00ffffff;
+
+        internal static KeepsakeStateMsg Create(int jarId, int packed, ushort boat, uint generation,
+            float x, float y, float z)
+        {
+            if (boat == 0 || generation == 0) boat = World;
+            return new KeepsakeStateMsg { Kind = KeepsakeKind.FirefliesReleased, Flag = true,
+                HolderInstanceId = boat == World ? jarId : unchecked((int)generation),
+                ItemInstanceId = (packed & ColourMask) | unchecked(((int)(boat & 0xff)) << 24),
+                Slot = unchecked((sbyte)(boat >> 8)), X = x, Y = y, Z = z };
+        }
+
+        internal static bool TryRead(KeepsakeStateMsg msg, out int packed, out ushort boat, out uint generation)
+        {
+            packed = 0; boat = World; generation = 0;
+            if (msg == null || msg.Kind != KeepsakeKind.FirefliesReleased || !msg.Flag) return false;
+            packed = msg.ItemInstanceId & ColourMask;
+            boat = (ushort)(((uint)(byte)msg.Slot << 8) | ((uint)msg.ItemInstanceId >> 24));
+            if (boat == 0 || packed == 0) return false;
+            if (boat == World) return msg.HolderInstanceId > 0;
+            generation = unchecked((uint)msg.HolderInstanceId);
+            return generation != 0;
+        }
+    }
+
     public sealed class KeepsakeStateMsg : INetMessage
     {
         public KeepsakeKind Kind;
@@ -929,7 +961,7 @@ namespace SailwindCoop.Net
         public sbyte Slot;
         public bool Flag;
         /// <summary>MjolnirStorm: the summoner's real-space camera position. TreasureTaken: the treasure's
-        /// real-space position (ItemInstanceId carries its prefab index).</summary>
+        /// real-space position (ItemInstanceId carries its prefab index). FirefliesReleased: authenticated real-space origin; see KeepsakeFireflyVisualWire for the optional exact hull anchor.</summary>
         public float X, Y, Z;
 
         public MsgType Type => MsgType.KeepsakeState;

@@ -15,6 +15,8 @@ internal static partial class Program
     private static void RunModApiV5Tests(string tempRoot)
     {
         Test("Optional mod requests go only to a compatible current leader and replies stay on the original connection", TestOptionalModLeaderDelivery);
+        Test("Keepsakes firefly visual follows only a committed nearby jar release", () => TestKeepsakesFireflyVisual(tempRoot));
+        Test("Keepsakes firefly visual remains optional when a qualified leader pins the world", () => TestKeepsakesFireflyVisual(tempRoot, qualifiedFirst:true));
         Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
         Test("Mod API v5: mixed legacy routing reserves operation IDs only for negotiated peers", TestLegacyOperationMessages);
         Test("Mod compatibility SDK: optional schema fence protects running peers", () => TestSdkSchemaFence(tempRoot, false));

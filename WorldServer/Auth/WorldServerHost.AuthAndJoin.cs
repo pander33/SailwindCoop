@@ -1216,6 +1216,8 @@ namespace SailwindCoop.WorldServer
                 !Array.Exists(normalizedCaps, c => c != null && string.Equals(c.Guid, "com.dixiecapt.sailwind.vittles", StringComparison.OrdinalIgnoreCase) &&
                     c.Version != "1.0.80" && c.Version != "1.0.80.0");
             bool climateLease = (capsMask & ClimateStateMsg.LeaseFeature) == ClimateStateMsg.LeaseFeature;
+            const ModFeatures fireflyFeatures = ModFeatures.SailorsKeepsakes | ModFeatures.KeepsakesFireflyVisual;
+            bool keepsakesFireflyVisual = (capsMask & fireflyFeatures) == fireflyFeatures;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (_cargoTradeCatalog?.Credit?.Native != true)
                 perPeerEconomy &= ~(ModFeatures.EconomyCreditPayoff124 | ModFeatures.CargoUnitReceiptV1);
@@ -1223,9 +1225,10 @@ namespace SailwindCoop.WorldServer
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
             capsMask |= perPeerEconomy;
-            capsMask &= ~(ModFeatures.GalleyPotV1 | ModFeatures.ClimateWriterLease);
+            capsMask &= ~(ModFeatures.GalleyPotV1 | ModFeatures.ClimateWriterLease | ModFeatures.KeepsakesFireflyVisual);
             if (galleyPot && (capsMask & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0) capsMask |= ModFeatures.GalleyPotV1;
             if (climateLease && (capsMask & ModFeatures.Climate)!=0) capsMask |= ModFeatures.ClimateWriterLease;
+            if (keepsakesFireflyVisual && (capsMask & ModFeatures.SailorsKeepsakes)!=0) capsMask |= ModFeatures.KeepsakesFireflyVisual;
             // A strict grid requires the adapter independently of the general
             // mod pin. Its build/settings handshake has already checked the bit.
             bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true ||
@@ -1417,6 +1420,7 @@ namespace SailwindCoop.WorldServer
             effectiveModFeatures = (effectiveModFeatures & ~perPeerEconomyFeatures) | perPeerEconomy;
             effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.GalleyPotV1) | (capsMask & ModFeatures.GalleyPotV1);
             effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.ClimateWriterLease) | (capsMask & ModFeatures.ClimateWriterLease);
+            effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.KeepsakesFireflyVisual) | (capsMask & ModFeatures.KeepsakesFireflyVisual);
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
