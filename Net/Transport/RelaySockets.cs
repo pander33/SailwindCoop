@@ -19,7 +19,7 @@ namespace SailwindCoop.Net
     internal delegate void RelayDatagram(IntPtr borrowed, int length);
 
     // The only native surface of the Relay listener and dial. One instance belongs to one listener or
-    // one dial. Everything except the hint runs on the main thread. A handle returned or accepted here
+    // one dial. Everything runs on the main thread except callback hints and their bounded overflow rejection. A handle returned or accepted here
     // stays valid until its owner closes it, unless Alive turns false.
     internal interface IRelaySockets : IDisposable
     {
@@ -54,22 +54,14 @@ namespace SailwindCoop.Net
         internal static bool MatchesStamp(RelayLinkInfo info, uint listen, long stamp) =>
             stamp > 0 && info.Stamp == stamp && info.Listen == listen;
 
-        private static bool SameUnclaimed(RelayLinkInfo current, RelayLinkInfo observed) =>
-            observed.Stamp <= 0 && current.Stamp == observed.Stamp && current.Listen == observed.Listen &&
-            current.Account == observed.Account;
-
-        internal static bool StillUnclaimed(IRelaySockets sockets, uint handle, RelayLinkInfo observed) =>
-            sockets.Alive && handle != 0 && sockets.TryInfo(handle, out var current) && SameUnclaimed(current, observed);
-
         // The native API closes a bare handle, not a stamp. Read the actual ownership immediately
-        // before closing, including on teardown before Poll has observed the end. On a failed
-        // stamp attempt the original unclaimed observation is the only alternate proof.
-        internal static void CloseOwned(IRelaySockets sockets, uint handle, uint listen, long stamp,
-            RelayLinkInfo? unclaimed = null)
+        // before closing, including on teardown before Poll has observed the end. The SDK keeps a
+        // handle until its owner closes it. A failed native stamp means the handle was invalid;
+        // a matching unclaimed address/listener is never proof of its generation.
+        internal static void CloseOwned(IRelaySockets sockets, uint handle, uint listen, long stamp)
         {
-            if (handle == 0 || !sockets.Alive || !sockets.TryInfo(handle, out var current)) return;
-            if (MatchesStamp(current, listen, stamp) || (unclaimed.HasValue && unclaimed.Value.Listen == listen &&
-                SameUnclaimed(current, unclaimed.Value))) sockets.Close(handle);
+            if (handle != 0 && sockets.Alive && sockets.TryInfo(handle, out var current) &&
+                MatchesStamp(current, listen, stamp)) sockets.Close(handle);
         }
 
         private static long _stamp;

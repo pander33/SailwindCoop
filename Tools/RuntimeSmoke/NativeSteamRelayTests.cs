@@ -39,7 +39,7 @@ internal static class NativeSteamRelayTests
             Check(rig.OpenListener() && !rig.Advertising, "an unpublished owner is not advertised");
             var early = rig.Dial(Ann);
             rig.Tick();
-            Check(early.State == "Ended" && rig.Server.ConnectedPeersCount == 0, "a caller before publication is closed");
+            Check(early.State == "Ended" && early.Peer.Stamp > 0 && early.Peer.Closes == 1 && rig.Server.ConnectedPeersCount == 0, "a caller before publication is stamped and closed once");
             rig.PublishOwner();
             Check(rig.Advertising, "published owner");
             rig.Steam.Friends.Remove(Bob);
@@ -144,16 +144,16 @@ internal static class NativeSteamRelayTests
             successor.Break(dead: true);
         });
 
-        Preview("M6 native Relay still closes an unchanged unclaimed connection after a failed stamp", asm =>
+        Preview("M6 native Relay releases a failed stamp whose native handle is already invalid", asm =>
         {
             using var rig = new Rig(asm);
             rig.OpenListener(); rig.PublishOwner();
             using var client = new Client(rig, Ann);
             rig.Steam.RefuseStamp = true;
-            Check(!client.Start() && client.End.Closes == 1, "a dial that could not be stamped is still closed");
+            Check(!client.Start() && client.Node.Disposed && client.End.Released && client.End.Closes == 0, "an invalid dial handle requires no additional native close");
             End refused = rig.Dial(Bob);
             rig.Tick();
-            Check(refused.Peer.Closes == 1 && refused.State == "Ended", "a guest that could not be stamped is still closed");
+            Check(refused.Peer.Released && refused.Peer.Closes == 0 && refused.State == "Ended", "an invalid guest handle requires no additional native close");
         });
         Preview("M6 native Relay failed stamping never closes a newly unclaimed address", asm =>
         {
@@ -181,6 +181,56 @@ internal static class NativeSteamRelayTests
                 "a failed listener stamp must not close a different native listener");
             successor.Break(dead: true);
             rig.Steam.BeforeFailedStamp = null;
+        });
+
+        Preview("M6 native Relay failed stamping never closes an identical unclaimed replacement", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            using var client = new Client(rig, Ann);
+            rig.Steam.RefuseStamp = true;
+            End successor = null;
+            rig.Steam.BeforeFailedStamp = old =>
+            {
+                old.Break(dead: true);
+                successor = rig.Steam.ReuseForeign(old.Id, old.Node, old.Account, old.Remote, old.Listen, old.Stamp);
+            };
+            Check(!client.Start(), "native stamp refused");
+            bool dialUntouched = successor.Closes == 0 && successor.State == "Connected";
+            successor.Break(dead: true);
+            rig.Dial(Bob); rig.Tick();
+            bool listenerUntouched = successor.Closes == 0 && successor.State == "Connected";
+            successor.Break(dead: true);
+            Check(dialUntouched && listenerUntouched, "the same native handle, account, listen and unclaimed stamp cannot prove the connection's generation");
+        });
+
+        Preview("M6 native Relay marks a freshly returned dial before polling its info", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            using var client = new Client(rig, Ann);
+            rig.Steam.HideUnstampedDialInfo = true;
+            Check(client.Start() && client.End.Stamp > 0, "the native dial result is the ownership proof; initial info lookup must not strand it");
+            client.Stop();
+            Check(client.End.Closes == 1, "the new stamped dial is still cleaned up normally");
+        });
+
+        Preview("M6 native Relay revalidates the successfully stamped caller before accepting it", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            End successor = null;
+            rig.Steam.AfterStamp = old =>
+            {
+                if (old.Listen == 0) return;
+                old.Break(dead: true);
+                successor = rig.Steam.ReuseForeign(old.Id, old.Node, old.Account, old.Remote, old.Listen, old.Stamp + 1000);
+                successor.State = "Connecting";
+            };
+            rig.Dial(Bob); rig.Tick();
+            bool untouched = successor != null && !successor.Accepted && successor.Closes == 0 && successor.State == "Connecting";
+            successor?.Break(dead: true);
+            Check(untouched, "a positive return from SetData does not entitle us to accept a different generation");
         });
 
         Preview("M6 native Relay ignores an already stamped successor without claiming or closing it", asm =>
@@ -582,6 +632,8 @@ internal static class NativeSteamRelayTests
             System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(wrapper.TypeHandle);
             foreach (var field in wrapper.GetFields(All).Where(f => !f.FieldType.IsValueType))
                 Check(field.GetValue(null) != null, "missing SDK member " + field.Name);
+            var setData = (MethodInfo)wrapper.GetField("SetData", All).GetValue(null);
+            Check(setData.Name == "SetConnectionUserData" && setData.ReturnType == typeof(bool), "stamping preserves the native success/failure result");
             Check((int)wrapper.GetField("StampOffset", All).GetValue(null) > 0, "message layout");
             Check(((Func<object>)wrapper.GetField("Current", All).GetValue(null))() == null, "Steam is not running in this check");
         });
@@ -628,7 +680,8 @@ internal static class NativeSteamRelayTests
         internal readonly Dictionary<uint, End> Ends = new Dictionary<uint, End>();
         internal readonly List<string> Faults = new List<string>();
         internal bool Alive = true, SignedIn = true, HoldConnect, RefuseListen, DieInListen, RefuseDial, RefuseStamp;
-        internal Action<End> BeforeFailedStamp;
+        internal Action<End> BeforeFailedStamp, AfterStamp;
+        internal bool HideUnstampedDialInfo;
         internal string SendResult = "Sent";
         internal bool LoseUnreliable;
         internal Node Listening;
@@ -745,7 +798,8 @@ internal static class NativeSteamRelayTests
                     bool known;
                     lock (_steam.Gate)
                     {
-                        known = Live && _steam.Ends.TryGetValue((uint)a[0], out var seen) && !seen.Released;
+                        known = Live && _steam.Ends.TryGetValue((uint)a[0], out var seen) && !seen.Released &&
+                            !(_steam.HideUnstampedDialInfo && seen.Listen == 0 && seen.Stamp <= 0);
                         if (known)
                         {
                             _steam.Ends.TryGetValue((uint)a[0], out seen);
@@ -759,9 +813,15 @@ internal static class NativeSteamRelayTests
                     return known;
                 case "TryStamp":
                     var stamped = Mine(a[0], name);
-                    if (_steam.RefuseStamp) { _steam.BeforeFailedStamp?.Invoke(stamped); return false; }
+                    if (_steam.RefuseStamp)
+                    {
+                        if (_steam.BeforeFailedStamp != null) _steam.BeforeFailedStamp(stamped);
+                        else stamped?.Break(dead: true); // Native SetConnectionUserData returns false for invalid handles.
+                        return false;
+                    }
                     if (stamped == null) return false;
                     stamped.Stamp = (long)a[1];
+                    _steam.AfterStamp?.Invoke(stamped);
                     return true;
                 case "Accept":
                     var accepted = Mine(a[0], name);

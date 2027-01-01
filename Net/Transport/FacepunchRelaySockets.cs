@@ -26,6 +26,7 @@ namespace SailwindCoop.Net
 
         private delegate int ReceiveBatch(Connection connection, IntPtr pointers, int max);
         private delegate bool ReadInfo(Connection connection, ref ConnectionInfo info);
+        private delegate bool SetUserData(Connection connection, long stamp);
 
         // The wrapper's own reader copies a message, calls OnMessage and always releases the native
         // record. It needs only the pointer, so this manager owns no connection and is never registered.
@@ -41,7 +42,7 @@ namespace SailwindCoop.Net
         private static class Wrapper
         {
             internal static readonly Func<object> Current;
-            internal static readonly MethodInfo Listen, Dial, Receive, Info, Dispatch;
+            internal static readonly MethodInfo Listen, Dial, Receive, Info, SetData, Dispatch;
             internal static readonly FieldInfo Identity, Stamp, Socket;
             internal static readonly Type Option;
             internal static readonly int StampOffset;
@@ -59,6 +60,7 @@ namespace SailwindCoop.Net
                 Dial = Method(api, "ConnectP2P");
                 Receive = Method(api, "ReceiveMessagesOnConnection");
                 Info = Method(api, "GetConnectionInfo");
+                SetData = Method(api, "SetConnectionUserData");
                 Dispatch = Method(typeof(ConnectionManager), "ReceiveMessage");
                 Identity = Field("identity", typeof(NetIdentity));
                 Stamp = Field("userData", typeof(long));
@@ -80,6 +82,7 @@ namespace SailwindCoop.Net
         private readonly object _sockets;
         private readonly ReceiveBatch _receive;
         private readonly ReadInfo _info;
+        private readonly SetUserData _setData;
         private readonly Reader _reader = new Reader();
         private readonly Action<IntPtr> _dispatch;
         private readonly Action<Connection, ConnectionInfo> _changed;
@@ -92,6 +95,7 @@ namespace SailwindCoop.Net
             _sockets = Wrapper.Current() ?? throw new InvalidOperationException("Steam networking is not running");
             _receive = (ReceiveBatch)Delegate.CreateDelegate(typeof(ReceiveBatch), _sockets, Wrapper.Receive);
             _info = (ReadInfo)Delegate.CreateDelegate(typeof(ReadInfo), _sockets, Wrapper.Info);
+            _setData = (SetUserData)Delegate.CreateDelegate(typeof(SetUserData), _sockets, Wrapper.SetData);
             _dispatch = (Action<IntPtr>)Delegate.CreateDelegate(typeof(Action<IntPtr>), _reader, Wrapper.Dispatch);
             _changed = OnConnectionStatusChanged;
             _batch = Marshal.AllocHGlobal(Batch * IntPtr.Size);
@@ -163,13 +167,10 @@ namespace SailwindCoop.Net
             return true;
         }
 
-        public bool TryStamp(uint connection, long stamp)
-        {
-            if (!Alive || stamp <= 0) return false;
-            Connection native = connection;
-            native.UserData = stamp;
-            return TryInfo(connection, out var info) && info.Stamp == stamp;
-        }
+        // Connection.UserData's public setter discards the SDK's boolean. Preserve it: false
+        // means the native handle was invalid, not merely that a subsequent info read failed.
+        public bool TryStamp(uint connection, long stamp) =>
+            connection != 0 && Alive && stamp > 0 && _setData(connection, stamp);
 
         public bool Accept(uint connection) => Alive && ((Connection)connection).Accept() == Result.OK;
 

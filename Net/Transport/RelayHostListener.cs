@@ -17,7 +17,6 @@ namespace SailwindCoop.Net
             internal uint Handle;
             internal ulong Account;
             internal long Stamp;
-            internal RelayLinkInfo? Unclaimed;
             internal int FinalBatches;
             internal bool Ending;
             internal EmbeddedRelayGuestRoute Route;
@@ -108,8 +107,8 @@ namespace SailwindCoop.Net
                     _hints.Enqueue(connection);
                 }
                 // No room to remember it. Without a close, Steam would keep the handle until the world stops.
-                else if (_socket != 0 && _sockets.TryInfo(connection, out var info) && info.Listen == _socket && info.Stamp <= 0)
-                    RelaySockets.CloseOwned(_sockets, connection, _socket, 0, info);
+                else if (TryClaimCaller(connection, out var info, out var stamp))
+                    RelaySockets.CloseOwned(_sockets, connection, info.Listen, stamp);
             }
         }
 
@@ -174,35 +173,61 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        // Claim the currently unclaimed caller of this listen socket before calling any code
+        // that can reenter a listener. The lock also serializes claiming in the overflow callback.
+        // A successful stamp is generation proof; listening address/account alone never are.
+        private bool TryClaimCaller(uint connection, out RelayLinkInfo claimed, out long stamp)
+        {
+            claimed = default;
+            stamp = 0;
+            lock (_hintLock)
+            {
+                if (_stopped || _socket == 0 || !_sockets.TryInfo(connection, out var info) ||
+                    info.Listen != _socket || info.Stamp > 0) return false;
+                stamp = RelaySockets.NextStamp();
+                return _sockets.TryStamp(connection, stamp) && _sockets.TryInfo(connection, out claimed) &&
+                    RelaySockets.MatchesStamp(claimed, _socket, stamp) && claimed.Account == info.Account;
+            }
+        }
+
+        private bool ConnectingCaller(uint connection, ulong account, long stamp) =>
+            Current && _sockets.TryInfo(connection, out var info) && info.Link == RelayLink.Connecting &&
+            RelaySockets.MatchesStamp(info, _socket, stamp) && info.Account == account;
+
         private void Consider(uint connection)
         {
             if (_stopped || !_sockets.TryInfo(connection, out var info) || info.Listen != _socket) return;
-            if (_guests.TryGetValue(connection, out var known))
+            _guests.TryGetValue(connection, out var known);
+            if (known != null && known.Stamp == info.Stamp) return; // Its own poll observes the change.
+            if (info.Stamp > 0 || !TryClaimCaller(connection, out var claimed, out long stamp))
             {
-                if (known.Stamp == info.Stamp) return; // Its own poll observes the change.
-                Forget(known); // The number now names another connection. Ours no longer exists.
-            }
-            // A positive stamp belongs to a different generation, not an unaccepted caller.
-            if (info.Stamp > 0) return;
-            if (info.Link != RelayLink.Connecting || !MayOffer(info.Account))
-            {
-                RelaySockets.CloseOwned(_sockets, connection, _socket, 0, info);
+                // The number no longer names our guest. A positive stamp is a different owner.
+                if (known != null) Forget(known);
                 return;
             }
 
-            // A second knock of the same account replaces the one that has not reached the world yet.
-            // A route in use stays until its successor is really connected.
-            foreach (var other in _guests.Values)
-                if (other.Account == info.Account && other.Route == null) { Remove(other); break; }
+            bool tracked = false;
+            try
+            {
+                if (known != null) Forget(known);
+                if (claimed.Link != RelayLink.Connecting || !MayOffer(claimed.Account)) return;
 
-            // Permit observation and retirement of an earlier knock may have changed the native ID.
-            if (_stopped || !RelaySockets.StillUnclaimed(_sockets, connection, info)) return;
-            var guest = new Guest { Handle = connection, Account = info.Account, Stamp = RelaySockets.NextStamp(), Unclaimed = info };
-            guest.Sink = (data, length) => { if (Holds(guest)) guest.Route?.OnBorrowedDatagram(guest.Handle, guest.Account, data, length); };
-            _guests.Add(connection, guest);
-            if (!_sockets.TryStamp(connection, guest.Stamp)) { Remove(guest); return; }
-            guest.Unclaimed = null;
-            if (!_sockets.Accept(connection)) Remove(guest);
+                // A second knock replaces the pending one. A route in use stays until its successor connects.
+                foreach (var other in _guests.Values)
+                    if (other.Account == claimed.Account && other.Route == null) { Remove(other); break; }
+
+                // Permit observation and retirement of an earlier knock may have changed the native ID.
+                if (!ConnectingCaller(connection, claimed.Account, stamp)) return;
+                var guest = new Guest { Handle = connection, Account = claimed.Account, Stamp = stamp };
+                guest.Sink = (data, length) => { if (Holds(guest)) guest.Route?.OnBorrowedDatagram(guest.Handle, guest.Account, data, length); };
+                _guests.Add(connection, guest);
+                tracked = true;
+                if (!_sockets.Accept(connection)) Remove(guest);
+            }
+            finally
+            {
+                if (!tracked) RelaySockets.CloseOwned(_sockets, connection, claimed.Listen, stamp);
+            }
         }
 
         private bool MayOffer(ulong account)
@@ -283,7 +308,7 @@ namespace SailwindCoop.Net
             if (!Holds(guest)) return;
             _guests.Remove(guest.Handle);
             try { guest.Route?.OnClosed(); }
-            finally { RelaySockets.CloseOwned(_sockets, guest.Handle, _socket, guest.Stamp, guest.Unclaimed); }
+            finally { RelaySockets.CloseOwned(_sockets, guest.Handle, _socket, guest.Stamp); }
         }
 
         public void Dispose()
@@ -301,7 +326,7 @@ namespace SailwindCoop.Net
             foreach (var guest in guests)
             {
                 try { guest.Route?.OnClosed(); } catch (Exception) { }
-                try { RelaySockets.CloseOwned(_sockets, guest.Handle, _socket, guest.Stamp, guest.Unclaimed); } catch (Exception) { }
+                try { RelaySockets.CloseOwned(_sockets, guest.Handle, _socket, guest.Stamp); } catch (Exception) { }
             }
             // Closing the listen socket also ends the callers that were never accepted.
             try { if (_socket != 0) _sockets.CloseListen(_socket); }

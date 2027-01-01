@@ -22,7 +22,6 @@ namespace SailwindCoop.Net
         private EmbeddedRelayClient.Binding _binding;
         private uint _handle;
         private long _stamp;
-        private RelayLinkInfo? _unclaimed;
         private int _finalBatches;
         private Stopwatch _finalDelivery;
         private bool _ending, _departing, _closed;
@@ -52,14 +51,10 @@ namespace SailwindCoop.Net
                 candidate = new RelayGuestDial(sockets, session, attempt, account);
                 candidate._handle = sockets.Dial(attempt.Target.Account, attempt.Target.VirtualPort);
                 if (candidate._handle == 0) return null;
-                // Keep the original unclaimed dial observation only until its stamp is installed.
-                // A failed stamp may still have installed our value, or the handle may be gone.
-                if (!sockets.TryInfo(candidate._handle, out var info) || info.Listen != 0 || info.Stamp > 0)
-                    return null;
-                candidate._unclaimed = info;
+                // A handle returned by Dial belongs to this attempt until its owner closes it.
+                // Stamp it immediately, without an extra info read or any intervening callbacks.
                 candidate._stamp = RelaySockets.NextStamp();
                 if (!sockets.TryStamp(candidate._handle, candidate._stamp)) return null;
-                candidate._unclaimed = null;
                 opened = true;
                 return candidate;
             }
@@ -121,7 +116,7 @@ namespace SailwindCoop.Net
             if (_departing && _binding != null) RelaySockets.NoteLastData();
             uint handle = _handle;
             _handle = 0;
-            try { RelaySockets.CloseOwned(_sockets, handle, 0, _stamp, _unclaimed); }
+            try { RelaySockets.CloseOwned(_sockets, handle, 0, _stamp); }
             catch (Exception) { }
             finally { _sockets.Dispose(); }
         }
