@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
         public string Version = "";
         /// <summary>Full path of the plugin DLL.</summary>
         public string Location = "";
+        // Unity Behaviour.enabled is a runtime hint, not proof the plugin is absent.
+        internal bool BehaviourEnabled = true;
     }
 
     public enum ModDiffKind : byte

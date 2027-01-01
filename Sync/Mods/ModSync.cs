@@ -1115,22 +1115,7 @@ namespace SailwindCoop.Sync
         // Loader
 
         internal static List<LoadedPlugin> LoadedPlugins()
-        {
-            var list = new List<LoadedPlugin>();
-            foreach (var pair in BepInEx.Bootstrap.Chainloader.PluginInfos)
-            {
-                BepInEx.PluginInfo info = pair.Value;
-                if (info == null || info.Metadata == null || string.IsNullOrEmpty(info.Location)) continue;
-                list.Add(new LoadedPlugin
-                {
-                    Guid = info.Metadata.GUID ?? "",
-                    Name = info.Metadata.Name ?? "",
-                    Version = info.Metadata.Version != null ? info.Metadata.Version.ToString() : "",
-                    Location = info.Location,
-                });
-            }
-            return list;
-        }
+            => DedicatedModCapabilities.ReadChainloaderPluginsCore();
 
 #if !THUNDERSTORE
         internal static List<ModSessionFilter.DiscoveredPluginMeta> LoadedPluginMetas()

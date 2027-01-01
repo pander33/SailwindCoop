@@ -2800,6 +2800,7 @@ internal static partial class Program
             Test("Dedicated parity wiring emits FarBoatState, resets client resyncs, derives trade world GUID, and restores slot state on teardown", VerifyDedicatedParityWiring);
             Test("Blocks 1-4 architecture invariants (compat SessionGateway migration, EmbeddedHostController wiring, far-ghost teleport exclusion, Layout snapshots, SkipDiskStage)", VerifyBlocks1To4ArchitectureInvariants);
             Test("DedicatedModCapabilities filters built-ins/excludes, maps features, and keeps large inventories", VerifyDedicatedModCapabilities);
+            Test("Dedicated required-mod inventory uses the manifest source and keeps live patch-only mods", VerifyCanonicalRequiredModInventory);
             Test("ModCapabilityMap clamps spoofed and unmapped feature flags", VerifyModCapabilityMapClamping);
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
             Test("Co-op Guide content, keybind formatting, F8/Thunderstore guards, and character store", VerifyCoopGuideContentAndStore);

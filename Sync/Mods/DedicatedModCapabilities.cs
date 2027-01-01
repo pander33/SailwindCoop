@@ -78,7 +78,10 @@ namespace SailwindCoop.Sync
                 if (byGuid.ContainsKey(guid))
                     continue;
 
-                ulong baseFlags = (ulong)FeatureFlagsForGuid(guid);
+                // Keep exact loaded identity even when a patch-only mod has no enabled
+                // Unity Behaviour. Only an explicit live adapter probe may revive
+                // features for such a row; never infer them from its GUID alone.
+                ulong baseFlags = plugin.BehaviourEnabled ? (ulong)FeatureFlagsForGuid(guid) : 0UL;
                 ulong resolvedFlags = extraFlagsResolver != null ? extraFlagsResolver(guid, baseFlags) : baseFlags;
                 // Asked while joining: such a mod registers after Sailwind Co-op installed its adapter.
                 if (ModApi.ModSyncOwnership.SynchronizesItself(guid)) resolvedFlags = 0UL;
@@ -172,7 +175,7 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static List<LoadedPlugin> ReadChainloaderPluginsCore()
+        internal static List<LoadedPlugin> ReadChainloaderPluginsCore()
         {
             var list = new List<LoadedPlugin>();
             Dictionary<string, PluginInfo> infos = Chainloader.PluginInfos;
@@ -182,17 +185,22 @@ namespace SailwindCoop.Sync
             foreach (KeyValuePair<string, PluginInfo> pair in infos)
             {
                 PluginInfo info = pair.Value;
-                if (info == null || info.Metadata == null)
+                if (info == null || info.Metadata == null || string.IsNullOrEmpty(info.Location))
                     continue;
-                if (info.Instance != null && !info.Instance.enabled)
-                    continue;
+                // Chainloader.PluginInfos records loaded plugins; failed loads are
+                // removed by BepInEx. Component state only controls Unity callbacks,
+                // not the plugin's Harmony patches or its required version identity.
+                bool enabled = false;
+                try { enabled = info.Instance != null && info.Instance.enabled; }
+                catch { } // An unavailable Behaviour must not erase the loaded metadata.
 
                 list.Add(new LoadedPlugin
                 {
                     Guid = info.Metadata.GUID ?? "",
                     Name = info.Metadata.Name ?? "",
                     Version = info.Metadata.Version != null ? info.Metadata.Version.ToString() : "",
-                    Location = info.Location ?? "",
+                    Location = info.Location,
+                    BehaviourEnabled = enabled,
                 });
             }
             return list;
