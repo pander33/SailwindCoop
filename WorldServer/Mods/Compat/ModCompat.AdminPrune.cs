@@ -50,15 +50,9 @@ namespace SailwindCoop.WorldServer
                     removed += n;
                     SaveSailDamage();
                 }
-                int leoRemoved = 0;
-                foreach (var bubble in _leopardByBubble.Values)
+                if (_leopardShips.Remove(deletedBoatIndex))
                 {
-                    if (bubble.Ships.Remove(deletedBoatIndex))
-                        leoRemoved++;
-                }
-                if (leoRemoved > 0)
-                {
-                    removed += leoRemoved;
+                    removed++;
                     SaveLeopard();
                 }
             }
@@ -190,7 +184,8 @@ namespace SailwindCoop.WorldServer
 
                 int paintingsRemoved = RemoveMatchingIntKeys(_paintings, itemSet);
                 foreach (int itemId in itemSet)
-                    RemovePendingPainting(itemId);
+                    if (RemovePendingPainting(itemId))
+                        removed++;
                 if (paintingsRemoved > 0)
                 {
                     removed += paintingsRemoved;

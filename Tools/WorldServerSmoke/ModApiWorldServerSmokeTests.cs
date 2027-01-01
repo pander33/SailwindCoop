@@ -2135,12 +2135,13 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Days In A Year") == "365" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Enable Custom Winds") == "true",
             "Expected standalone ServerModSharing to read BepInEx .cfg entries from client_configs/");
-        Assert(manifestSettings.Count(row => row.Guid == ModCatalog.NandFixesGuid) == 2 &&
+        Assert(manifestSettings.Count(row => row.Guid == ModCatalog.NandFixesGuid) == 3 &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Recovery Fix") == "false" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Boat Collider Fix") == "true" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Trade Fix") == "false" &&
                ModCatalog.CompareSettings(manifestSettings, new[] { new ModSetting
                { Guid = ModCatalog.NandFixesGuid, Section = "", Key = "Trade Fix", Value = "true" } }).Count == 1,
-            "NANDFixes should compare only shared keys under the explicit empty BepInEx header");
+            "NANDFixes should compare only shared keys of the empty section, with or without its [] header, as BepInEx reads them");
         void CheckNandOffer(ServerModSharing source, bool filesOffered)
         {
             var offer = new ModManifestMsg
@@ -2916,25 +2917,30 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                (leo1.RealPos - leo2.RealPos).sqrMagnitude >= 40f * 40f,
             "Two purchased HMS Leopard clones must maintain >= 40m clearance");
 
-        // Per-vessel Leopard state isolation, v2 multi-ship sidecar reload, and admin prune.
+        // Per-vessel Leopard state across independent bubbles, bubble retirement safety, v2 reload, and admin prune.
         var db2 = new WorldDatabase();
         var coord = new ServerModCompatCoordinator(db2, cfg);
-        var leader = new ModCompatSenderContext { SessionId = 1u, NetId = 1u, BubbleId = 1u, IsBubbleLeader = true, IsPlaying = true, ModFeatures = ModFeatures.Leopard };
-        var peerList = new[] { leader };
-        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 4, Flag = true, BoatIndex = firstBuy.BoatIndex }, leader, transport, peerList), "Clone 1 carriage");
-        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 0, Flag = true, BoatIndex = secondBuy.BoatIndex }, leader, transport, peerList), "Clone 2 gunports");
-        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 0, Flag = true, X = 123f, Z = 456f, BoatIndex = secondBuy.BoatIndex }, leader, transport, peerList), "Clone 2 cutter");
+        var leader1 = new ModCompatSenderContext { SessionId = 1u, NetId = 1u, BubbleId = 1u, IsBubbleLeader = true, IsPlaying = true, ModFeatures = ModFeatures.Leopard };
+        var leader2 = new ModCompatSenderContext { SessionId = 2u, NetId = 2u, BubbleId = 2u, IsBubbleLeader = true, IsPlaying = true, ModFeatures = ModFeatures.Leopard };
+        var peerList = new[] { leader1, leader2 };
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 4, Flag = true, BoatIndex = firstBuy.BoatIndex }, leader1, transport, peerList), "Clone 1 carriage in bubble 1");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 0, Flag = true, BoatIndex = secondBuy.BoatIndex }, leader2, transport, peerList), "Clone 2 gunports in bubble 2");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 0, Flag = true, X = 123f, Z = 456f, BoatIndex = secondBuy.BoatIndex }, leader2, transport, peerList), "Clone 2 cutter in bubble 2");
+
+        // Retiring bubble 1 while bubble 2 remains active and saves must NOT wipe clone 1's vessel state.
+        coord.OnActiveBubblesChanged(new[] { 2u });
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 1, Flag = true, BoatIndex = secondBuy.BoatIndex }, leader2, transport, new[] { leader2 }), "Clone 2 upper gunports after bubble 1 retires");
 
         var reloaded = new ServerModCompatCoordinator(db2, cfg);
-        var snaps = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
-        Assert(snaps.Count == 2, "Reloaded multi-ship SidecarLeopard must restore both cloned ships (got " + snaps.Count + ")");
+        var snaps = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 2u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
+        Assert(snaps.Count == 2, "Reloaded multi-ship SidecarLeopard must preserve both ships across bubble retirement (got " + snaps.Count + ")");
         var snap1 = snaps.Single(s => s.BoatIndex == firstBuy.BoatIndex);
         var snap2 = snaps.Single(s => s.BoatIndex == secondBuy.BoatIndex);
         Assert((snap1.ReadyMask & (1UL << 4)) != 0UL && snap1.Index == 0 && !snap1.Flag, "Clone 1 state must remain isolated");
-        Assert(snap2.ReadyMask == 0UL && (snap2.Index & 1) != 0 && snap2.Flag && Math.Abs(snap2.X - 123f) < 0.01f, "Clone 2 state must remain isolated");
+        Assert(snap2.ReadyMask == 0UL && (snap2.Index & 3) == 3 && snap2.Flag && Math.Abs(snap2.X - 123f) < 0.01f, "Clone 2 state must remain isolated");
 
         Assert(reloaded.PruneDeletedEntities(firstBuy.BoatIndex, Array.Empty<uint>()) >= 1, "Pruning deleted clone 1 must clean its Leopard state");
-        var afterPrune = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
+        var afterPrune = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 2u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
         Assert(afterPrune.Count == 1 && afterPrune[0].BoatIndex == secondBuy.BoatIndex, "Pruning clone 1 must preserve clone 2");
     }
 }

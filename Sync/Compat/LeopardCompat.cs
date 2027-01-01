@@ -28,6 +28,7 @@ namespace SailwindCoop.Sync
         private const ushort CanonicalBoatIndex = 207;
         private const string CanonicalHullName = "BOAT LEOPARD (207)(Clone)";
         private const string ClonedHullPrefix = "BOAT LEOPARD (207)(Clone)_CoopClone_";
+        private const string ClonedCutterPrefix = "BOAT CUTTER (212)(Clone)_CoopClone_";
 
         private const float CutterSendInterval = 0.1f;
         private const float CutterKeepaliveSeconds = 1.0f;
@@ -91,6 +92,7 @@ namespace SailwindCoop.Sync
         private static MethodInfo _mCutterActivate;
         private static MethodInfo _mCutterRopeActivate;
 
+        private static MethodInfo _mOarAwake;
         private static MethodInfo _mOarActivate;
         private static MethodInfo _mOarExtraLateUpdate;
         private static MethodInfo _mOarSetOars;
@@ -100,6 +102,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fOarLeft;
         private static FieldInfo _fOarRight;
         private static FieldInfo _fOarPaddles;
+        private static FieldInfo _fOarOutline;
         private static FieldInfo _fOarTime;
         private static FieldInfo _fOarTimeInc;
         private static FieldInfo _fOarFwdAngle;
@@ -111,6 +114,11 @@ namespace SailwindCoop.Sync
         private static MethodInfo _mBowspritSetup;
         private static MethodInfo _mPulleyAwake;
         private static MethodInfo _mPulleySetup;
+        private static FieldInfo _fPulleySetup;
+        private static FieldInfo _fPulleySail;
+        private static FieldInfo _fPulleyLeftAtt;
+        private static FieldInfo _fPulleyRightAtt;
+        private static FieldInfo _fPulleyLastDist;
 
         private sealed class ShipContext
         {
@@ -161,9 +169,14 @@ namespace SailwindCoop.Sync
 
         private static bool _applying;
         private static int _lastFireAllFrame = -1;
+        private static int _shiftKTargetFrame = -1;
+        private static ShipContext _shiftKTarget;
 
         private static bool IsClonedLeopardName(string name) =>
             !string.IsNullOrEmpty(name) && name.StartsWith(ClonedHullPrefix, StringComparison.Ordinal);
+
+        private static bool IsClonedCutterName(string name) =>
+            !string.IsNullOrEmpty(name) && name.StartsWith(ClonedCutterPrefix, StringComparison.Ordinal);
 
         private static bool IsLeopardHullName(string name) =>
             string.Equals(name, CanonicalHullName, StringComparison.Ordinal) || IsClonedLeopardName(name);
@@ -236,6 +249,7 @@ namespace SailwindCoop.Sync
                 _mCutterActivate = AccessTools.Method(_cutterCtrlType, "OnActivate", new[] { typeof(GoPointer) });
                 _mCutterRopeActivate = AccessTools.Method(_cutterRopeType, "OnActivate", Type.EmptyTypes);
 
+                _mOarAwake = AccessTools.Method(_oarType, "Awake", Type.EmptyTypes);
                 _mOarActivate = AccessTools.Method(_oarType, "OnActivate", new[] { typeof(GoPointer) });
                 _mOarExtraLateUpdate = AccessTools.Method(_oarType, "ExtraLateUpdate", Type.EmptyTypes);
                 _mOarSetOars = AccessTools.Method(_oarType, "SetOars", new[] { typeof(bool) });
@@ -245,6 +259,7 @@ namespace SailwindCoop.Sync
                 _fOarLeft = AccessTools.Field(_oarType, "leftOar");
                 _fOarRight = AccessTools.Field(_oarType, "rightOar");
                 _fOarPaddles = AccessTools.Field(_oarType, "paddles");
+                _fOarOutline = AccessTools.Field(_oarType, "outline");
                 _fOarTime = AccessTools.Field(_oarType, "time");
                 _fOarTimeInc = AccessTools.Field(_oarType, "timeIncrease");
                 _fOarFwdAngle = AccessTools.Field(_oarType, "forwardAngle");
@@ -256,6 +271,11 @@ namespace SailwindCoop.Sync
                 _mBowspritSetup = _bowspritRopesType != null ? AccessTools.Method(_bowspritRopesType, "Setup", Type.EmptyTypes) : null;
                 _mPulleyAwake = _pulleyCtrlType != null ? AccessTools.Method(_pulleyCtrlType, "Awake", Type.EmptyTypes) : null;
                 _mPulleySetup = _pulleyCtrlType != null ? AccessTools.Method(_pulleyCtrlType, "Setup", Type.EmptyTypes) : null;
+                _fPulleySetup = _pulleyCtrlType != null ? AccessTools.Field(_pulleyCtrlType, "setup") : null;
+                _fPulleySail = _pulleyCtrlType != null ? AccessTools.Field(_pulleyCtrlType, "sail") : null;
+                _fPulleyLeftAtt = _pulleyCtrlType != null ? AccessTools.Field(_pulleyCtrlType, "leftAtt") : null;
+                _fPulleyRightAtt = _pulleyCtrlType != null ? AccessTools.Field(_pulleyCtrlType, "rightAtt") : null;
+                _fPulleyLastDist = _pulleyCtrlType != null ? AccessTools.Field(_pulleyCtrlType, "lastDistance") : null;
 
                 _syncEnabled = _fShip != null && _fBoat != null && _fCutterActive != null &&
                               _mCannonFire != null && _mCarriageMove != null && _mOarExtraLateUpdate != null;
@@ -311,6 +331,8 @@ namespace SailwindCoop.Sync
                         prefix: new HarmonyMethod(typeof(LeopardCompat), nameof(PreCutterHoist)),
                         postfix: new HarmonyMethod(typeof(LeopardCompat), nameof(PostCutterToggle)));
 
+                if (_mOarAwake != null)
+                    harmony.Patch(_mOarAwake, prefix: new HarmonyMethod(typeof(LeopardCompat), nameof(PreCloneOarAwake)) { priority = Priority.First });
                 if (_mOarActivate != null)
                     harmony.Patch(_mOarActivate, prefix: new HarmonyMethod(typeof(LeopardCompat), nameof(PreOarActivate)));
                 harmony.Patch(_mOarExtraLateUpdate,
@@ -342,6 +364,7 @@ namespace SailwindCoop.Sync
                 if (_mPulleyAwake != null)
                     harmony.Patch(_mPulleyAwake,
                         prefix: new HarmonyMethod(typeof(LeopardCompat), nameof(PreComponentShipScope)) { priority = Priority.First },
+                        postfix: new HarmonyMethod(typeof(LeopardCompat), nameof(PostClonePulleyAwake)),
                         finalizer: new HarmonyMethod(typeof(LeopardCompat), nameof(EndScopedShipOnly)));
                 if (_mPulleySetup != null)
                     harmony.Patch(_mPulleySetup,
@@ -368,15 +391,41 @@ namespace SailwindCoop.Sync
             try
             {
                 var ctx = GetOrBuildShipContext((ushort)cloneSceneIndex, clonedBody);
-                if (ctx != null && _pendingSnapshots.TryGetValue(ctx.BoatIndex, out var pending))
+                if (ctx != null)
                 {
-                    _pendingSnapshots.Remove(ctx.BoatIndex);
-                    ApplyPendingMessage(ctx, pending);
+                    ResetCloneTransientState(ctx);
+                    if (_pendingSnapshots.TryGetValue(ctx.BoatIndex, out var pending))
+                    {
+                        _pendingSnapshots.Remove(ctx.BoatIndex);
+                        ApplyPendingMessage(ctx, pending);
+                    }
                 }
             }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[LeopardCompat] OnCloneCreated: " + e.Message);
+            }
+        }
+
+        private static void ResetCloneTransientState(ShipContext ctx)
+        {
+            if (ctx?.Ship == null || !ctx.IsClone) return;
+            // Prototype capture may happen while #207 has its cutter deployed or cannons mid-recoil.
+            ctx.CutterActive = false;
+            var rowboat = ctx.Ship.transform.Find("boat leopard/structure_container/Wooden Rowboat");
+            var rope = ctx.Ship.transform.Find("boat leopard/structure_container/rowboat rope");
+            if (rowboat != null) rowboat.gameObject.SetActive(true);
+            if (rope != null) rope.gameObject.SetActive(false);
+
+            if (ctx.Cannons != null && _fCannonFiring != null)
+            {
+                for (int i = 0; i < ctx.Cannons.Length; i++)
+                    if (ctx.Cannons[i] != null) _fCannonFiring.SetValue(ctx.Cannons[i], false);
+            }
+            if (ctx.Carriages != null && _fCarriageMoving != null)
+            {
+                for (int i = 0; i < ctx.Carriages.Length; i++)
+                    if (ctx.Carriages[i] != null) _fCarriageMoving.SetValue(ctx.Carriages[i], false);
             }
         }
 
@@ -417,6 +466,8 @@ namespace SailwindCoop.Sync
             }
             _applying = false;
             _lastFireAllFrame = -1;
+            _shiftKTargetFrame = -1;
+            _shiftKTarget = null;
         }
 
         public static void Reset()
@@ -662,6 +713,9 @@ namespace SailwindCoop.Sync
                 _cutterOwnerByBody.Remove(ctx.Cutter.transform);
                 if (ctx.IsClone)
                 {
+                    var cutterHull = ctx.Cutter.transform.Find("boat cutter");
+                    if (cutterHull != null && GameState.currentBoat == cutterHull)
+                        CoopBehaviour.Instance?.Teleport?.Request();
                     try { UnityEngine.Object.Destroy(ctx.Cutter); } catch { }
                     ctx.Cutter = null;
                 }
@@ -752,9 +806,11 @@ namespace SailwindCoop.Sync
         {
             if (ctx?.Ship == null) return false;
             ushort id = BoatLocator.IndexOf(ctx.Ship.transform);
-            if (id != BoatLocator.NoBoat && SessionGateway.IsDedicatedBubbleBoat(id))
+            if (id == BoatLocator.NoBoat && ctx.IsClone) id = ctx.BoatIndex;
+            if (id != BoatLocator.NoBoat &&
+                (SessionGateway.IsDedicatedKnownVessel(id) || SessionGateway.IsDedicatedBubbleBoat(id)))
                 return SessionGateway.SimulatesBoat(id);
-            return Host;
+            return Host && IsLocalPlayerOnOrNear(ctx.Ship);
         }
 
         private static bool IsLocalPlayerOnOrNear(GameObject ship)
@@ -766,6 +822,57 @@ namespace SailwindCoop.Sync
                 : (Camera.main != null ? Camera.main.transform : null);
             if (observer == null) return false;
             return (observer.position - ship.transform.position).sqrMagnitude <= 60f * 60f;
+        }
+
+        private static ShipContext ResolveShiftKTarget()
+        {
+            if (_shiftKTargetFrame == Time.frameCount) return _shiftKTarget;
+            _shiftKTargetFrame = Time.frameCount;
+            _shiftKTarget = null;
+
+            TryGetShipContext(CanonicalBoatIndex);
+
+            if (GameState.currentBoat != null)
+            {
+                var boarded = TryGetShipContext(GameState.currentBoat);
+                if (boarded != null)
+                {
+                    _shiftKTarget = boarded;
+                    return boarded;
+                }
+                for (Transform cur = GameState.currentBoat; cur != null; cur = cur.parent)
+                {
+                    if (_cutterOwnerByBody.TryGetValue(cur, out var cutterOwner))
+                    {
+                        _shiftKTarget = cutterOwner;
+                        return cutterOwner;
+                    }
+                }
+                return null;
+            }
+
+            Transform observer = Refs.observerMirror != null
+                ? Refs.observerMirror.transform
+                : (Camera.main != null ? Camera.main.transform : null);
+            if (observer == null) return null;
+
+            ShipContext bestAllowed = null;
+            float bestAllowedDist = 60f * 60f;
+            ShipContext bestAny = null;
+            float bestAnyDist = 60f * 60f;
+            foreach (var ctx in _ships.Values)
+            {
+                if (ctx?.Ship == null) continue;
+                float sqr = (observer.position - ctx.Ship.transform.position).sqrMagnitude;
+                if (sqr > 60f * 60f) continue;
+                if (CanControlLeopard(ctx, notify: false))
+                {
+                    if (sqr < bestAllowedDist) { bestAllowedDist = sqr; bestAllowed = ctx; }
+                }
+                if (sqr < bestAnyDist) { bestAnyDist = sqr; bestAny = ctx; }
+            }
+            _shiftKTarget = bestAllowed ?? bestAny;
+            return _shiftKTarget;
         }
 
         // Scoped swapping of Patches.ship / Patches.embarkLeopard so vanilla HMS Leopard methods & coroutines
@@ -828,6 +935,58 @@ namespace SailwindCoop.Sync
                     __state = EnterShipScope(root);
             }
             catch { __state = default; }
+        }
+
+        private static void PostClonePulleyAwake(Component __instance)
+        {
+            try
+            {
+                if (__instance == null) return;
+                GameObject root = FindLeopardRoot(__instance.transform);
+                if (root == null || !IsClonedLeopardName(root.name)) return;
+                // DynamicBoatCloneManager strips copied sails from the prototype while Unity preserves
+                // serialized PulleyController.setup = true; reset until AttachToController calls Setup().
+                _fPulleySetup?.SetValue(__instance, false);
+                _fPulleySail?.SetValue(__instance, null);
+                _fPulleyLeftAtt?.SetValue(__instance, null);
+                _fPulleyRightAtt?.SetValue(__instance, null);
+                _fPulleyLastDist?.SetValue(__instance, 0f);
+            }
+            catch { }
+        }
+
+        private static bool PreCloneOarAwake(Component __instance)
+        {
+            try
+            {
+                if (__instance == null) return true;
+                Transform cutterRoot = null;
+                for (Transform cur = __instance.transform; cur != null; cur = cur.parent)
+                {
+                    if (IsClonedCutterName(cur.name)) { cutterRoot = cur; break; }
+                }
+                if (cutterRoot == null) return true;
+
+                // Bind directly to this cloned cutter instead of letting OarController.Awake() read
+                // canonical Patches.boat and GameObject.Find("BOAT CUTTER (212)(Clone)/...").
+                var leftOar = cutterRoot.Find("boat cutter/structure_container/hull/oar left")?.gameObject;
+                var rightOar = cutterRoot.Find("boat cutter/structure_container/hull/oar right")?.gameObject;
+                _fOarRb?.SetValue(__instance, cutterRoot.GetComponent<Rigidbody>());
+                _fOarLeft?.SetValue(__instance, leftOar);
+                _fOarRight?.SetValue(__instance, rightOar);
+                _fOarPaddles?.SetValue(__instance, __instance.gameObject);
+                _fOarOutline?.SetValue(__instance, __instance.gameObject.GetComponent<cakeslice.Outline>());
+                var lm = leftOar != null ? leftOar.GetComponent<MeshRenderer>() : null;
+                if (lm != null) lm.enabled = false;
+                var rm = rightOar != null ? rightOar.GetComponent<MeshRenderer>() : null;
+                if (rm != null) rm.enabled = false;
+                return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[LeopardCompat] PreCloneOarAwake: " + e.Message);
+                return true;
+            }
         }
 
         private static void PreWinchAttachScope(GPButtonRopeWinch __instance, out ShipScopeState __state)
@@ -988,14 +1147,14 @@ namespace SailwindCoop.Sync
                 {
                     var ctx = _tickScratch[i];
                     if (ctx.Ship == null) continue;
-                    if (Host)
+                    if (SimulatesLeopard(ctx))
                     {
                         if (ctx.SlavedCutterBody != null) ReleaseCutterSlave(ctx);
                         if (!ctx.HostSnapshotSent && !SessionGateway.IsDedicatedCatchingUp)
                             TrySendInitialSnapshot(ctx);
                         TickHostCutter(ctx, dt);
                     }
-                    else if (ClientActive)
+                    else if (SessionGateway.HasRemoteModFeature(ModFeatures.Leopard))
                     {
                         TickClientCutter(ctx);
                     }
@@ -1407,7 +1566,8 @@ namespace SailwindCoop.Sync
             {
                 var ctx = __instance != null ? TryGetShipContext(__instance.transform) : null;
                 if (ctx == null) return true;
-                if (!IsLocalPlayerOnOrNear(ctx.Ship)) return false;
+                var target = ResolveShiftKTarget();
+                if (target == null || !ReferenceEquals(ctx, target)) return false;
                 if (Active && !CanControlLeopard(ctx, notify: _lastFireAllFrame != Time.frameCount))
                 {
                     _lastFireAllFrame = Time.frameCount;
@@ -1428,6 +1588,7 @@ namespace SailwindCoop.Sync
                     }
                     return false;
                 }
+                if (Active && !SimulatesLeopard(ctx)) return false;
                 if (ctx.IsClone) __state = EnterShipScope(ctx.Ship, ctx.WalkCol);
                 return true;
             }
@@ -1662,7 +1823,7 @@ namespace SailwindCoop.Sync
                     if (GameInput.GetKey((InputName)3)) localMask |= 8;
                 }
 
-                if (!Host)
+                if (!SimulatesLeopard(ctx))
                 {
                     if (localMask != ctx.LastLocalOarMask)
                     {
@@ -2131,7 +2292,7 @@ namespace SailwindCoop.Sync
                 var horizon = cutter.transform.Find("boat cutter")?.GetComponent<BoatHorizon>();
                 if (horizon != null && _fBoatHorizonCooldown != null)
                     _fBoatHorizonCooldown.SetValue(horizon, 0f);
-                if (!Host)
+                if (!SimulatesLeopard(ctx))
                 {
                     EngageCutterSlave(ctx, cutter);
                     ctx.CutterNet.Clear();

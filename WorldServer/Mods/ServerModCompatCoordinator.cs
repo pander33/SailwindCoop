@@ -246,8 +246,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, ClotheslineStateMsg> _clotheslineByBubble = new Dictionary<uint, ClotheslineStateMsg>();
         private uint _latestClotheslineBubbleId;
         private readonly Dictionary<int, SoupMugStateMsg> _soupMugs = new Dictionary<int, SoupMugStateMsg>();
-        private readonly Dictionary<uint, LeopardBubbleState> _leopardByBubble = new Dictionary<uint, LeopardBubbleState>();
-        private uint _latestLeopardBubbleId;
+        private readonly Dictionary<ushort, LeopardShipState> _leopardShips = new Dictionary<ushort, LeopardShipState>();
         private ClimateStateMsg _climateState;
         private uint _economicEventsRevision;
         private readonly Dictionary<int, EconomicEventEntry> _economicEvents = new Dictionary<int, EconomicEventEntry>();
@@ -319,11 +318,6 @@ namespace SailwindCoop.WorldServer
             public LeopardStateMsg Snapshot;
             public readonly Dictionary<byte, bool> Gunports = new Dictionary<byte, bool>();
             public LeopardStateMsg Cutter;
-        }
-
-        private sealed class LeopardBubbleState
-        {
-            public readonly Dictionary<ushort, LeopardShipState> Ships = new Dictionary<ushort, LeopardShipState>();
         }
 
         private sealed class EncounterBubbleState
@@ -802,17 +796,6 @@ namespace SailwindCoop.WorldServer
                 {
                     _clotheslineByBubble[newBubbleId] = CloneClothesline(c);
                 }
-                if (_leopardByBubble.TryGetValue(oldBubbleId, out LeopardBubbleState l))
-                {
-                    if (!_leopardByBubble.TryGetValue(newBubbleId, out LeopardBubbleState dst))
-                        _leopardByBubble[newBubbleId] = CloneLeopardState(l);
-                    else
-                    {
-                        foreach (var kv in l.Ships)
-                            if (!dst.Ships.ContainsKey(kv.Key))
-                                dst.Ships[kv.Key] = CloneLeopardShipState(kv.Value);
-                    }
-                }
                 if (_radioByBubble.TryGetValue(oldBubbleId, out RadioStateMsg radio) &&
                     !_radioByBubble.ContainsKey(newBubbleId))
                 {
@@ -836,7 +819,6 @@ namespace SailwindCoop.WorldServer
             SweepPendingPaintings(transport);
             PruneMjolnirRoutes(activeBubbleIds, activePeers);
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
-            PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_radioByBubble, _latestRadioBubbleId, activeBubbleIds);
             if (activeBubbleIds != null)
             {
@@ -1250,56 +1232,15 @@ namespace SailwindCoop.WorldServer
         private static ushort NormalizeLeopardBoat(ushort boatIndex) => boatIndex == 0 ? (ushort)207 : boatIndex;
         private static ushort WireLeopardBoat(ushort boatKey) => boatKey == 207 ? (ushort)0 : boatKey;
 
-        private LeopardShipState GetOrCreateLeopardShipState(uint bubbleId, ushort boatIndex)
+        private LeopardShipState GetOrCreateLeopardShipState(ushort boatIndex)
         {
-            LeopardBubbleState bubble = GetOrCreateLeopardState(bubbleId);
             ushort key = NormalizeLeopardBoat(boatIndex);
-            if (!bubble.Ships.TryGetValue(key, out LeopardShipState ship))
+            if (!_leopardShips.TryGetValue(key, out LeopardShipState ship))
             {
                 ship = new LeopardShipState();
-                bubble.Ships[key] = ship;
+                _leopardShips[key] = ship;
             }
             return ship;
-        }
-
-        private LeopardBubbleState GetOrCreateLeopardState(uint bubbleId)
-        {
-            if (_leopardByBubble.TryGetValue(0u, out LeopardBubbleState loaded) && bubbleId != 0u)
-            {
-                _leopardByBubble.Remove(0u);
-                if (!_leopardByBubble.TryGetValue(bubbleId, out LeopardBubbleState existing))
-                    _leopardByBubble[bubbleId] = loaded;
-                else
-                {
-                    foreach (var kv in loaded.Ships)
-                        if (!existing.Ships.ContainsKey(kv.Key))
-                            existing.Ships[kv.Key] = kv.Value;
-                }
-            }
-            if (!_leopardByBubble.TryGetValue(bubbleId, out LeopardBubbleState state))
-            {
-                state = new LeopardBubbleState();
-                _leopardByBubble[bubbleId] = state;
-            }
-            return state;
-        }
-
-        private static LeopardShipState CloneLeopardShipState(LeopardShipState src)
-        {
-            var clone = new LeopardShipState
-            {
-                Snapshot = src.Snapshot != null ? CloneLeopard(src.Snapshot) : null,
-                Cutter = src.Cutter != null ? CloneLeopard(src.Cutter) : null,
-            };
-            foreach (var kv in src.Gunports) clone.Gunports[kv.Key] = kv.Value;
-            return clone;
-        }
-
-        private static LeopardBubbleState CloneLeopardState(LeopardBubbleState src)
-        {
-            var clone = new LeopardBubbleState();
-            foreach (var kv in src.Ships) clone.Ships[kv.Key] = CloneLeopardShipState(kv.Value);
-            return clone;
         }
 
         private EncounterBubbleState GetOrCreateEncounterState(uint bubbleId)
@@ -1406,8 +1347,7 @@ namespace SailwindCoop.WorldServer
             _clotheslineByBubble.Clear();
             _latestClotheslineBubbleId = 0u;
             _soupMugs.Clear();
-            _leopardByBubble.Clear();
-            _latestLeopardBubbleId = 0u;
+            _leopardShips.Clear();
             _climateState = null;
             _climateRevision = 0;
             RenewClimateWriter();
@@ -1478,14 +1418,6 @@ namespace SailwindCoop.WorldServer
 
         private static bool HasLeopardShipState(LeopardShipState ship) =>
             ship != null && (ship.Snapshot != null || ship.Cutter != null || ship.Gunports.Count > 0);
-
-        private static bool HasLeopardState(LeopardBubbleState state)
-        {
-            if (state == null || state.Ships.Count == 0) return false;
-            foreach (var ship in state.Ships.Values)
-                if (HasLeopardShipState(ship)) return true;
-            return false;
-        }
 
         private static LeopardStateMsg BuildLeopardSnapshot(ushort boatKey, LeopardShipState state)
         {

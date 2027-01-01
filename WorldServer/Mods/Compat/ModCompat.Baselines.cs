@@ -252,11 +252,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if ((peerFeatures & ModFeatures.Leopard) != 0 &&
-                TryGetBubbleOrFallback(_leopardByBubble, bubbleId, out LeopardBubbleState leopard) &&
-                HasLeopardState(leopard))
+            if ((peerFeatures & ModFeatures.Leopard) != 0 && _leopardShips.Count > 0)
             {
-                foreach (var kv in leopard.Ships)
+                foreach (var kv in _leopardShips)
                 {
                     if (HasLeopardShipState(kv.Value))
                         AddBaseline(list, BuildLeopardSnapshot(kv.Key, kv.Value));
