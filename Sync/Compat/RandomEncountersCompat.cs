@@ -85,6 +85,7 @@ namespace SailwindCoop.Sync
         // SeaLifeMod
         private static MethodInfo _mInstantiateWhales;
         private static MethodInfo _mSpawnWhale;
+        private static MethodInfo _mCheckWhaleDistance;
         private static MethodInfo _mTriggerEntrance;
         private static FieldInfo _fWhaleSpawns;
         private static PropertyInfo _pActiveWhales;
@@ -192,6 +193,7 @@ namespace SailwindCoop.Sync
                 {
                     _mInstantiateWhales = AccessTools.Method(_seaLifeType, "InstantiateWhales", Type.EmptyTypes);
                     _mSpawnWhale = AccessTools.Method(_seaLifeType, "SpawnWhale", new[] { typeof(int), typeof(Vector3) });
+                    _mCheckWhaleDistance = AccessTools.Method(_seaLifeType, "CheckWhaleDistance", Type.EmptyTypes);
                     _mTriggerEntrance = AccessTools.Method(_seaLifeType, "TriggerEntranceAnimation", Type.EmptyTypes);
                     _fWhaleSpawns = AccessTools.Field(_seaLifeType, "_whaleSpawns");
                     _pActiveWhales = AccessTools.Property(_seaLifeType, "ActiveWhales");
@@ -222,6 +224,8 @@ namespace SailwindCoop.Sync
                     harmony.Patch(_mSpawnItem, prefix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PreFlotsamSpawnItem)));
                 if (_mSpawnWhale != null)
                     harmony.Patch(_mSpawnWhale, postfix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PostSpawnWhale)));
+                if (_mCheckWhaleDistance != null)
+                    harmony.Patch(_mCheckWhaleDistance, prefix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PreCheckWhaleDistance)));
                 if (_mTriggerEntrance != null)
                     harmony.Patch(_mTriggerEntrance, postfix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PostTriggerEntrance)));
                 var loader = AccessTools.Method(_genType, "EncounterLoader", Type.EmptyTypes);
@@ -509,6 +513,12 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // RE checks distance from the local observer every frame. A follower that
+        // retires a slot early cannot recover it until the next complete census.
+        private static bool PreCheckWhaleDistance() => !ClientActive;
+
+        internal static void RequestWhaleCensus() => _whaleCensusPending = true;
+
         private static void PostSpawnWhale(int __0)
         {
             try
@@ -518,6 +528,15 @@ namespace SailwindCoop.Sync
                 if (list == null || __0 < 0 || __0 >= list.Count || __0 >= 255) return;
                 var go = list[__0] as GameObject;
                 if (go != null && go.activeSelf) PublishWhale((byte)__0, go);
+                // Overlapping runs reuse slots starting at zero. RE increments its saved
+                // count even when the slot was already active, unlike the receiving peer.
+                if (_pActiveWhales != null)
+                {
+                    int count = 0;
+                    foreach (GameObject whale in list)
+                        if (whale != null && whale.activeSelf) count++;
+                    _pActiveWhales.SetValue(null, count, null);
+                }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[RandomEncountersCompat] PostSpawnWhale: " + e.Message); }
         }

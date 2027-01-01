@@ -23,6 +23,7 @@ internal static partial class Program
         Test("RE whales: addressed retirement leaves other slots, weather and wreckage alone", TestWhaleRetireScope);
         Test("RE whales: deferred snapshots survive readiness and clear correctly", TestWhaleReadiness);
         Test("Sea Life & RE whales: per-bubble caps isolate bubbles", TestSeaLifePerBubbleAndWhaleIsolation);
+        Test("Sea Life & RE whales: catch-up mutations and owner departure", () => TestWildlifeAdmission(tempRoot));
         Test("Postal board: requester map evicts oldest FIFO instead of clearing all", TestPostalRequesterFifoEviction);
         Test("FurstMate: bounded FIFO survives retries and session replacement", TestPetPurchaseEviction);
         Test("Compat rules: actual owner witness is informational in 107/108", () => TestPlayableOwnerManifest(tempRoot));
@@ -455,10 +456,70 @@ internal static partial class Program
         ready = false; Spawn(2); Call("Clear"); ready = true; Call("Retry", apply);
         Assert(placed.Count == 1, "bubble cut discards deferred prior slots");
     }
+    private static void TestWildlifeAdmission(string tempRoot)
+    {
+        var transport = new ModApiSmokeTransport();
+        var config = new ServerConfig { WorldId = "wildlife-join", PinFirstClientMods = false, Port = 0 };
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), transport, config);
+        var caps = new[]
+        {
+            new ModCapabilityEntry { Guid = "com.yourname.sailwind.sealifeplugin", Version = "0.1.20", FeatureFlags = (ulong)ModFeatures.SeaLife },
+            new ModCapabilityEntry { Guid = "com.raddude.randomencounters", Version = "2.0.1", FeatureFlags = (ulong)ModFeatures.RandomEncounters },
+        };
+        void Join(uint sid, Action beforeAck = null)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            string name = "Player" + sid;
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = new Vector3(sid, 0, 0);
+            uint netId = AuthenticateModClient(host, transport, sid, id, name, null, out bool rejected, caps,
+                coreFeatures: HelloExtClientFeatures.BubbleModProducers, beforeCatchUpAck: beforeAck);
+            Assert(!rejected && netId != 0, "wildlife client joins ashore");
+        }
+        void Spawn(uint raw, string prefab) => SendModWireMsg(host, 11, new SeaLifeMsg
+        {
+            Action = SeaLifeAction.Spawn, Prefab = prefab, Tick = 10, Scale = Vector3.one,
+            Spawn = new SeaLifePose { Id = raw, Rotation = Quaternion.identity }
+        });
+        void Pose(long tick) => SendModWireMsg(host, 11, new SeaLifeMsg
+        {
+            Action = SeaLifeAction.Poses, Tick = tick,
+            Poses = new[] { new SeaLifePose { Id = 42, Position = new Vector3(tick, 0, 0), Rotation = Quaternion.identity } }
+        });
+        Join(11);
+        Spawn(41, "FinWhalePrefab");
+        SendModWireMsg(host, 11, new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 1 });
+        var bubble = transport.Sent.Select(p => p.Msg).OfType<BubbleAssignMsg>().Last().BubbleId;
+        Assert(host.ModCompat.BuildBubbleScopedMessages(ModFeatures.SeaLife, bubble).Count == 1 &&
+            host.ModCompat.BuildBubbleScopedMessages(ModFeatures.SeaLife, 0).Count == 0, "no unassigned wildlife replay");
+        Join(12, () =>
+        {
+            SendModWireMsg(host, 11, new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = 41 });
+            Spawn(42, "OrcaPrefab");
+            Pose(30);
+            Pose(20);
+            SendModWireMsg(host, 11, new EncounterStateMsg { Kind = EncounterSyncKind.WhaleRetired, Index = 1 });
+            SendModWireMsg(host, 11, new EncounterStateMsg { Kind = EncounterSyncKind.WhaleSpawn, Index = 2 });
+        });
+        var received = transport.Sent.Where(p => p.SessionId == 12).Select(p => p.Msg).ToList();
+        var animal = received.OfType<SeaLifeMsg>().Single();
+        Assert(animal.Action == SeaLifeAction.Spawn && animal.Prefab == "OrcaPrefab" && animal.Tick == 30 &&
+            animal.Spawn.Position.x == 30 && animal.Spawn.Id != 42, "only the latest remapped animal survives catch-up");
+        Assert(received.OfType<EncounterStateMsg>().Single(m => m.Kind == EncounterSyncKind.WhaleSpawn).Index == 2,
+            "retired whale slot did not leak across catch-up");
+        host.OnPeerDisconnected(11, "leave");
+        Assert(transport.Sent.Any(p => p.SessionId == 12 && p.Msg is SeaLifeMsg m &&
+            m.Action == SeaLifeAction.Despawn && m.DespawnId == animal.Spawn.Id), "despawn uses the receiver's ID");
+        Assert(!host.Database.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarSeaLife), "wildlife stays transient");
+    }
+
     private static void TestSeaLifePerBubbleAndWhaleIsolation()
     {
         var db = new WorldDatabase();
+        db.Sidecars[ServerModCompatCoordinator.SidecarSeaLife] = new byte[] { 1, 2, 3 };
         var compat = new ServerModCompatCoordinator(db, new ServerConfig());
+        Assert(!db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarSeaLife), "discard legacy wildlife on load");
 
         // A full bubble keeps the old limit of 256 and does not take room from the others.
         for (uint bubble = 1; bubble <= 8; bubble++)
@@ -485,6 +546,12 @@ internal static partial class Program
                 Spawn = new SeaLifePose { Id = 257, Position = new Vector3(bubble * 1000f, 0f, 257f), Rotation = Quaternion.identity },
             }, leader, null, null), $"bubble {bubble} 257th entity rejected by per-bubble cap");
         }
+
+        var ids = Enumerable.Range(1, 8)
+            .SelectMany(b => compat.BuildBubbleScopedMessages(ModFeatures.SeaLife, (uint)b))
+            .Select(row => row.Message).OfType<SeaLifeMsg>().Select(m => m.Spawn.Id).ToArray();
+        Assert(ids.Length == 2048 && ids.Distinct().Count() == ids.Length && !ids.Contains(0u),
+            "identical local IDs from eight leaders must have disjoint server IDs");
 
         var mover = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, BubbleId = 9,
             NetId = 11, SessionId = 101, ModFeatures = ModFeatures.SeaLife };

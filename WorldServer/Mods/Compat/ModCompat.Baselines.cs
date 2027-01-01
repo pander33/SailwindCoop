@@ -268,13 +268,11 @@ namespace SailwindCoop.WorldServer
                 AppendEncounterBaseline(list, bubbleId);
             }
 
-            if ((peerFeatures & ModFeatures.SeaLife) != 0 && _seaLife.Count > 0)
+            if ((peerFeatures & ModFeatures.SeaLife) != 0 && bubbleId != 0u && _seaLife.Count > 0)
             {
                 foreach (var entry in _seaLife.Values)
                 {
-                    if (entry.OwnerNetId == 0u || entry.BubbleId == 0u)
-                        continue;
-                    if (bubbleId != 0u && entry.BubbleId != bubbleId)
+                    if (entry.OwnerNetId == 0u || entry.BubbleId != bubbleId)
                         continue;
                     AddBaseline(list, new SeaLifeMsg
                     {

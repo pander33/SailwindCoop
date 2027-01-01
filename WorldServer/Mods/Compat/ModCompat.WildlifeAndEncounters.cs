@@ -122,7 +122,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleSeaLife(SeaLifeMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.SeaLife) == 0)
+            if (!sender.IsBubbleLeader || sender.BubbleId == 0u || (sender.ModFeatures & ModFeatures.SeaLife) == 0)
                 return false;
 
             switch (msg.Action)
@@ -181,7 +181,8 @@ namespace SailwindCoop.WorldServer
                         SeaLifePose p = msg.Poses[i];
                         if (!IsSeaLifePoseValid(p)) return false;
                         if (_seaLifeIdBySource.TryGetValue(new SeaLifeSourceKey(sender.NetId, p.Id), out uint serverId) &&
-                            _seaLife.TryGetValue(serverId, out SeaLifeStoredEntry existing) && existing.BubbleId == sender.BubbleId)
+                            _seaLife.TryGetValue(serverId, out SeaLifeStoredEntry existing) && existing.BubbleId == sender.BubbleId &&
+                            msg.Tick >= existing.Tick)
                         {
                             p.Id = serverId;
                             existing.Tick = msg.Tick;

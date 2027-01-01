@@ -43,6 +43,7 @@ namespace SailwindCoop.Net
     public sealed class SeaLifeMsg : INetMessage
     {
         internal const int PosesPerPacket = 16;
+        internal const int MaxAnimalsPerBubble = 256;
         private const int PrefabNameLimit = 64;
 
         public SeaLifeAction Action;

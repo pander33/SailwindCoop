@@ -21,6 +21,7 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<GameObject, HostAnimal> HostAnimals = new Dictionary<GameObject, HostAnimal>();
         private static readonly Dictionary<uint, Ghost> Ghosts = new Dictionary<uint, Ghost>();
         private static readonly Dictionary<uint, SeaLifeMsg> PendingSpawns = new Dictionary<uint, SeaLifeMsg>();
+        private static readonly HashSet<GameObject> LiveModels = new HashSet<GameObject>();
         private static readonly List<GameObject> Removed = new List<GameObject>();
         private static readonly List<SeaLifePose> Sample = new List<SeaLifePose>(SeaLifeMsg.PosesPerPacket);
         private static Component _plugin;
@@ -133,10 +134,13 @@ namespace SailwindCoop.Sync
             Removed.Clear();
             try
             {
+                foreach (object entry in natural)
+                    if (entry is GameObject model && model != null && model.activeInHierarchy)
+                        LiveModels.Add(model);
                 foreach (var pair in HostAnimals)
                 {
                     var model = pair.Key;
-                    if (model == null || pair.Value.Ai == null || !model.activeInHierarchy || !natural.Contains(model))
+                    if (model == null || pair.Value.Ai == null || !LiveModels.Contains(model))
                         Removed.Add(model);
                 }
                 foreach (var model in Removed)
@@ -147,10 +151,13 @@ namespace SailwindCoop.Sync
                         ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered);
                 }
             }
-            finally { Removed.Clear(); }
+            finally { LiveModels.Clear(); Removed.Clear(); }
 
             foreach (object entry in natural)
             {
+                // The vendor's configurable cap can exceed the server's. Keep overflow
+                // animals eligible for a real Spawn as soon as a published one leaves.
+                if (HostAnimals.Count >= SeaLifeMsg.MaxAnimalsPerBubble) break;
                 if (!(entry is GameObject model) || model == null || !model.activeInHierarchy || HostAnimals.ContainsKey(model))
                     continue;
                 var ai = model.GetComponent(_animalType);
@@ -304,21 +311,26 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static void Reset()
+        internal static void Reset() => OnRouteChanged(false);
+
+        internal static void OnRouteChanged(bool isLeader)
         {
             foreach (var ghost in Ghosts.Values)
-                if (ghost.Model != null) Object.Destroy(ghost.Model);
+                if (ghost.Model != null)
+                {
+                    ghost.Model.SetActive(false);
+                    Object.Destroy(ghost.Model);
+                }
             Ghosts.Clear();
             PendingSpawns.Clear();
-            HostAnimals.Clear();
+            // A continuing leader's (owner, raw ID) pairs migrate on the server.
+            if (!isLeader) HostAnimals.Clear();
             Removed.Clear();
             Sample.Clear();
             _nextSample = 0f;
             _localWildlifeRemoved = false;
             _modelWarning = false;
         }
-
-        internal static void OnAuthorityChanged() => Reset();
 
         private static bool ValidPose(SeaLifePose pose) => pose.Id != 0 && Finite(pose.Position) && Finite(pose.Velocity) &&
             Finite(pose.Rotation.x) && Finite(pose.Rotation.y) && Finite(pose.Rotation.z) && Finite(pose.Rotation.w) &&

@@ -2402,9 +2402,10 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, queued.Key, DeliveryMethod.ReliableOrdered, queued.Value);
             }
 
-            // Hook changes fan out only to Playing peers. Send their snapshot at catch-up ACK instead
-            // so no attach/detach between the bootstrap and ACK can fall through that gap.
-            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures & ~ModFeatures.HooksHangMore, session.Routing.BubbleId, session.PlayerId);
+            // These streams only fan out to Playing peers. Snapshot at ACK so changes during
+            // catch-up cannot strand an attachment, an animal or a recycled encounter slot.
+            const ModFeatures atAdmission = ModFeatures.HooksHangMore | ModFeatures.SeaLife | ModFeatures.RandomEncounters;
+            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures & ~atAdmission, session.Routing.BubbleId, session.PlayerId);
             if (_cargoTradeCatalog?.Credit != null) SendCargoReply(session, CargoCreditView());
             SendCargoAgeBaseline(session);
             if (ModApi != null)

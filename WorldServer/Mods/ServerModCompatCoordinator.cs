@@ -78,7 +78,7 @@ namespace SailwindCoop.WorldServer
         private const uint SidecarPinnedCapsMagicV3 = 0x534D4333u; // "SMC3"
         private const int MaxEntriesPerMap = 4096;
         private const int MaxActiveEntities = 256;
-        private const int MaxSeaLifePerBubble = 256;
+        private const int MaxSeaLifePerBubble = SeaLifeMsg.MaxAnimalsPerBubble;
         private const int MaxSeaLifeGlobal = 2048;
         private const int MaxWhalesPerBubble = 32;
         private const int MaxWhalesGlobal = 512;

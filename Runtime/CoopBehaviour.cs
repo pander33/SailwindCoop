@@ -478,7 +478,6 @@ namespace SailwindCoop.Runtime
                 PostalExpansionCompat.OnAuthorityChanged();
                 SailDamageCompat.OnAuthorityChanged();
                 RandomEncountersCompat.OnAuthorityChanged();
-                SeaLifeCompat.OnAuthorityChanged();
                 RadioCompat.OnAuthorityChanged();
                 FurstMateCompat.OnAuthorityChanged();
                 ClotheslineCompat.OnAuthorityChanged();
@@ -493,6 +492,10 @@ namespace SailwindCoop.Runtime
             };
             Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
             {
+                // A follower can switch producers without changing roles. A continuing
+                // leader can also inherit a different bubble ID while keeping its animals.
+                SeaLifeCompat.OnRouteChanged(Authority.IsBubbleLeader);
+                if (Authority.IsBubbleLeader) RandomEncountersCompat.RequestWhaleCensus();
                 OriginCatchUp.ForgetHostOffset();
                 Boats?.ResetRemotePoseReadiness();
                 NpcBoats?.OnDedicatedAuthorityRouteChanged();

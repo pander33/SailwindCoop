@@ -395,6 +395,19 @@ internal static class HandoffProductionTests
                 Calls(Find("RandomEncountersCompat", "PreFlotsamSpawnItem"), "get_ClientInSession"),
                 "followers can start mutable native encounters, import guest data or mint loot");
         });
+        test("Sea Life follows route changes and only the producer retires RE whales by distance", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+            var route = coop.Methods.Single(m => m.HasBody && Calls(m, "RequestWhaleCensus"));
+            assert(Calls(route, "OnRouteChanged") && Calls(route, "get_IsBubbleLeader") &&
+                Calls(route, "OnDedicatedAuthorityRouteChanged"), "a follower can switch wildlife streams without a role change");
+            var re = plugin.MainModule.Types.Single(t => t.Name == "RandomEncountersCompat");
+            var patch = re.Methods.Single(m => m.Name == "ApplyPatches");
+            assert(patch.Body.Instructions.Any(i => i.Operand is string name && name == "PreCheckWhaleDistance") &&
+                Calls(re.Methods.Single(m => m.Name == "PreCheckWhaleDistance"), "get_ClientActive"),
+                "local observer distance can retire a replicated whale before its producer does");
+        });
         test("Dedicated vanilla NPC source change releases the old puppets before accepting the next producer", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

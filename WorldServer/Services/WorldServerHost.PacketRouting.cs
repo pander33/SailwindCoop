@@ -1086,6 +1086,9 @@ namespace SailwindCoop.WorldServer
             SendNpcReadyBaseline(session, logicNowMs);
             if ((session.ModFeatures & ModFeatures.HooksHangMore) != 0)
                 ModCompat?.SendHookBaseline(_transport, session.SessionId);
+            var wildlife = session.ModFeatures & (ModFeatures.SeaLife | ModFeatures.RandomEncounters);
+            if (wildlife != ModFeatures.None)
+                ModCompat?.SendBubbleScopedSidecars(_transport, session.SessionId, wildlife, session.Routing.BubbleId);
             SendEconomyAuthorityToSession(session);
             SendPersonalWalletSnapshot(session);
             SendCrewRosterToSession(session);
