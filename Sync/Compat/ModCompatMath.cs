@@ -103,6 +103,38 @@ namespace SailwindCoop.Sync
     /// <summary>Which Shipyard Expansion version a save assembled from the server's records must name.</summary>
     internal static class ShipyardExpansionSave
     {
+        // A transient clone save may fill missing tail options from the exact live hull,
+        // but must never truncate or reinterpret its authored part selections.
+        internal static string ClonePartProjectionProblem(IList<int> recorded, IList<int> staged, IList<int> optionCounts)
+        {
+            if (staged == null || optionCounts == null || staged.Count != optionCounts.Count ||
+                (recorded != null && recorded.Count > staged.Count)) return "part layout length differs from the local hull";
+            for (int i = 0; i < staged.Count; i++)
+            {
+                if (recorded != null && i < recorded.Count && staged[i] != recorded[i])
+                    return "recorded option differs at part " + i;
+                // -1 is the native no-selection state. RefreshParts disables all options in that case.
+                if (optionCounts[i] < 0 || staged[i] < -1 || staged[i] >= optionCounts[i])
+                    return "unsupported option " + staged[i] + " at part " + i;
+            }
+            return null;
+        }
+
+        // SE 0.13.1 ConvertSave adds (mastHeight - cachedHeight) to the saved sail height.
+        internal static bool IsZeroMastConversion(float cached, float current) =>
+            !float.IsNaN(cached) && !float.IsInfinity(cached) && cached == current;
+
+        internal static string CloneSailProjectionProblem(IEnumerable<int> mastIndices, Func<int, bool> exactActiveMast,
+            Func<int, bool> migrationMast, bool migrationHull)
+        {
+            if (migrationHull) return "clone is registered as a native migration hull";
+            foreach (int mast in mastIndices)
+            {
+                if (mast < 0 || !exactActiveMast(mast)) return "saved mast " + mast + " is not uniquely active on this hull";
+                if (migrationMast(mast)) return "saved mast " + mast + " is registered as a legacy migration mast";
+            }
+            return null;
+        }
         /// <summary>The newest version named by the boats' own entries, so that a world last refitted under an
         /// older version still gets its conversion. Null when boats have sails and none of them an entry: they
         /// come from a save made without the mod. The installed version when nothing is known.</summary>

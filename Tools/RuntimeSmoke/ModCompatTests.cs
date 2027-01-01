@@ -457,6 +457,50 @@ internal static class ModCompatTests
             }
         });
 
+        test("Shipyard Expansion cold join materializes and validates authoritative clone rig before native load", () =>
+        {
+            // Vendor 0.13.1 converts legacy sails before native LoadData applies parts.
+            // Sanitized witness from a failing cold join: these valid optional mast slots
+            // have not yet registered on the unconfigured clone.
+            int[] savedMasts = { 0, 3, 3, 5, 5, 8, 11, 14, 15 };
+            int[] inactive = { 8, 14, 15 };
+            var before = new HashSet<int>(savedMasts.Except(inactive));
+            assert(savedMasts.Any(m => !before.Contains(m)), "fixture must include unregistered optional masts");
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var synth = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            var build = synth.Methods.Single(m => m.Name == "ApplyVesselCustomizationToSaveObject");
+            assert(build.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r && r.Name == "PrepareColdJoinCloneRig"),
+                "cold-join serialization reaches native SE LoadNeeds without preparing the recorded clone parts and validating its mast registry");
+        });
+        test("Shipyard Expansion cold join preserves exact authoritative part choices and sail mast rows", () =>
+        {
+            int[][] choices = {
+                new[] {0,0,0,0,0,1,0,1,1,0,0,0,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+                new[] {1,1,1,1,3,2,0,4,4,0,1,0,0,1,1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+            };
+            int[][] saved = { new[] {0,3,3,5,5,8,11,14,15}, new[] {2,2,2,4,4,4,7,7,12,13,19,20,22} };
+            int[][] missing = { new[] {8,14,15}, new[] {2,4,7,12,13,19,20,22} };
+            for (int k = 0; k < choices.Length; k++)
+            {
+                int[] options = choices[k].Select(v => v + 1).ToArray();
+                assert(ShipyardExpansionSave.ClonePartProjectionProblem(choices[k], choices[k], options) == null, "valid choices refused");
+                var before = new HashSet<int>(saved[k].Except(missing[k]));
+                assert(ShipyardExpansionSave.CloneSailProjectionProblem(saved[k], m => before.Contains(m), m => false, false) != null, "unregistered mast was accepted");
+                var after = new HashSet<int>(saved[k]);
+                assert(ShipyardExpansionSave.CloneSailProjectionProblem(saved[k], after.Contains, m => false, false) == null, "materialized compatible rig was refused");
+                assert(ShipyardExpansionSave.CloneSailProjectionProblem(saved[k], after.Contains, m => m == saved[k][0], false) != null, "migration-changing mast accepted");
+                assert(ShipyardExpansionSave.CloneSailProjectionProblem(saved[k], after.Contains, m => false, true) != null, "migration hull accepted");
+                var corrupt = (int[])choices[k].Clone(); corrupt[5]++;
+                assert(ShipyardExpansionSave.ClonePartProjectionProblem(choices[k], corrupt, options) != null, "different authored option accepted");
+                assert(ShipyardExpansionSave.ClonePartProjectionProblem(choices[k], choices[k].Take(33).ToArray(), options.Take(33).ToArray()) != null, "truncated layout accepted");
+                assert(ShipyardExpansionSave.ClonePartProjectionProblem(null, corrupt, options) != null, "invalid local option accepted");
+            }
+            assert(ShipyardExpansionSave.IsZeroMastConversion(7.5f, 7.5f), "exact unchanged height rejected");
+            assert(!ShipyardExpansionSave.IsZeroMastConversion(7.5f, 7.51f), "nonzero height change accepted");
+            assert(!ShipyardExpansionSave.IsZeroMastConversion(float.PositiveInfinity, float.PositiveInfinity), "nonfinite height accepted");
+            assert(!ShipyardExpansionSave.IsZeroMastConversion(float.NaN, float.NaN), "NaN height accepted");
+        });
+
         test("custom mod GoPointerButton subclasses stay local in InteractionPolicy", () =>
         {
             string pluginPath = ItemReliabilityTests.PluginPath();

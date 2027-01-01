@@ -169,6 +169,96 @@ namespace SailwindCoop.Sync
             else modData[Guid] = version;
         }
 
+        /// <summary>
+        /// Native SE 0.13.1 ConvertSave and CleanLoad inspect BoatRefs.masts before the game's
+        /// LoadData applies saved part options. A stock clone has not awakened the optional
+        /// masts selected by the server's rig yet. Materialize those exact options in the
+        /// temporary cold-join clone, then prove the vendor's legacy conversion is a no-op
+        /// for this body. No global version override and no changes to native Solo saves.
+        /// </summary>
+        internal static void PrepareColdJoinCloneRig(WorldServer.VesselRecord vessel, SaveBoatCustomizationData data, int sceneIndex)
+        {
+            if (vessel == null || !vessel.IsDynamicClone || !vessel.HasCustomRig || data == null ||
+                SaveLoadManager.instance == null || !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
+                info?.Instance == null || info.Metadata?.Version?.ToString() != "0.13.1") return;
+
+            System.IO.InvalidDataException Refusal(string why) => new System.IO.InvalidDataException(
+                "Shipyard Expansion cannot load the recorded rig of ship " + sceneIndex + ": " + why +
+                ". The server world was not changed.");
+            var root = DynamicBoatCloneManager.RegisteredObject(sceneIndex);
+            if (sceneIndex != vessel.BoatIndex || root == null || !DynamicBoatCloneManager.OwnsRoot(sceneIndex, root))
+                throw Refusal("the exact local clone is not registered");
+            var refs = root.GetComponent<BoatRefs>();
+            var body = root.GetComponent<UnityEngine.Rigidbody>();
+            var parts = root.GetComponent<BoatCustomParts>();
+            if (refs == null || body == null || parts == null || parts.availableParts == null || !root.gameObject.activeInHierarchy)
+                throw Refusal("the local hull is not ready");
+
+            var counts = new int[parts.availableParts.Count];
+            for (int i = 0; i < counts.Length; i++)
+            {
+                var part = parts.availableParts[i];
+                if (part == null || part.partOptions == null) throw Refusal("missing local part " + i);
+                counts[i] = part.partOptions.Count;
+                for (int j = 0; j < counts[i]; j++)
+                    if (part.partOptions[j] == null) throw Refusal("missing local option " + j + " at part " + i);
+            }
+            string problem = ShipyardExpansionSave.ClonePartProjectionProblem(vessel.PartLayout, data.partActiveOptions, counts);
+            if (problem != null) throw Refusal(problem);
+
+            // RefreshParts only applies the part selectors to this exact temporary native hull.
+            // No vendor purchase, save, payment or server command is invoked in this scope.
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                for (int i = 0; i < counts.Length; i++) parts.availableParts[i].activeOption = data.partActiveOptions[i];
+                parts.RefreshParts();
+            }
+
+            // A newly enabled native Mast.Awake registers its orderIndex synchronously.
+            // Refuse rather than synthesizing a mast/reference or dropping a saved sail.
+            var active = new System.Collections.Generic.Dictionary<int, Mast>();
+            var ambiguous = new System.Collections.Generic.HashSet<int>();
+            foreach (var mast in root.GetComponentsInChildren<Mast>(true))
+            {
+                if (mast == null || !mast.gameObject.activeInHierarchy || !ReferenceEquals(mast.shipRigidbody, body)) continue;
+                if (active.ContainsKey(mast.orderIndex)) ambiguous.Add(mast.orderIndex);
+                else active.Add(mast.orderIndex, mast);
+            }
+            bool ExactActiveMast(int index) => refs.masts != null && index >= 0 && index < refs.masts.Length &&
+                !ambiguous.Contains(index) && active.TryGetValue(index, out var expected) && expected != null &&
+                ReferenceEquals(refs.masts[index], expected);
+
+            // SE 0.13.1's old-save branch only adjusts sail heights for entries in mastHeights.
+            // Its other generic conversions are behind stockParts.ContainsKey(BoatRefs), and
+            // its hard-coded native slot conversions cannot match a dynamic clone. Require
+            // the hull non-membership and an exact zero height delta for tracked own masts.
+            const BindingFlags statics = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type vendor = info.Instance.GetType();
+            var stock = vendor.GetField("stockParts", statics)?.GetValue(null) as System.Collections.IDictionary;
+            var heights = vendor.GetField("mastHeights", statics)?.GetValue(null) as System.Collections.IDictionary;
+            if (stock == null || heights == null) throw Refusal("the installed Shipyard Expansion migration tables are not available");
+            var mastIndices = new System.Collections.Generic.List<int>();
+            if (data.sails == null) throw Refusal("the recorded sail list is missing");
+            foreach (var sail in data.sails)
+            {
+                if (sail == null) throw Refusal("the recorded sail list contains an empty entry");
+                var prefabs = PrefabsDirectory.instance?.sails;
+                if (prefabs == null || sail.prefabIndex < 0 || sail.prefabIndex >= prefabs.Length || prefabs[sail.prefabIndex] == null)
+                    throw Refusal("saved sail prefab " + sail.prefabIndex + " is unavailable");
+                mastIndices.Add(sail.mastIndex);
+            }
+            problem = ShipyardExpansionSave.CloneSailProjectionProblem(mastIndices, ExactActiveMast,
+                index => heights.Contains(refs.masts[index]) &&
+                    (!(heights[refs.masts[index]] is float original) ||
+                     !ShipyardExpansionSave.IsZeroMastConversion(original, refs.masts[index].mastHeight)), stock.Contains(refs));
+            if (problem != null) throw Refusal(problem);
+            if (refs.masts == null) throw Refusal("the local hull has no mast table");
+            // This is a complete canonical custom rig, including a deliberately bare rig.
+            // Native LoadData clears only the mast slots named by the length of this array.
+            // SE expands the local table to 128; a 48-slot copy would leave high-slot stock sails.
+            if (data.masts == null || data.masts.Length != refs.masts.Length)
+                data.masts = new bool[refs.masts.Length];
+        }
         private static void Fault(string stage, Exception e)
         {
             Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;

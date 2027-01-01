@@ -1965,6 +1965,7 @@ namespace SailwindCoop.Sync
                 }
                 if (modData != null && !string.IsNullOrEmpty(vr.ModRig))
                     modData["SEboatSails." + sceneIdx] = vr.ModRig;
+                if (joining) ShipyardExpansionRig.PrepareColdJoinCloneRig(vr, data, sceneIdx);
             }
         }
 
