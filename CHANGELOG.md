@@ -6,7 +6,9 @@ All notable user-facing changes are documented in this file.
 
 - **Everyone must update:** update the Dedicated server, host, and all clients together.
 - **Caulking and wind:** interrupted caulking requests no longer leave the current ship simulator waiting indefinitely; the client explains why a repair cannot be applied, including when a hull is already caulked. Wind no longer interpolates toward the previous bubble leader after a change of simulator. Weather and wind can still change between bubbles.
-- **Mod API and SDK:** improved persistent vessel state, client callback cleanup, server plugin dependency lifetimes, and SDK package verification for mod authors.
+- **Mod API and SDK:** improved persistent vessel state, client callback cleanup, server plugin dependency lifetimes, and SDK package verification for mod authors. Stopped plugins cannot leave scheduled work behind, and stale callbacks or permissions cannot carry over to another vessel or multiplayer session.
+- **Multiplayer reliability:** vessel handover cleanup now stays with its own session. Help requests handle retries and cancellations without duplicating or removing another report, and text-only fallback gets a fresh reply window.
+- **Custom Paintings compatibility:** bounded the in-memory image cache while preserving saved artwork and safely reusing images across reconnects and simultaneous clients.
 - **In-game admin help tickets & centered banners:** players on Dedicated servers can submit help requests directly from **Escape -> Co-op -> Request admin help**<!--full--> (with automatic client log and diagnostic attachment on the full edition)<!--/full-->, and operator notices/warnings now appear as a prominent non-blocking centered HUD banner.
 - **Sunk-boat cargo, shop buys & private World Pack owners:** fixed sunk boats losing cargo in multiplayer, kept bought items sold after rejoin and unblocked stalled guest purchases, enabled `MissionTimerMode` on Dedicated servers, and restored private World Pack owners' balances and fleets without duplicate starter grants.
 <!--full-->
