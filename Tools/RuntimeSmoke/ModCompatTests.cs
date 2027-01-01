@@ -641,6 +641,22 @@ internal static class ModCompatTests
                     sold: true, localHeld: false, remoteHeld: false, nailed: false,
                     inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: false),
                 "unchanged support must not re-unlock AutoLevel");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: false, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "unsold shop display instrument must not unlock AutoLevel");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: true, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "remote-held instrument uses dedicated remote unlock branch");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: true, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "inventory instrument must not unlock AutoLevel");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: true, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "hanging instrument must not unlock AutoLevel");
         });
 
         test("ISA_RainCollector: one machine collects in co-op, and a well refill is noticed", () =>
@@ -759,6 +775,11 @@ internal static class ModCompatTests
                 assert(Calls(items.Methods.FirstOrDefault(m => m.Name == "ProjectNativeWallTransition"),
                     "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
                     "ItemSync.ProjectNativeWallTransition must reconcile Windicators InvSwitcher visuals");
+
+                var hhm = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.HooksHangMoreCompat");
+                assert(Calls(hhm.Methods.FirstOrDefault(m => m.Name == "DetachLocally"), "SailwindCoop.Sync.HooksHangMoreCompat", "ClearStaleProxyAttached") &&
+                    Calls(hhm.Methods.FirstOrDefault(m => m.Name == "PurgeStaleHolders"), "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
+                    "HooksHangMoreCompat must clear stale proxy.attached before WindicatorsCompat.SyncVisual and sync purged holders");
 
                 var cp = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
                 var cpInstall = cp.Methods.FirstOrDefault(m => m.Name == "Install");

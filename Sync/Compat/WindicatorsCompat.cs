@@ -238,17 +238,26 @@ namespace SailwindCoop.Sync
                 }
                 else if (_remoteUnlocked.Remove(__instance))
                 {
-                    // Released by the remote player: clear locking once so AutoLevel runs one LockRoutine().
+                    // Released by the remote player: clear locking once so AutoLevel runs one
+                    // LockRoutine(), and also unlock loose items in case a pre-pickup LockRoutine()
+                    // finished on this exact frame.
                     _autoLevelLocking.SetValue(__instance, false);
+                    var hangable = shipItem.GetComponent<HangableItem>();
+                    bool hanging = hangable != null && hangable.IsHanging();
+                    var irb = shipItem.GetItemRigidbody();
+                    bool attached = irb != null && irb.attached;
+                    if (!shipItem.nailed && !hanging && !attached)
+                        _autoLevelLocked.SetValue(__instance, false);
                 }
                 else
                 {
+                    bool supportChanged = hadPrev && !ReferenceEquals(prevSupport, support);
+                    if (!supportChanged) return;
                     var hangable = shipItem.GetComponent<HangableItem>();
                     bool hanging = hangable != null && hangable.IsHanging();
                     var irb = shipItem.GetItemRigidbody();
                     bool attached = irb != null && irb.attached;
                     bool inInventory = shipItem.GetCurrentInventorySlot() > -1 || shipItem.gameObject.layer == 26;
-                    bool supportChanged = !ReferenceEquals(prevSupport, support);
                     if (WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
                             shipItem.sold,
                             localHeld: shipItem.held != null,
@@ -258,7 +267,7 @@ namespace SailwindCoop.Sync
                             hanging: hanging,
                             attached: attached,
                             hadTrackedSupport: hadPrev,
-                            supportChanged: supportChanged))
+                            supportChanged: true))
                     {
                         // Unlock without clearing locking so an in-flight LockRoutine() is not duplicated.
                         _autoLevelLocked.SetValue(__instance, false);

@@ -644,21 +644,23 @@ namespace SailwindCoop.Sync
                 if (_pickerInstance != null && _pickerClose != null)
                 {
                     object picker = _pickerInstance.GetValue(null, null);
-                    if (picker != null)
+                    if (picker != null && !(picker is UnityEngine.Object puo && puo == null))
                     {
                         bool isOpen = _pickerIsOpen == null || (_pickerIsOpen.GetValue(picker, null) is bool b && b);
+                        bool pendingReturn = !isOpen && GameState.wasInSettingsMenu;
+                        var coop = CoopBehaviour.Instance;
+                        bool liveScene = GameState.playing && !GameState.currentlyLoading && coop?.LeavingWorld != true;
                         if (isOpen)
                             _pickerClose.Invoke(picker, null);
                         // PicturePicker.Close() schedules ReturnControl() which re-locks the cursor
-                        // 2 frames later; stop any pending ReturnControl() unconditionally (including
-                        // one started right before a scene reload) and restore control safely here.
-                        if (picker is MonoBehaviour mb && mb != null)
+                        // 2 frames later; stop any pending ReturnControl() when we are closing,
+                        // leaving the scene, or taking over an in-flight ReturnControl() directly.
+                        if ((isOpen || pendingReturn || !liveScene) && picker is MonoBehaviour mb && mb != null)
                             mb.StopAllCoroutines();
-                        if (isOpen)
+                        if (isOpen || pendingReturn)
                         {
                             GameState.wasInSettingsMenu = false;
-                            var coop = CoopBehaviour.Instance;
-                            if (GameState.playing && !GameState.currentlyLoading && coop?.LeavingWorld != true)
+                            if (liveScene)
                             {
                                 if (coop?.ModalOverlayOpen != true && coop?.GameMenu?.WorldMenuOpen != true)
                                     MouseLook.ToggleMouseLookAndCursor(true);
@@ -675,7 +677,7 @@ namespace SailwindCoop.Sync
                 if (_randomInstance != null && _randomReset != null)
                 {
                     object rand = _randomInstance.GetValue(null, null);
-                    if (rand != null)
+                    if (rand != null && !(rand is UnityEngine.Object ruo && ruo == null))
                         _randomReset.Invoke(rand, null);
                 }
             }
@@ -874,20 +876,25 @@ namespace SailwindCoop.Sync
             SessionGateway.SendMod(req, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
         }
 
+        private static void RecordRequestBackoff(string key, float now)
+        {
+            int tries = RequestAttempts.TryGetValue(key, out int prev) ? prev + 1 : 1;
+            RequestAttempts[key] = tries;
+            RequestRetryAfter[key] = now + RequestTimeoutSeconds * Math.Min(8, 1 << Math.Min(tries, 3));
+        }
+
         private static void PruneExpiredRequests(float now)
         {
             if (PendingRequests.Count == 0) return;
             ExpiredKeys.Clear();
             foreach (var kv in PendingRequests)
-                if (now - kv.Value >= RequestTimeoutSeconds)
+                if (!InboundTransfers.ContainsKey(kv.Key) && now - kv.Value >= RequestTimeoutSeconds)
                     ExpiredKeys.Add(kv.Key);
             for (int i = 0; i < ExpiredKeys.Count; i++)
             {
                 string key = ExpiredKeys[i];
                 PendingRequests.Remove(key);
-                int tries = RequestAttempts.TryGetValue(key, out int prev) ? prev + 1 : 1;
-                RequestAttempts[key] = tries;
-                RequestRetryAfter[key] = now + RequestTimeoutSeconds * Math.Min(8, 1 << Math.Min(tries, 3));
+                RecordRequestBackoff(key, now);
             }
         }
 
@@ -921,8 +928,10 @@ namespace SailwindCoop.Sync
                     ExpiredKeys.Add(kv.Key);
             for (int i = 0; i < ExpiredKeys.Count; i++)
             {
-                InboundTransfers.Remove(ExpiredKeys[i]);
-                PendingRequests.Remove(ExpiredKeys[i]);
+                string key = ExpiredKeys[i];
+                InboundTransfers.Remove(key);
+                PendingRequests.Remove(key);
+                RecordRequestBackoff(key, now);
             }
         }
 

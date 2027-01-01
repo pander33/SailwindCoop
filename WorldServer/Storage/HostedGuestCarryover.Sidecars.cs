@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
@@ -358,7 +359,10 @@ namespace SailwindCoop.WorldServer
                     }
                     for (int left = ReadCount(reader, ServerModCompatCoordinator.MaxStoredPaintingImages); left > 0; left--)
                     {
-                        byte[] hash = ReadExact(reader, ReadCount(reader, PaintingStateMsg.HashBytes));
+                        int hashLen = ReadCount(reader, PaintingStateMsg.HashBytes);
+                        if (hashLen != PaintingStateMsg.HashBytes)
+                            throw new InvalidDataException("Invalid painting image hash length.");
+                        byte[] hash = ReadExact(reader, hashLen);
                         byte format = reader.ReadByte();
                         if (format > (byte)PaintingImageFormat.Png)
                             throw new InvalidDataException("Invalid painting image format.");
@@ -366,7 +370,13 @@ namespace SailwindCoop.WorldServer
                         if (imageLen < 1)
                             throw new InvalidDataException("Empty painting image payload.");
                         byte[] image = ReadExact(reader, imageLen);
-                        images[Convert.ToBase64String(hash)] = new KeyValuePair<byte[], int>(Written(o =>
+                        string hashKey = Convert.ToBase64String(hash);
+                        if (images.ContainsKey(hashKey)) continue;
+                        byte[] actual;
+                        using (var sha = SHA256.Create())
+                            actual = sha.ComputeHash(image);
+                        if (!actual.SequenceEqual(hash)) continue;
+                        images[hashKey] = new KeyValuePair<byte[], int>(Written(o =>
                         {
                             o.Write(hash.Length); o.Write(hash); o.Write(format); o.Write(image.Length); o.Write(image);
                         }), image.Length);

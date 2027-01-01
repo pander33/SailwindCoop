@@ -183,15 +183,16 @@ namespace SailwindCoop.WorldServer
             _activePaintingRequests--;
         }
 
-        private void RemovePendingPainting(int instanceId)
+        private bool RemovePendingPainting(int instanceId)
         {
-            if (!_pendingPaintingHashById.TryGetValue(instanceId, out string hex)) return;
+            if (!_pendingPaintingHashById.TryGetValue(instanceId, out string hex)) return false;
             _pendingPaintingHashById.Remove(instanceId);
             var group = _pendingPaintingsByHash[hex];
             group.Entries.Remove(instanceId);
-            if (group.Entries.Count != 0) return;
+            if (group.Entries.Count != 0) return true;
             _pendingPaintingsByHash.Remove(hex);
             StopPendingImage(hex, group);
+            return true;
         }
 
         private void RequestPendingImage(PendingPaintingGroup group, IWorldServerTransport transport, long now)
@@ -372,18 +373,18 @@ namespace SailwindCoop.WorldServer
                 Format = transfer.Format,
                 Bytes = transfer.Buffer,
             }, save: false);
-            PromotePendingPaintings(hex, transport, peers);
+            PromotePendingPaintings(hex, transport, peers, now);
             return true;
         }
 
-        private void PromotePendingPaintings(string hex, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        private void PromotePendingPaintings(string hex, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers, long? nowOverride = null)
         {
             if (!_pendingPaintingsByHash.TryGetValue(hex, out PendingPaintingGroup group))
                 return;
             _pendingPaintingsByHash.Remove(hex);
             StopPendingImage(hex, group);
             bool any = false;
-            long now = _paintingClockSeconds();
+            long now = nowOverride ?? _paintingClockSeconds();
             foreach (var kv in group.Entries)
             {
                 _pendingPaintingHashById.Remove(kv.Key);

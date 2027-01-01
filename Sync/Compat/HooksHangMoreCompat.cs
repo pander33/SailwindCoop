@@ -462,6 +462,18 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private static bool ClearStaleProxyAttached(object entryKey)
+        {
+            var proxy = entryKey is ShipItem ship && ship != null && !ship.nailed ? ship.itemRigidbodyC : null;
+            if (proxy != null && proxy.attached && !proxy.inStove && proxy.GetCurrentBox() == null &&
+                proxy.GetCurrentInventorySlot() == null)
+            {
+                proxy.attached = false;
+                return true;
+            }
+            return false;
+        }
+
         private static void DetachLocally(PickupableItem item)
         {
             var dictionary = AttachedDictionary();
@@ -474,6 +486,7 @@ namespace SailwindCoop.Sync
                 // nothing makes HHM's next AttachedItems.Add fail with a duplicate key.
                 dictionary.Remove(item);
                 ForgetHolder(item, holder);
+                ClearStaleProxyAttached(item);
                 if (item is ShipItem detachedStale)
                     WindicatorsCompat.SyncVisual(detachedStale,
                         remoteHeld: ItemSync.Instance?.IsRemoteInHand(detachedStale) == true,
@@ -529,10 +542,11 @@ namespace SailwindCoop.Sync
                 foreach (var entry in stale)
                 {
                     dictionary.Remove(entry.Key);
-                    var proxy = entry.Key is ShipItem ship && ship != null && !ship.nailed ? ship.itemRigidbodyC : null;
-                    if (proxy != null && !proxy.inStove && proxy.GetCurrentBox() == null &&
-                        proxy.GetCurrentInventorySlot() == null)
-                        proxy.attached = false;
+                    bool cleared = ClearStaleProxyAttached(entry.Key);
+                    if (cleared && entry.Key is ShipItem ship && ship != null)
+                        WindicatorsCompat.SyncVisual(ship,
+                            remoteHeld: ItemSync.Instance?.IsRemoteInHand(ship) == true,
+                            inInventory: false, attached: false);
                 }
                 foreach (var entry in stale)
                     if (entry.Key is PickupableItem item && item != null) ForgetHolder(item, entry.Value);
