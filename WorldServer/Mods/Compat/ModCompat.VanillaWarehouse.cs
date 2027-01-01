@@ -53,6 +53,7 @@ namespace SailwindCoop.WorldServer
                 writer.Flush();
                 sidecar = buffer.ToArray();
                 state.Ports = new[] { row };
+                state.Offices = null;
                 projection = state;
                 return true;
             }

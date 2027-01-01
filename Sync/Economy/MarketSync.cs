@@ -82,6 +82,7 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsConnected()) return;
                 ExpireStalePending(Time.unscaledTime);
+                CheckPaintedOffices(Time.unscaledTime);
                 if (SessionGateway.IsEconomyAuthority())
                 {
                     if (_mirrors)
@@ -311,6 +312,7 @@ namespace SailwindCoop.Sync
                         : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus)))
                     _portBuffer.Add(port);
             }
+            if (vanilla) CollectChangedOffices(dedMarkets);
             // EO will not roll back a settled day. Let that newer day reach the server
             // but never overwrite an unapplied snapshot with stale local rates.
             bool dedFxChanged = dedFx != null && (!_retryFx || (!vanilla && dedFxDay > _hostFx.FxDay)) &&
@@ -320,7 +322,8 @@ namespace SailwindCoop.Sync
             bool native = !vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124);
             // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
             bool continuationDue = native && (now >= _nativeContinuationAt || _hostFx == null || dedFxDay > _hostFx.FxDay);
-            if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
+            if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue &&
+                (!vanilla || _officeBuffer.Count == 0)) return;
             EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
             // A previous-day ACK can arrive after this leader settled midnight.
             // WriteFx refuses to roll back. Send the newer complete day instead
@@ -334,7 +337,7 @@ namespace SailwindCoop.Sync
             var dedMsg = new EconomyStateMsg
             {
                 MarketRevision = _dedicatedMarketRevision, Ports = _portBuffer.ToArray(), VanillaStock = vanilla,
-                NativeContinuation = continuation,
+                NativeContinuation = continuation, Offices = vanilla && _officeBuffer.Count != 0 ? _officeBuffer.ToArray() : null,
             };
             if (dedFxChanged || native)
             {
@@ -672,11 +675,13 @@ namespace SailwindCoop.Sync
                     _hostFx = msg;
                     _retryFx = !pairedAck;
                 }
+                RepaintOfficeStock(msg);
                 _repaint.UnionWith(_unappliedPorts);
                 CollectPendingTrades();
 
                 // Even an ack-only reply can remove a local change from the overlay.
                 bool pricesChanged = PaintMarkets(arrivals);
+                ReceiveOffices(msg);
                 if (!pairedAck && (msg.HasFx || ratesAcknowledged)) ApplyHostFx();
                 if (!pairedAck && msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
                 if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority() &&
@@ -1100,6 +1105,7 @@ namespace SailwindCoop.Sync
             {
                 _mirrors = true;
             }
+            RestoreRecordedOffices();
         }
 
         public void Clear()
@@ -1123,6 +1129,7 @@ namespace SailwindCoop.Sync
             _pending.Clear();
             _pendingStock.Clear();
             _hostPorts.Clear();
+            ClearOffices();
             _hostFx = null;
             _checkDedicatedDemand = false;
             _fxGrant = null;

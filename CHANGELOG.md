@@ -32,6 +32,7 @@ All notable user-facing changes are documented in this file.
 - **Cargo and hung items stay where you left them:** crates left on a pier no longer jump away or sink when another player sails off, and items on a ship's deck and hooks keep their places after others sail out of range and come back. The same applies to hooks, lamps and other wall items ashore.
 - **Hosting over Steam:** friends now see that the host closed the world, not a lost connection, when saving takes longer while the game is busy sending data.
 - **Crate contents and shared drinks:** items stored in a crate no longer become unreachable when the crate itself is removed, and taking quick sips while sailing with others is no longer refused with "The item is not ready to use".
+- **Saffron and delivery contracts:** mission offices now keep their goods when another player takes over the market, and everybody sees the same contracts. Before, offices could take goods from the market again and again, which left Saffron Island with nothing to sell. Existing worlds get about 15 saffron back for sale once.
 - **Easier troubleshooting (server admins):** the Dedicated server now notes why an item disappeared and which player simulated each ship in `logs/world-diagnostics/`. The file is limited to 4 MB plus one older copy. A player's own log now says when a ship they simulate loses its physics.
 
 ## [0.20.2] - 2026-12-29

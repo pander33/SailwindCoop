@@ -84,6 +84,7 @@ namespace SailwindCoop.Net
         // 158: native m/s + source simulated-seconds / wall-second rate on each near/far pose and NPC batch.
         // Mandatory float field; the 157 wire layout/velocity semantics are incompatible.
         // Update Embedded, Dedicated and both client editions together. Durable vessel poses remain native.
+        // EconomyState carries the goods of the mission offices, EconomyDelta the goods taken from them.
         public const int Version = 158; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>

@@ -65,6 +65,7 @@
     <Compile Include="..\..\Net\Messages\HorizonVisualMessages.cs" Link="Net\Messages\HorizonVisualMessages.cs" />
     <Compile Include="..\..\Net\Messages\CrestPrewarmVisualMessage.cs" Link="Net\Messages\CrestPrewarmVisualMessage.cs" />
     <Compile Include="..\..\Net\Messages\EconomyMessages.cs" Link="Net\Messages\EconomyMessages.cs" />
+    <Compile Include="..\..\Net\Messages\MissionOffices.cs" Link="Net\Messages\MissionOffices.cs" />
     <Compile Include="..\..\Net\Messages\EoMarketContinuation.cs" Link="Net\Messages\EoMarketContinuation.cs" />
     <Compile Include="..\..\Net\Messages\CargoTradeMessages.cs" Link="Net\Messages\CargoTradeMessages.cs" />
     <Compile Include="..\..\Net\Messages\CarrierTradeMessages.cs" Link="Net\Messages\CarrierTradeMessages.cs" />

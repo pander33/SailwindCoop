@@ -723,6 +723,9 @@ namespace SailwindCoop.Net
         public bool HasDemand;
         public MarketEvent[] Events = new MarketEvent[0];
         public MarketPort[] Ports = new MarketPort[0];
+        /// <summary>Vanilla markets: the mission offices that changed, or all of them in a full state. Null = no news;
+        /// empty = the server has no record yet.</summary>
+        public MissionOffice[] Offices;
         public ClassicCargoEntry[] ClassicCargo;
         public bool ClassicCargoReset;
         public byte[] ClassicFeeLevels;
@@ -762,6 +765,12 @@ namespace SailwindCoop.Net
                 }
                 else w.Put(EoMarketContinuation.Marker);
                 NativeContinuation.Write(w);
+            }
+            else if (Offices != null)
+            {
+                if (!VanillaStock) throw new System.IO.InvalidDataException("mission offices belong to vanilla markets");
+                w.Put(MissionOffice.Marker);
+                MissionOffice.Write(w, Offices);
             }
             else if (ClassicFeeLevels != null)
             {
@@ -821,8 +830,15 @@ namespace SailwindCoop.Net
             ClassicFeeLevels = null;
             NativeContinuation = null;
             NativeFleet = null;
+            Offices = null;
             if (r.AvailableBytes == 0) return;
             byte marker = r.GetByte();
+            if (marker == MissionOffice.Marker)
+            {
+                if (!VanillaStock) throw new System.IO.InvalidDataException("mission offices belong to vanilla markets");
+                Offices = MissionOffice.Read(r);
+                return;
+            }
             if (marker == PairedFleetMarker)
             {
                 int size = r.GetInt();
@@ -956,6 +972,8 @@ namespace SailwindCoop.Net
         public uint Seq;
         public MarketChange[] Changes = new MarketChange[0];
         public double[] Cargo = new double[0], Shops = new double[0], Rates = new double[0];
+        /// <summary>Optional tail: goods that accepted contracts took from mission offices.</summary>
+        public MissionOfficeTake[] Takes = new MissionOfficeTake[0];
 
         public MsgType Type => MsgType.EconomyDelta;
 
@@ -973,9 +991,27 @@ namespace SailwindCoop.Net
             EconomyWire.PutDoubles(w, Cargo);
             EconomyWire.PutDoubles(w, Shops);
             EconomyWire.PutDoubles(w, Rates);
+            // A cargo trade carries this message inside its own body, without takes.
+            int takes = Takes != null ? System.Math.Min(Takes.Length, MissionOfficeTake.MaxTakes) : 0;
+            if (takes == 0) return;
+            w.Put((byte)takes);
+            for (int i = 0; i < takes; i++) { w.Put(Takes[i].Port); w.Put(Takes[i].Good); w.Put(Takes[i].Count); }
         }
 
         public void Deserialize(NetDataReader r)
+        {
+            ReadTrade(r);
+            if (r.AvailableBytes == 0) return;
+            int takes = r.GetByte();
+            if (takes > MissionOfficeTake.MaxTakes || takes * 6 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("mission office take count " + takes);
+            Takes = new MissionOfficeTake[takes];
+            for (int i = 0; i < takes; i++)
+                Takes[i] = new MissionOfficeTake { Port = r.GetShort(), Good = r.GetShort(), Count = r.GetShort() };
+        }
+
+        /// <summary>The part without the optional tail. More data of an outer message may follow.</summary>
+        internal void ReadTrade(NetDataReader r)
         {
             Seq = r.GetUInt();
             int count = r.GetUShort();
@@ -987,6 +1023,7 @@ namespace SailwindCoop.Net
             Cargo = EconomyWire.GetDoubles(r);
             Shops = EconomyWire.GetDoubles(r);
             Rates = EconomyWire.GetDoubles(r);
+            Takes = new MissionOfficeTake[0];
         }
     }
 

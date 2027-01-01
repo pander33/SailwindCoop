@@ -34,10 +34,14 @@ namespace UnityEngine {
 }
 public class PurchasableBoat { public SaveableObject Save; public T GetComponent<T>() where T:class=>Save as T; }
 public class SaveableObject { public bool extraSetting; }
-public class Port { public static Port[] ports; public static int Lookups; public IslandMarket Market; public T GetComponent<T>() where T:class { Lookups++; return Market as T; } }
-public class PrefabsDirectory { public static PrefabsDirectory instance=new PrefabsDirectory(); public Good GetGood(int i)=>new Good(); }
+public class Port { public int portIndex; public static Port[] ports; public static int Lookups; public IslandMarket Market; public T GetComponent<T>() where T:class { Lookups++; return Market as T; } }
+public class PrefabsDirectory { public static PrefabsDirectory instance=new PrefabsDirectory(); public Good GetGood(int i)=>new Good{requiredRepLevel=i==2?1:0,uniqueOriginPort=i==3?9:-1}; public static int ItemToGoodIndex(int prefab)=>prefab-170; }
+public class Mission { public Port originPort; public ShipItem goodPrefab; public int goodCount; }
+public class IslandMissionOffice { public Port Owner; private int[] goodsInWarehouse; private int slot; public int Slot=>slot; public int[] GetData()=>goodsInWarehouse; public void LoadData(int[] d){goodsInWarehouse=d;} public Port GetPort()=>Owner; }
+public static class AccessTools { public static FieldInfo Field(Type t,string n)=>t.GetField(n,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public); }
 public enum Currency { Local }
 public class IslandMarket {
+ public float[] production=new float[0]; public IslandMissionOffice Office; public T GetComponent<T>() where T:class=>Office as T;
  public bool allowCurrencyConversion=true;
  public int GetPortRegion()=>0;
  public int GetPortIndex()=>Array.FindIndex(Port.ports,p=>p.Market==this);
@@ -80,7 +84,7 @@ public class ShipItem {
  }
  public SaveablePrefab Save; public T GetComponent<T>() where T:class => Save as T; }
 public class ShipItemCrate : ShipItem {}
-public class Good { public ShipItem Item; public T GetComponent<T>() where T:class => Item as T; }
+public class Good { public int requiredRepLevel,uniqueOriginPort=-1; public ShipItem Item; public T GetComponent<T>() where T:class => Item as T ?? this as T; }
 public static class ShipItemRegistry { public static IEnumerable<ShipItem> Active()=>new ShipItem[0]; }
 public class SaveablePrefab { public int instanceId,prefabIndex; }
 public static class GameState { public static object modData; public static bool playing=true, currentlyLoading; public static int day=5; }
@@ -120,8 +124,10 @@ namespace SailwindCoop.Net {
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public sealed class EoMarketContinuation { public struct Clock {public short Port;} public Clock[] Clocks=Array.Empty<Clock>(); public bool IsValid(EconomyStateMsg message)=>message!=null; }
  public class ClassicCargoEntry { }
- public class EconomyStateMsg { public ClassicCargoEntry[] ClassicCargo; public byte[] ClassicFeeLevels; public object NativeFleet; public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
- public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
+ public class NetDataWriter { public void Put(short v){} public void Put(ushort v){} }
+ public class NetDataReader { public int AvailableBytes; public short GetShort()=>0; public ushort GetUShort()=>0; }
+ public class EconomyStateMsg { public const int MaxPorts=512; public MissionOffice[] Offices; public ClassicCargoEntry[] ClassicCargo; public byte[] ClassicFeeLevels; public object NativeFleet; public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class EconomyDeltaMsg { public MissionOfficeTake[] Takes=new MissionOfficeTake[0]; public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  internal static class CargoTxWire { internal const int NativeLimit=20; }
  public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
  public class FinancedCargoMsg { public const int Limit=1024; public bool Enabled; public int[] InstanceIds=new int[0]; public ulong Revision,WorldEpoch; public CargoLoanTerms[] Owned=new CargoLoanTerms[0], Closed=new CargoLoanTerms[0]; }
@@ -151,7 +157,7 @@ namespace SailwindCoop.Sync {
   public readonly List<ShipItem> GameplayNativeRemovals=new List<ShipItem>();
   internal void ObserveDestroyedStoveFuel(List<ShipItem> fuel)
   { if (fuel != null) throw new InvalidOperationException("Warehouse fixture has no stove fuel"); }
-  internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool hookBound, bool gameplayRemoval)
+  internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool localCachePack, bool hookBound, bool gameplayRemoval, bool hasEvictionPos, Vector3 evictionPos)
   { if (gameplayRemoval && !rangeEviction) GameplayNativeRemovals.Add(item); }
   public readonly HashSet<ShipItem> Marked=new HashSet<ShipItem>();
   public readonly List<bool> Authored=new List<bool>();
@@ -360,6 +366,68 @@ public static class CompatChecks {
  return sync;
  }
  static void Trade(MarketSync sync,int port,float delta){sync.BeginTrade();Port.ports[port].Market.currentSupply[0]+=delta;sync.EndTrade();}
+ static MarketSync OfficeWorld(bool leader,out LinkStub net,out IslandMissionOffice office){
+  Time.unscaledTime=0;EconomyUI.instance=null;CurrencyMarket.instance=null;ItemSync.Instance=null;
+  var port=new Port{portIndex=0};office=new IslandMissionOffice{Owner=port};office.LoadData(new int[4]);
+  port.Market=new IslandMarket{currentSupply=new[]{0f,5f,5f,5f},production=new[]{0f,3f,2f,1f},supplyPurchaseLimit=1,Office=office};Port.ports=new[]{port};
+  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=leader;
+  net=new LinkStub{Role=leader?LinkRole.Leader:LinkRole.Follower,State=StubState.Connected};SessionGateway.Current=net;return new MarketSync();
+ }
+ static EconomyStateMsg Shelf(ulong revision,params MissionOffice[] offices)=>new EconomyStateMsg{VanillaStock=true,MarketRevision=revision,
+  Ports=new[]{new MarketPort{Port=0,Bonus=float.NaN,Supply=new[]{0f,5f,5f,5f}}},Offices=offices};
+ static MissionOffice Row(int slot,params int[] goods)=>new MissionOffice{Port=0,Slot=slot,Goods=goods};
+ static void MissionOffices(){
+  bool eo=EconomyOverhaulCompat.MarketsOn;EconomyOverhaulCompat.MarketsOn=false;
+  LinkStub net;IslandMissionOffice office;var sync=OfficeWorld(true,out net,out office);
+  Check(sync.CanAdvanceOffice(office),"without news from the server the office runs as in the game");
+  sync.OnEconomyState(Shelf(1));
+  Check(!sync.CanAdvanceOffice(office),"an unrecorded office waits instead of taking the shared stock");
+  Time.unscaledTime=2;net.Sent.Clear();sync.Tick();
+  var sent=net.Sent.OfType<EconomyStateMsg>().Single();
+  Check(sent.Offices.Single().Goods.All(g=>g==1||g==2) && sent.Offices[0].Goods[0]==1 && sent.Offices[0].Goods[1]==1,
+   "the leader starts an unrecorded office full, with the island's own goods and the reputation rule");
+  Check(Port.ports[0].Market.currentSupply.SequenceEqual(new[]{0f,5f,5f,5f}),"filling an office takes nothing from the stock");
+  Time.unscaledTime=4;net.Sent.Clear();sync.Tick();
+  Check(!net.Sent.OfType<EconomyStateMsg>().Any(m=>m.Offices!=null),"an office in flight is not sent again");
+  sync.OnEconomyState(Shelf(2));Time.unscaledTime=6;sync.Tick();
+  Check(net.Sent.OfType<EconomyStateMsg>().Count(m=>m.Offices!=null)==1,"a refused first record is sent again");
+  sync.OnEconomyState(Shelf(3,sent.Offices[0]));
+  Check(sync.CanAdvanceOffice(office),"a recorded office runs on the leader");
+  Time.unscaledTime=8;net.Sent.Clear();sync.Tick();
+  Check(net.Sent.Count==0,"an unchanged office is not sent");
+  office.GetData()[2]=1;office.GetData()[3]=3;Time.unscaledTime=10;sync.Tick();
+  Check(net.Sent.OfType<EconomyStateMsg>().Single().Offices.Single().Goods[3]==3,"an exchange in the office is published");
+
+  sync=OfficeWorld(false,out net,out office);sync.OnEconomyState(Shelf(5,Row(3,1,0,2,1)));
+  Check(office.GetData().SequenceEqual(new[]{1,0,2,1}) && office.Slot==3 && !sync.CanAdvanceOffice(office),"other players show the server's office and do not run it");
+  net.Sent.Clear();sync.ReportContractTaken(new Mission{originPort=Port.ports[0],goodPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=171}},goodCount=2});
+  var take=net.Sent.OfType<EconomyDeltaMsg>().Single();
+  Check(take.Seq!=0 && take.Takes.Single().Port==0 && take.Takes[0].Good==1 && take.Takes[0].Count==2,"an accepted contract is taken on the server");
+  var reply=Shelf(6,Row(3,0,0,2,0));reply.AckSeq=take.Seq;sync.OnEconomyState(reply);
+  office.LoadData(new int[4]);Time.unscaledTime=20;sync.Tick();
+  Check(office.GetData().SequenceEqual(new[]{0,0,2,0}),"an office replaced by a load takes the server's goods again");
+
+  SessionGateway.DedicatedEconomyAuthority=true;net.Role=LinkRole.Leader;sync.OnEconomyAuthorityChanged(true);net.Sent.Clear();
+  Check(sync.CanAdvanceOffice(office),"a new leader goes on with the same office");
+  Time.unscaledTime=22;sync.Tick();
+  Check(net.Sent.OfType<EconomyStateMsg>().All(m=>m.Offices==null) && office.GetData().SequenceEqual(new[]{0,0,2,0}),"a new leader does not refill a known office");
+  sync.OnEconomyState(Shelf(7,Row(3,0,0,0,0)));
+  // The office takes one good from the stock, and a message for only one of the two arrives before the next scan.
+  Action exchange=()=>{office.GetData()[0]=1;Port.ports[0].Market.currentSupply[1]-=1f;};
+  exchange();sync.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=8,Offices=new[]{Row(3,0,0,2,0)}});
+  Check(Port.ports[0].Market.currentSupply[1]==5f && office.GetData().SequenceEqual(new[]{0,0,2,0}),"an office update gives the unsent exchange back to the stock");
+  exchange();sync.OnEconomyState(Shelf(9,null));
+  Check(Port.ports[0].Market.currentSupply[1]==5f && office.GetData().SequenceEqual(new[]{0,0,2,0}),"a stock update takes the unsent exchange out of the office");
+  office.GetData()[3]=2;Port.ports[0].Market.currentSupply[2]-=1f;sync.OnEconomyAuthorityChanged(false);
+  Check(office.GetData().SequenceEqual(new[]{0,0,2,0}) && Port.ports[0].Market.currentSupply[2]==5f,"a former leader drops what the server never recorded, in the office and in the stock");
+  sync.ReportContractTaken(new Mission{originPort=Port.ports[0],goodPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=172}},goodCount=1});
+  office.GetData()[2]=0;sync.OnEconomyState(Shelf(10,Row(3,1,0,2,0)));
+  Check(office.GetData().SequenceEqual(new[]{1,0,0,0}),"an unconfirmed contract keeps its goods out of the office");
+  sync.OnEconomyAuthorityChanged(true);office.LoadData(new int[4]);
+  Check(!sync.CanAdvanceOffice(office),"a leader's reloaded office waits for the server's goods");
+  sync.Clear();Check(sync.CanAdvanceOffice(office),"after the session the office runs as in the game");
+  SessionGateway.IsDedicatedPlaying=false;EconomyOverhaulCompat.MarketsOn=eo;
+ }
  public static void Run(){
  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
  var officeHostNet=new LinkStub{Role=LinkRole.Follower,State=StubState.Connected};
@@ -1005,11 +1073,11 @@ public static class CompatChecks {
  Check(boats.Tracked==0,"scoped staging blocks a late near pose from recreating its remote stream");
  boats.Scoped.PendingScopedBoat=0;pose.Tick=5;boats.OnBoatState(pose,null);
  Check(boats.Tracked==1,"when no scoped staging is pending the legacy receive path remains available");
- CoopBehaviour.Instance=null;Console.WriteLine("Compatibility logic: "+passed+" passed (stub game/transport; Unity acceptance remains open)");
+ CoopBehaviour.Instance=null;MissionOffices();Console.WriteLine("Compatibility logic: "+passed+" passed (stub game/transport; Unity acceptance remains open)");
  }
 }
 '@
-$sources = @('Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs','Net/Messages/NativeShelfGeometry.cs') | ForEach-Object {
+$sources = @('Net/Messages/MissionOffices.cs', 'Sync/Economy/MarketSync.MissionOffices.cs', 'Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs','Net/Messages/NativeShelfGeometry.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.
@@ -1068,7 +1136,7 @@ $warehouseDeclarations = @($items -split "\r?\n" | Where-Object {
     $_ -match '^\s*(private static bool UsesModWarehouseHooks\s*=>|\[ThreadStatic\] private static WarehouseSale _warehouseSale;\s*$)'
 })
 if ($warehouseDeclarations.Count -ne 2) { throw 'Missing production warehouse declarations' }
-$warehouse = foreach ($signature in @('private sealed class WarehouseSale', 'private static void DestroyWarehouseSale(',
+$warehouse = foreach ($signature in @('private struct DestroyBefore', 'private sealed class WarehouseSale', 'private static void DestroyWarehouseSale(',
         'private static void PostWarehouseDestroy(')) {
     Get-ProductionMethod $items $signature
 }
@@ -1078,7 +1146,7 @@ $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPat
     private static bool _nativeItemRangeEvictionBound;
     [ThreadStatic] private static ShipItem _nativeRangeEvictionItem;
     public static void DestroyWarehouseFixture(ShipItem item)=>DestroyWarehouseSale(item);
-    public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran,null);
+    public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran,default(DestroyBefore));
     }}
 '@
 Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue

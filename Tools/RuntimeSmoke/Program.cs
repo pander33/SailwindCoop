@@ -2567,6 +2567,7 @@ internal static partial class Program
             Test("Shop and wallet select WorldServer replay, snapshot and receipt first", VerifyM2ShopWalletRoutes);
             Test("M2 wallet uses canonical balance and exact offers without a Classic carrier", VerifyM2WalletComposition);
             Test("Markets use the WorldServer economy without a mandatory Classic carrier", VerifyM2MarketRoute);
+            Test("Mission offices are run by the market leader and shared with everybody", VerifySharedMissionOffices);
             Test("NPC and pet adapters use the composed clock and retain their wire routes", VerifyM2CompatSessionClock);
             Test("World interactions retain current door routes and fail closed for detached decks", VerifyM2WorldInteractions);
             Test("NetClock warmup snaps offset and RTT immediately to lowest RTT sample", () => {

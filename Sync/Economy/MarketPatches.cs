@@ -25,6 +25,12 @@ namespace SailwindCoop.Sync
             total++; if (TryPrefix(harmony, typeof(IslandMarket), "PurchaseGood", new[] { typeof(int) }, nameof(BeforePurchaseGood))) ok++;
             total++; if (TryPrefix(harmony, typeof(IslandMarket), "SellGood", new[] { typeof(int) }, nameof(BeforeSellGood))) ok++;
 
+            total++; if (TryPrefix(harmony, typeof(IslandMissionOffice), "MarketCycle", Type.EmptyTypes, nameof(BeforeOfficeCycle))) ok++;
+            total++; if (TryPrefix(harmony, typeof(IslandMissionOffice), "AcceptMission", new[] { typeof(Mission) }, nameof(BeforeContractTaken))) ok++;
+            total++;
+            if (MarketSync.OfficesBound) ok++;
+            else Plugin.Logger.LogWarning("[MarketPatches] Missing IslandMissionOffice.slot: each player keeps their own mission offices");
+
             total++; if (TryTradeWrap(harmony, typeof(EconomyUI), "BuyGood", Type.EmptyTypes)) ok++;
             total++; if (TryTradeWrap(harmony, typeof(EconomyUI), "SellGood", Type.EmptyTypes)) ok++;
             total++;
@@ -167,6 +173,18 @@ namespace SailwindCoop.Sync
         {
             try { return MarketSync.Instance?.MirrorsVanilla != true; }
             catch (Exception e) { Plugin.Logger.LogWarning("[MarketPatches] BeforeVanillaMarketCycle: " + e.Message); return true; }
+        }
+
+        private static bool BeforeOfficeCycle(IslandMissionOffice __instance)
+        {
+            try { return MarketSync.Instance?.CanAdvanceOffice(__instance) != false; }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MarketPatches] BeforeOfficeCycle: " + e.Message); return true; }
+        }
+
+        private static void BeforeContractTaken(Mission mission)
+        {
+            try { MarketSync.Instance?.ReportContractTaken(mission); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MarketPatches] BeforeContractTaken: " + e.Message); }
         }
 
         private static bool BeforePurchaseGood(IslandMarket __instance, int goodIndex, ref float __result)

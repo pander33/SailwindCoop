@@ -34,6 +34,7 @@ namespace SailwindCoop.WorldServer
             // observation, but online peers only need the new rates.
             snapshot.MarketRevision = _marketRevision + 1;
             snapshot.Ports = Array.Empty<MarketPort>();
+            snapshot.Offices = null;
             fx = snapshot;
             return true;
         }

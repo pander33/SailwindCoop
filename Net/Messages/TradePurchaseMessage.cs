@@ -149,7 +149,7 @@ namespace SailwindCoop.Net
             if (reader.GetBool())
             {
                 Overhaul = new EconomyDeltaMsg();
-                Overhaul.Deserialize(reader);
+                Overhaul.ReadTrade(reader);
             }
             if (profile && reader.AvailableBytes == 0)
             {

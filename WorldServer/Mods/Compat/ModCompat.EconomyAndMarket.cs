@@ -217,6 +217,7 @@ namespace SailwindCoop.WorldServer
                 // An explicitly permitted change of market provider must not mix an
                 // old provider's offers, FX data or event prices into the new view.
                 _marketPorts.Clear();
+                ClearMissionOffices();
                 InvalidateQuotes(_marketRevision + 1);
                 _marketHasFx = _marketHasDemand = false;
                 _marketContinuation = null;
@@ -275,6 +276,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            RecordMissionOffices(msg);
             _marketContinuation = continuation;
             msg.MarketRevision = ++_marketRevision;
             _compatEconomyRevision++;
@@ -395,7 +397,8 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            bool marketChanged = touched.Count > 0 || candidateRates != null;
+            var offices = isVanilla && _marketRevision != ulong.MaxValue ? TakeFromMissionOffices(msg.Takes) : null;
+            bool marketChanged = touched.Count > 0 || candidateRates != null || offices != null;
             if (marketChanged && _marketRevision == ulong.MaxValue) return false;
             foreach (short p in touched)
             {
@@ -441,11 +444,12 @@ namespace SailwindCoop.WorldServer
                     Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
                     Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
                     Ports = updatedPorts.ToArray(),
+                    Offices = offices,
                 };
                 transport.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, ack);
             }
 
-            if (updatedPorts.Count > 0 || candidateRates != null)
+            if (updatedPorts.Count > 0 || candidateRates != null || offices != null)
             {
                 var relay = new EconomyStateMsg
                 {
@@ -459,6 +463,7 @@ namespace SailwindCoop.WorldServer
                     Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
                     Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
                     Ports = updatedPorts.ToArray(),
+                    Offices = offices,
                 };
                 Broadcast(transport, peers, sender.NetId, isVanilla ? ModFeatures.None : ModFeatures.SharedMarkets, relay);
             }
@@ -900,6 +905,7 @@ namespace SailwindCoop.WorldServer
                 HasDemand = _marketHasDemand,
                 Events = (MarketEvent[])_marketEvents.Clone(),
                 Ports = ports,
+                Offices = _marketVanillaStock ? MissionOfficeRows() : null,
                 NativeContinuation = includeNative ? _marketContinuation : null,
             };
         }
@@ -907,7 +913,7 @@ namespace SailwindCoop.WorldServer
 
         private static bool ValidateEconomyStateMsg(EconomyStateMsg msg)
         {
-            if (msg.ClassicCargo != null || msg.ClassicFeeLevels != null)
+            if (msg.ClassicCargo != null || msg.ClassicFeeLevels != null || !ValidMissionOffices(msg))
                 return false;
 
             if (msg.HasFx &&

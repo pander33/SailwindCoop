@@ -58,6 +58,7 @@ namespace SailwindCoop.WorldServer
         public const string SidecarFinancedCargo = "compat:financedcargo";
         public const string SidecarOfficeState = "compat:officestate";
         public const string SidecarMarket = "compat:market";
+        public const string SidecarMissionOffices = "compat:market_offices";
         public const string SidecarSailDamage = "compat:saildamage";
         public const string SidecarPlayerHome = "compat:playerhome";
         public const string SidecarTarps = "compat:tarps";
@@ -1280,6 +1281,7 @@ namespace SailwindCoop.WorldServer
             LoadOfficeState();
             LoadEoFleet();
             LoadMarket();
+            LoadMissionOffices();
             LoadSailDamage();
             LoadPlayerHomes();
             LoadTarps();
@@ -1340,6 +1342,7 @@ namespace SailwindCoop.WorldServer
             _marketEvents = Array.Empty<MarketEvent>();
             InvalidateQuotes(_marketRevision);
             _marketPorts.Clear();
+            _missionOffices.Clear();
             _sailDamage.Clear();
             _playerHomes.Clear();
             _hasPlayerHomeBaseline = false;
