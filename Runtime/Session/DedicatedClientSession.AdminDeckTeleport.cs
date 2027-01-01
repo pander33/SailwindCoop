@@ -44,11 +44,14 @@ namespace SailwindCoop.Runtime
             if(_deckExpectedOperation!=op)return;
             _deckExpectedOperation=_deckExpectedRun=Guid.Empty;_deckExpectUntil=0;
         }
-        private bool DeckLocalContext(AdminDeckTeleportWire.Directive d)
+        private bool DeckLocalContext(AdminDeckTeleportWire.Directive d) =>
+            d!=null&&d.WorldEpoch==WorldEpoch&&d.OldPoseEpoch==PlayerPoseEpoch&&DeckTravelReady();
+
+        internal bool DeckTravelReady()
         {
             var c=CoopBehaviour.Instance;
-            return d!=null&&c!=null&&ReferenceEquals(c.Dedicated,this)&&HasPublishedWorldSession&&IsConnected&&
-                AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&Refs.charController!=null&&Refs.charController.enabled&&d.WorldEpoch==WorldEpoch&&d.OldPoseEpoch==PlayerPoseEpoch&&GameState.playing&&!GameState.currentlyLoading&&
+            return c!=null&&ReferenceEquals(c.Dedicated,this)&&HasPublishedWorldSession&&IsConnected&&
+                AdminBodyNative.Ready&&AdminObservationInputPatches.Ready&&Refs.charController!=null&&Refs.charController.enabled&&GameState.playing&&!GameState.currentlyLoading&&
                 GameState.loadingScenes==0&&!GameState.recovering&&!GameState.sleeping&&!GameState.inBed&&PlayerSit.Instance?.Sitting!=true&&
                 !c.WorldGameplayPaused&&!c.ModalOverlayOpen&&!c.MenuTypingText&&!c.LeavingWorld&&!c.HostThisGameTransitionVisible&&
                 !BoatCamera.on&&!FreeCamCompat.IsFreeCameraOn&&!FreeCamCompat.IsPhotoModeOpen&&!Settings.VRLookEnabled&&Application.isFocused&&

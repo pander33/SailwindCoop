@@ -259,6 +259,61 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void BeginVesselJoin(WorldClientSession session, VesselRecord vr, long logicNowMs, AdminVesselJoin adminJoin = null)
+        {
+            if (vr.IsDynamicClone)
+            {
+                VesselManifestDto cloneManifest = BuildVesselManifest(vr);
+                ReviveEvictedVesselItemsForPeer(session, vr.VesselId);
+                SendManifestItemOwnerships(session, enqueueIfLoading: false, cloneManifest);
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
+                {
+                    TargetLeaderNetId = 0u,
+                    LeaderOriginStepsX = 0,
+                    LeaderOriginStepsZ = 0,
+                    IncomingVessels = new[] { cloneManifest },
+                    Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
+                    PhasesWindAndInertia = Array.Empty<float>(),
+                });
+            }
+            // Route the incoming player into the target bubble for prewarming.
+            // Keep the durable anchor untouched until an actual deck frame arrives.
+            session.PendingAdminVesselJoin = adminJoin;
+            session.PendingTeleportSourcePos = session.Routing.RealPos;
+            session.PendingTeleportVesselId = vr.VesselId;
+            session.PendingTeleportGeneration = vr.Generation;
+            session.AdvancePlayerPoseEpoch();
+            session.AboardBoatIndex = 0;
+            session.Routing.RealPos = vr.RealPos;
+            session.HasMirrorPose = false;
+            session.PendingTeleportTargetPos = vr.RealPos;
+            session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
+            session.PendingTeleportGuardUntilMs = logicNowMs + 20000L; // Client waits up to 15 s, plus network grace.
+            Clusterer.ResetPlayerBubbleAffinity(session.NetId);
+            StepClustering(logicNowMs, forceRun: true);
+            if (session.PendingTeleportVesselId != vr.VesselId) return;
+
+            uint leaderNetId = session.NetId;
+            if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble targetBubble))
+                leaderNetId = targetBubble.LeaderNetId;
+
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
+            {
+                PoseEpoch = session.PlayerPoseEpoch,
+                BubbleId = session.Routing.BubbleId,
+                BubbleEpoch = session.Routing.BubbleEpoch,
+                LeaderNetId = leaderNetId,
+                SupportKind = (byte)SupportAnchorKind.Vessel,
+                VesselId = vr.VesselId,
+                BoatIndex = vr.BoatIndex,
+                Generation = vr.Generation,
+                PosePos = vr.RealPos + (vr.Rot * new Vector3(0f, 1.8f, 0f)),
+                PoseRot = vr.Rot,
+                CatchUpBarrierSeq = Array.Empty<uint>(),
+            });
+            BroadcastCrewRosterToAllPlaying();
+        }
+
         private void HandleCrewActionRequest(WorldClientSession session, CrewActionRequestMsg req, long logicNowMs, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing || req == null || (session.AdminDirectTeleportPending||session.AdminPlayerMoveToken!=Guid.Empty||session.AdminPlayerMoveLanding) && req.Action == CrewActionKind.TeleportToCrewVessel)
@@ -599,55 +654,7 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
 
-                    if (vr.IsDynamicClone)
-                    {
-                        VesselManifestDto cloneManifest = BuildVesselManifest(vr);
-                        ReviveEvictedVesselItemsForPeer(session, vr.VesselId);
-                        SendManifestItemOwnerships(session, enqueueIfLoading: false, cloneManifest);
-                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
-                        {
-                            TargetLeaderNetId = 0u,
-                            LeaderOriginStepsX = 0,
-                            LeaderOriginStepsZ = 0,
-                            IncomingVessels = new[] { cloneManifest },
-                            Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
-                            PhasesWindAndInertia = Array.Empty<float>(),
-                        });
-                    }
-                    // Route the incoming crew member into the target bubble for prewarming.
-                    // Keep the durable anchor untouched until an actual deck frame arrives.
-                    session.PendingTeleportSourcePos = session.Routing.RealPos;
-                    session.PendingTeleportVesselId = vr.VesselId;
-                    session.PendingTeleportGeneration = vr.Generation;
-                    session.AdvancePlayerPoseEpoch();
-                    session.AboardBoatIndex = 0;
-                    session.Routing.RealPos = vr.RealPos;
-                    session.HasMirrorPose = false;
-                    session.PendingTeleportTargetPos = vr.RealPos;
-                    session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
-                    session.PendingTeleportGuardUntilMs = logicNowMs + 20000L; // Client waits up to 15 s, plus network grace.
-                    Clusterer.ResetPlayerBubbleAffinity(session.NetId);
-                    StepClustering(logicNowMs, forceRun: true);
-
-                    uint leaderNetId = session.NetId;
-                    if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble targetBubble))
-                        leaderNetId = targetBubble.LeaderNetId;
-
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
-                    {
-                        PoseEpoch = session.PlayerPoseEpoch,
-                        BubbleId = session.Routing.BubbleId,
-                        BubbleEpoch = session.Routing.BubbleEpoch,
-                        LeaderNetId = leaderNetId,
-                        SupportKind = (byte)SupportAnchorKind.Vessel,
-                        VesselId = vr.VesselId,
-                        BoatIndex = vr.BoatIndex,
-                        Generation = vr.Generation,
-                        PosePos = vr.RealPos + (vr.Rot * new Vector3(0f, 1.8f, 0f)),
-                        PoseRot = vr.Rot,
-                        CatchUpBarrierSeq = Array.Empty<uint>(),
-                    });
-                    BroadcastCrewRosterToAllPlaying();
+                    BeginVesselJoin(session, vr, logicNowMs);
                     return;
                 }
 

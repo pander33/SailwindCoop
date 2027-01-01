@@ -358,6 +358,7 @@ namespace SailwindCoop.WorldServer
 
         partial void RegisterAdminPlayersVessels(AdminWorkbenchRegistry registry)
         {
+            RegisterAdminVesselJoin(registry);
             RegisterNativeRosterSpawn(registry);
             RegisterAdminPlayerVesselMove(registry);
             registry.AddRead("vessels.ports",(_,r)=>RosterRead(()=>

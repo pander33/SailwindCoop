@@ -93,14 +93,14 @@ namespace SailwindCoop.Runtime
                 RunId=phase==AdminWorkbenchPhase.Status?submitted.Run:grant.RunId,
                 OperationId=phase==AdminWorkbenchPhase.Query?Guid.Empty:phase==AdminWorkbenchPhase.Status?submitted.Operation:_rosterOperation,
                 PreviewId=phase==AdminWorkbenchPhase.Apply?_rosterPreviewId:Guid.Empty};
-            if(phase==AdminWorkbenchPhase.Apply&&action==AdminPlayerMoveWire.Action)
+            if(phase==AdminWorkbenchPhase.Apply&&(action==AdminPlayerMoveWire.Action||action==AdminRosterWire.TeleportToVessel))
             {
-                // The operator may themselves be a passenger on the selected hull.
+                // Boarding and moving a vessel can both move the operator.
                 // Close only our native modal before participant staging, with the
                 // reviewed request captured before its form is reset. Player-only
                 // evacuation and all other roster actions retain normal UI behavior.
                 var session=_coop.Dedicated;long join=session.JoinTicket;
-                CloseAdminMenuToGame(()=>DispatchCombinedMoveAfterClose(session,join,receiptKey,req));
+                CloseAdminMenuToGame(()=>DispatchRosterMoveAfterClose(session,join,receiptKey,req));
                 return;
             }
             if(phase==AdminWorkbenchPhase.Apply)
@@ -360,6 +360,7 @@ namespace SailwindCoop.Runtime
             if(_rosterVessel!=null)
             {
                 void Add(string title,string action,string group="Maintenance") => actions.Add(AdminWindowGroup(AdminEntry(title,action,()=>RosterPrepare(action)),group));
+                AddBoardVesselEntry(actions,_rosterVessel);
                 actions.Add(AdminWindowGroup(AdminEntry("Port: "+(_rosterPort<0?"Select a port":_rosterPortName),"vessels.ports",()=>RosterOpenPorts(0)),"Destination"));
                 actions.Add(AdminWindowGroup(new Entry("Reason (optional): "+(string.IsNullOrEmpty(_rosterReason)?"none":_rosterReason),()=>BeginAdminTyping(_rosterReason,v=>{_rosterReason=v;Refresh();},64)),"Destination"));
                 var v=_rosterVessel;

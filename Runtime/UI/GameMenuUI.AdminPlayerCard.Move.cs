@@ -15,25 +15,32 @@ namespace SailwindCoop.Runtime
             internal long JoinTicket;
             internal AdminWorkbenchRequest Request;
             internal AdminSupportSubmission Receipt;
-            internal float Until;
+            internal float Until, NextStatus;
         }
         private DetachedRosterMove _rosterDetachedMove;
 
-        private void DispatchCombinedMoveAfterClose(DedicatedClientSession session,long join,string scope,AdminWorkbenchRequest request)
+        private void DispatchRosterMoveAfterClose(DedicatedClientSession session,long join,string scope,AdminWorkbenchRequest request)
         {
             var client=session?.AdminWorkbench;
+            bool boarding=request.ActionId==AdminRosterWire.TeleportToVessel;
+            string action=boarding?AdminRosterWire.TeleportToVessel:AdminPlayerMoveWire.Action;
             bool ready=ReferenceEquals(_coop.Dedicated,session)&&session!=null&&session.JoinTicket==join&&
                 !string.IsNullOrEmpty(scope)&&scope==session.AdminReceiptScopeKey&&client?.Grant?.RunId==request.RunId&&
-                client.HasAction(AdminPlayerMoveWire.Action)&&_rosterDetachedMove==null&&!_rosterSubmitted.ContainsKey(scope)&&_rosterSubmitted.Count<16&&
+                client.HasAction(action)&&_rosterDetachedMove==null&&!_rosterSubmitted.ContainsKey(scope)&&_rosterSubmitted.Count<16&&
                 !GameState.inCursorMenu&&!_coop.ModalOverlayOpen&&!_coop.MenuTypingText&&!CoopKeybinds.SuppressGameplayInput;
+            if(ready&&boarding&&(session.AdminTeleportInFlight||!session.DeckTravelReady()))
+            {
+                _coop.NotifyAdminObservation("Cannot board yet. Stand up, stop flight and finish any current action.");
+                return;
+            }
             AdminSupportSubmission submitted=null;
-            var result=AdminRosterMoveHandoff.Dispatch(request,AdminPlayerMoveWire.Action,ready,
+            var result=AdminRosterMoveHandoff.Dispatch(request,action,ready,
                 receipt=>{_rosterSubmitted.Add(scope,receipt);submitted=receipt;},r=>client.Send(r));
             switch(result)
             {
                 case AdminRosterMoveDispatchResult.Sent:
-                    _rosterDetachedMove=new DetachedRosterMove{Session=session,Scope=scope,JoinTicket=join,Request=request,Receipt=submitted,Until=Time.unscaledTime+15f};
-                    _coop.NotifyAdminObservation("Player + vessel relocation requested. Waiting for native staging.");break;
+                    _rosterDetachedMove=new DetachedRosterMove{Session=session,Scope=scope,JoinTicket=join,Request=request,Receipt=submitted,Until=Time.unscaledTime+(boarding?30f:15f)};
+                    _coop.NotifyAdminObservation(boarding?"Boarding selected vessel...":"Player + vessel relocation requested. Waiting for native staging.");break;
                 case AdminRosterMoveDispatchResult.Uncertain:
                     _coop.NotifyAdminObservation("Relocation outcome unknown. Check the original operation status before retrying.");break;
                 default:
@@ -47,13 +54,32 @@ namespace SailwindCoop.Runtime
             if(!ReferenceEquals(_coop.Dedicated,session)||session.JoinTicket!=pending.JoinTicket||session.AdminReceiptScopeKey!=pending.Scope)
             { _rosterDetachedMove=null;return; }
             var request=pending.Request;var client=session.AdminWorkbench;
+            if(request.ActionId==AdminRosterWire.TeleportToVessel)client.RefreshCapabilities();
+            if(pending.NextStatus>0f&&Time.unscaledTime<pending.Until)
+            {
+                if(Time.unscaledTime<pending.NextStatus)return;
+                if(!_rosterSubmitted.TryGetValue(pending.Scope,out var current)||!ReferenceEquals(current,pending.Receipt)||
+                    client.Grant?.RunId!=request.RunId){_rosterDetachedMove=null;return;}
+                // Poll only the original receipt. Never send Apply a second time.
+                pending.NextStatus=0f;
+                pending.Request=new AdminWorkbenchRequest{ActionId=request.ActionId,RequestId=Guid.NewGuid(),RunId=request.RunId,
+                    OperationId=request.OperationId,Phase=AdminWorkbenchPhase.Status,Payload=Array.Empty<byte>()};
+                if(!client.Send(pending.Request))pending.Until=0f;
+                return;
+            }
             if(client.TryTake(request.RequestId,out var reply,out bool fromServer))
             {
                 _rosterDetachedMove=null;
                 bool correlated=_rosterSubmitted.TryGetValue(pending.Scope,out var submission)&&ReferenceEquals(submission,pending.Receipt)&&
-                    AdminRosterReceiptReply.Correlates(submission,AdminWorkbenchPhase.Apply,request.RequestId,request.RunId,
+                    AdminRosterReceiptReply.Correlates(submission,request.Phase,request.RequestId,request.RunId,
                         client.Grant?.RunId??Guid.Empty,pending.Scope,session.AdminReceiptScopeKey,reply,fromServer);
-                bool resolved=correlated&&submission.Observe(AdminWorkbenchPhase.Apply,reply.Code,fromServer,reply.PreviewId);
+                if(correlated&&request.ActionId==AdminRosterWire.TeleportToVessel&&reply.Code==AdminWorkbenchCode.Pending&&Time.unscaledTime<pending.Until)
+                {
+                    pending.NextStatus=Time.unscaledTime+1f;
+                    _rosterDetachedMove=pending;
+                    return;
+                }
+                bool resolved=correlated&&submission.Observe(request.Phase,reply.Code,fromServer,reply.PreviewId);
                 if(resolved)_rosterSubmitted.Remove(pending.Scope);
                 string notice=correlated?"Relocation: "+reply.Code+". "+reply.Message:
                     "Relocation outcome unknown. Check the original operation status before retrying.";
@@ -228,6 +254,17 @@ namespace SailwindCoop.Runtime
             primary=AdminEntry("Preview player move","players.evacuate",()=>RosterPrepare("players.evacuate"),_rosterPort>=0);
             return CardRecipientTitle(p)+"\nMove only the selected character. The vessel stays in place.\n"+_rosterNotice;
         }
+        private void AddBoardVesselEntry(List<Entry> rows,AdminVesselCard v)
+        {
+            const string action=AdminRosterWire.TeleportToVessel;
+            if(v.StorageKind!=0||!CardGranted(action))return;
+            rows.Add(AdminWindowGroup(AdminEntry("Teleport me to vessel",action,()=>{
+                if(!CheckAdminScope()||!CardGranted(action))return;
+                if(ReferenceEquals(v,_rosterVessel))RosterPrepare(action);
+                else if(ReferenceEquals(v,_cardSelectedVessel))PreparePlayerCardAction(action,AdminRosterWire.EncodeTarget(v.Id,v.Generation));
+            },v.HasPose&&!v.ActiveYardVisit),"Travel"));
+        }
+
         private string BuildCardFleet(AdminPlayerCard p,List<Entry> rows,out Entry primary)
         {
             primary=default;
@@ -238,6 +275,7 @@ namespace SailwindCoop.Runtime
             }
             var v=_cardSelectedVessel;
             if(v==null)return CardRecipientTitle(p)+"\nVessel unavailable. Return and refresh.\n"+_rosterNotice;
+            AddBoardVesselEntry(rows,v);
             if(CardGranted(AdminPlayerMoveWire.VesselsAction))rows.Add(AdminEntry("Choose another vessel",AdminPlayerMoveWire.VesselsAction,()=>{_cardForm=PlayerCardForm.Fleet;_cardSelectedVessel=null;QueryCardFleet();}));
             void Add(string label,string action,bool enabled=true)
             {if(CardGranted(action))rows.Add(AdminWindowGroup(AdminEntry(label,action,()=>PreparePlayerCardAction(action,AdminRosterWire.EncodeTarget(v.Id,v.Generation,_rosterPort)),enabled),"Maintenance"));}

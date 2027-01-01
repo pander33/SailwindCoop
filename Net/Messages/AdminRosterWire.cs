@@ -67,6 +67,7 @@ namespace SailwindCoop.Net
     // Only bounded, typed data. No command text, object serialization or arbitrary JSON.
     internal static class AdminRosterWire
     {
+        internal const string TeleportToVessel = "vessels.board";
         internal const int MaxRows = 10;
         private const int MaxPayload = 12288;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);

@@ -7,9 +7,9 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestAdminDeckTeleport(string root)
+    private static void TestAdminDeckTeleport(string root,bool selectVessel=false)
     {
-        var cfg=new ServerConfig{WorldId="admin-deck-teleport",Port=0,ShareMods=false,UseRealStarterWorld=false};
+        var cfg=new ServerConfig{WorldId=selectVessel?"admin-vessel-teleport":"admin-deck-teleport",Port=0,ShareMods=false,UseRealStarterWorld=false};
         var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();var c=IdentityCrypto.GenerateIdentity();
         cfg.AdminIds.Add(a.PlayerId.ToString("N"));
         var tx=new ModApiSmokeTransport();
@@ -30,7 +30,7 @@ internal static partial class Program
         }
         Pose(admin,ap);Pose(target,bp);Pose(third,cp);
         for(int i=1;i<=16;i++)host.StepClustering(host.ClockMs+6000L+i*500,true);
-        Pose(admin,ap);Pose(target,local,true);Pose(third,cp);
+        Pose(admin,ap);Pose(target,selectVessel?bp:local,!selectVessel);Pose(third,cp);
         Guid run=Guid.Empty;
         AdminWorkbenchReply Request(uint sid,AdminWorkbenchPhase phase,string action="",Guid op=default,Guid preview=default,byte[] payload=null)
         {
@@ -40,6 +40,51 @@ internal static partial class Program
             return tx.Sent.Where(p=>p.SessionId==sid).Select(p=>p.Msg).OfType<WorldAdminEnvelopeMsg>().Where(p=>p.SubType==AdminWorkbenchWire.ReplySubtype).Select(p=>AdminWorkbenchWire.TryReadReply(p,out var r)?r:null).Single();
         }
         var grant=Request(91,AdminWorkbenchPhase.Discover);run=grant.RunId;
+        if(selectVessel)
+        {
+            const string action=AdminRosterWire.TeleportToVessel;
+            Assert(grant.Actions.Contains(action),"operator discovers vessel boarding");
+            byte[] Payload()=>AdminRosterWire.EncodeTarget(vessel.VesselId,vessel.Generation);
+            AdminWorkbenchReply Preview(uint sid=91)=>Request(sid,AdminWorkbenchPhase.Prepare,action,AdminWorkbenchWire.NewOperationId(run),payload:Payload());
+            AdminWorkbenchReply Apply(AdminWorkbenchReply p)=>Request(91,AdminWorkbenchPhase.Apply,action,p.OperationId,p.PreviewId);
+            Assert(Preview(92).Code==AdminWorkbenchCode.Denied,"guest cannot board through admin actions");
+            vessel.PrivateControls=true;
+            Assert(Preview().Code==AdminWorkbenchCode.Conflict,"private foreign vessel is not available");
+            vessel.PrivateControls=false;vessel.IsStored=true;
+            Assert(Preview().Code==AdminWorkbenchCode.Conflict,"stored vessel is not available");
+            vessel.IsStored=false;
+            var stale=Preview();
+            Assert(stale.Code==AdminWorkbenchCode.Prepared,"preview before vessel replacement: "+stale.Message);
+            vessel.Generation++;
+            Assert(Apply(stale).Code==AdminWorkbenchCode.Conflict&&admin.PendingTeleportVesselId==Guid.Empty,"generation changes invalidate preview");
+            vessel.Generation--;
+            var pilotRecord=host.Database.Players[admin.PlayerId];
+            var priorCrew=pilotRecord.CrewId;var priorOwner=vessel.OwnerCrewId;
+            SendModWireMsg(host,91,new CrewActionRequestMsg{Action=CrewActionKind.TeleportToCrewVessel,TargetVesselId=vessel.VesselId});
+            Assert(priorCrew!=priorOwner&&admin.PendingTeleportVesselId==Guid.Empty,"ordinary crew action cannot access a different crew's boat");
+            var cancelled=Preview();
+            Assert(Apply(cancelled).Code==AdminWorkbenchCode.Pending,"begin cancellable vessel join");
+            vessel.PrivateControls=true;
+            Pose(admin,local,true);
+            Assert(admin.PendingTeleportVesselId==Guid.Empty&&admin.PendingAdminVesselJoin==null&&pilotRecord.SupportKind==SupportAnchorKind.Shore&&
+                Request(91,AdminWorkbenchPhase.Status,action,cancelled.OperationId).Code==AdminWorkbenchCode.Conflict,"privacy changed before landing cancels and clears the plan");
+            vessel.PrivateControls=false;
+            Pose(admin,ap);
+            vessel.RealPos=bp+Vector3.right*4500;
+            var priorPos=vessel.RealPos;
+            var boarding=Preview();
+            Assert(boarding.Code==AdminWorkbenchCode.Prepared&&AdminRosterWire.ReadPreview(boarding.Payload).Impact.Contains("#"+vessel.BoatIndex),"preview names selected empty boat: "+boarding.Message);
+            Assert(Apply(boarding).Code==AdminWorkbenchCode.Pending&&tx.Sent.Count(p=>p.SessionId==91&&p.Msg is SpawnGrantMsg g&&
+                g.VesselId==vessel.VesselId&&g.Generation==vessel.Generation&&g.BoatIndex==vessel.BoatIndex)==1,"one grant for the exact boat");
+            Assert(Apply(boarding).Code==AdminWorkbenchCode.Pending&&!tx.Sent.Any(p=>p.Msg is SpawnGrantMsg),"replayed apply cannot move the player twice");
+            Pose(admin,ap);
+            Assert(pilotRecord.SupportKind==SupportAnchorKind.Shore&&admin.PendingTeleportVesselId==vessel.VesselId,"world pose cannot finish the join");
+            Pose(admin,local,true);
+            Assert(pilotRecord.SupportVesselId==vessel.VesselId&&admin.PendingAdminVesselJoin==null&&admin.PendingTeleportVesselId==Guid.Empty&&
+                Request(91,AdminWorkbenchPhase.Status,action,boarding.OperationId).Code==AdminWorkbenchCode.Applied,"only actual deck pose confirms boarding");
+            Assert(pilotRecord.CrewId==priorCrew&&vessel.OwnerCrewId==priorOwner&&vessel.RealPos==priorPos&&target.AboardBoatIndex==0,"crew, vessel and other players unchanged");
+            return;
+        }
         Assert(grant.Actions.Contains(AdminDeckTeleportWire.Action),"operator discovers deck travel");
         Assert(Request(92,AdminWorkbenchPhase.Prepare,AdminDeckTeleportWire.Action,AdminWorkbenchWire.NewOperationId(run),payload:a.PlayerId.ToByteArray()).Code==AdminWorkbenchCode.Denied,"guest denied");
         (Guid op,AdminWorkbenchReply prep) Prepare(){

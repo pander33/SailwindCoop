@@ -187,6 +187,7 @@ namespace SailwindCoop.WorldServer
             session.AboardBoatIndex = 0;
             session.Routing.RealPos = shore.RealPos;
             session.HasMirrorPose = false;
+            FinishAdminVesselJoin(session, false);
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGeneration = 0;
             session.PendingTeleportGuardUntilMs = logicNowMs + 2500L;
@@ -215,6 +216,7 @@ namespace SailwindCoop.WorldServer
             session.AboardBoatIndex = vr.BoatIndex;
             session.Routing.RealPos = vesselRealPos;
             session.HasMirrorPose = false;
+            FinishAdminVesselJoin(session, false);
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGeneration = 0;
             session.PendingTeleportGuardUntilMs = logicNowMs + 4000L;

@@ -1065,6 +1065,7 @@ internal static partial class Program
             Test("Admin support correlated receipt within the control window", () => TestSupportReportControlWindow(tempRoot));
             Test("Admin support basic cancellation preserves an earlier report", () => TestBasicHelpCancellationKeepsPriorReport(tempRoot));
             Test("Admin direct player teleport exact signed current target", () => TestAdminDirectTeleport(tempRoot));
+            Test("Admin vessel teleport by ID without passengers", () => TestAdminDeckTeleport(tempRoot, selectVessel:true));
             Test("Admin deck teleport scoped native arrival and run receipt", () => TestAdminDeckTeleport(tempRoot));
             Test("Admin deck teleport signed current bubble authority and drain", () => TestAdminDeckTeleportCurrentScope(tempRoot));
             Test("Admin deck teleport native fitting baseline across staging and return", () => TestAdminDeckTeleportLampScope(tempRoot));

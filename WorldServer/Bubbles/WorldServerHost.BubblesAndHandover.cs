@@ -377,6 +377,7 @@ namespace SailwindCoop.WorldServer
         private void AbortVesselJoin(WorldClientSession session)
         {
             Guid cancelled = session.PendingTeleportVesselId;
+            FinishAdminVesselJoin(session, false);
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGeneration = 0;
             session.PendingTeleportGuardUntilMs = 0L;
@@ -479,13 +480,16 @@ namespace SailwindCoop.WorldServer
                     vr.VesselId != session.PendingTeleportVesselId)
                     return PoseResult.Rejected;
                 if (vr.IsStored || vr.Generation != session.PendingTeleportGeneration || !Database.Players.TryGetValue(session.PlayerId, out var actor) ||
-                    (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId))) ||
+                    (session.PendingAdminVesselJoin != null
+                        ? !AdminVesselJoinCurrent(session, vr)
+                        : !Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId))) ||
                     !Economy.SetPlayerVesselSupport(session.PlayerId, vr, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                 {
                     AbortVesselJoin(session);
                     SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "Vessel join cancelled: vessel no longer available.");
                     return PoseResult.Rejected;
                 }
+                FinishAdminVesselJoin(session, true);
                 session.PendingTeleportVesselId = Guid.Empty;
                 session.PendingTeleportGeneration = 0;
                 session.PendingTeleportGuardUntilMs = 0L;
@@ -608,7 +612,8 @@ namespace SailwindCoop.WorldServer
                     (nowMs > s.PendingTeleportGuardUntilMs ||
                      !Database.Vessels.TryGetValue(s.PendingTeleportVesselId, out var destination) ||
                      destination.IsStored || destination.BoatIndex != s.PendingTeleportTargetBoatIndex ||
-                     destination.Generation != s.PendingTeleportGeneration))
+                     destination.Generation != s.PendingTeleportGeneration ||
+                     (s.PendingAdminVesselJoin != null && !AdminVesselJoinCurrent(s, destination))))
                     AbortVesselJoin(s);
                 s.LeaderLink.ReadTransport(nowMs, s.PingMs, out float p95, out s.JitterMs, out s.LossRate);
                 ActiveBubble active = null;

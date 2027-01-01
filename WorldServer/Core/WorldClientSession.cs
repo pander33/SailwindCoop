@@ -233,6 +233,7 @@ namespace SailwindCoop.WorldServer
         internal List<WorldServerHost.WaterCustodyIntent> WaterBeltIntents, WaterMoveIntents;
         internal List<PublicHandSample> PublicHands;
         public Vector3 PendingTeleportTargetPos;
+        internal AdminVesselJoin PendingAdminVesselJoin;
         internal uint PendingTeleportGeneration;
         internal bool AwaitingPanelLanding;
         // Exact self-teleport landing is natively proven before the new epoch.
@@ -263,6 +264,7 @@ namespace SailwindCoop.WorldServer
         {
             AwaitingPanelLanding = false;
             AwaitingAdminDirectLanding = false;AdminDirectLandingAnchor=default;AdminDirectLandingUntil=0;
+            PendingAdminVesselJoin = null;
             PendingTeleportVesselId = Guid.Empty;
             AdminDeckTravelBoatIndex=0;AdminDeckTravelRoutePos=default;AdminDeckTravelFence=false;
             PendingTeleportTargetBoatIndex = 0;

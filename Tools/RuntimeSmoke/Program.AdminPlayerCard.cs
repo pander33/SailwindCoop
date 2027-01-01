@@ -6,9 +6,9 @@ using Mono.Cecil;
 
 internal static partial class Program
 {
-    private static void VerifyCombinedRosterMoveHandoff()
+    private static void VerifyRosterMoveHandoff(string action)
     {
-        const string action="players.move.with.vessel";var run=Guid.NewGuid();var op=AdminWorkbenchWire.NewOperationId(run);
+        var run=Guid.NewGuid();var op=AdminWorkbenchWire.NewOperationId(run);
         var request=new AdminWorkbenchRequest{ActionId=action,Phase=AdminWorkbenchPhase.Apply,RequestId=Guid.NewGuid(),
             RunId=run,OperationId=op,PreviewId=Guid.NewGuid(),Payload=Array.Empty<byte>()};
         AdminSupportSubmission submitted=null;int sends=0;bool transportOk=true;
@@ -102,7 +102,8 @@ internal static partial class Program
             receipt.BeginStatus();Assert(receipt.Observe(AdminWorkbenchPhase.Status,AdminWorkbenchCode.Applied,true,Guid.Empty),"durable original applied receipt resolves "+action);
         }
         VerifyRosterReceiptAfterRunRotation();
-        VerifyCombinedRosterMoveHandoff();
+        VerifyRosterMoveHandoff("players.move.with.vessel");
+        VerifyRosterMoveHandoff("vessels.board");
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var menu=plugin.MainModule.Types.Single(t=>t.FullName=="SailwindCoop.Runtime.GameMenuUI");
@@ -113,9 +114,13 @@ internal static partial class Program
             Assert(Calls(Find("TickAdminWindow"),"BuildPlayerCardNavigation")&&Calls(Find("PreparePlayerCardAction"),"RosterSend"),"persistent selected card and exact prep use actual window and roster dispatch");
             Assert(Calls(Find("BuildPlayerHelpCard"),"CardGranted")&&Calls(Find("BuildPlayerHelpCard"),"AddCardMoveEntry")&&Calls(Find("BuildPlayerHelpCard"),"AddCardFleetEntry"),"quick actions and explicit move/fleet are capability-gated");
             Assert(Calls(Find("RosterSend"),"CloseAdminMenuToGame"),"confirmed combined move must release its own native modal before native participant staging");
-            Assert(Find("RosterSend").Body.Instructions.Any(i=>i.Operand is string text&&text=="players.move.with.vessel"),"only combined action selects the modal handoff");
-            Assert(Find("DispatchCombinedMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="AdminRosterMoveHandoff"&&r.Name=="Dispatch")&&
-                Find("DispatchCombinedMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="CoopBehaviour"&&r.Name=="get_ModalOverlayOpen")&&
+            Assert(Find("RosterSend").Body.Instructions.Any(i=>i.Operand is string text&&text=="players.move.with.vessel"),"combined action selects the modal handoff");
+            Assert(Calls(Find("BuildAdminPlayersVessels"),"AddBoardVesselEntry")&&Calls(Find("BuildCardFleet"),"AddBoardVesselEntry")&&
+                Calls(Find("AddBoardVesselEntry"),"CardGranted")&&Find("RosterSend").Body.Instructions.Any(i=>i.Operand is string text&&text=="vessels.board")&&
+                Find("DispatchRosterMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.Name=="DeckTravelReady"),
+                "both vessel cards offer negotiated boarding with modal release and native travel checks");
+            Assert(Find("DispatchRosterMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="AdminRosterMoveHandoff"&&r.Name=="Dispatch")&&
+                Find("DispatchRosterMoveAfterClose").Body.Instructions.Any(i=>i.Operand is MethodReference r&&r.DeclaringType.Name=="CoopBehaviour"&&r.Name=="get_ModalOverlayOpen")&&
                 Calls(Find("Tick"),"TickDetachedRosterMove"),"actual combined move route revalidates modal context and consumes only its detached receipt");
             var send=Find("RosterSend").Body.Instructions;
             int remember=send.ToList().FindIndex(i=>i.Operand is MethodReference r&&r.DeclaringType.Name.StartsWith("Dictionary")&&r.Name=="Add");
