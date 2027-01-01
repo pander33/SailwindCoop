@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 using Row = System.Collections.Generic.Dictionary<string, object>;
@@ -183,6 +184,69 @@ internal static partial class Program
                 host.ExecuteAdminCommand("regdepstale").StartsWith("Unknown command:") &&
                 !host.RunPanelRpc(new Row { ["action"] = "reg.stale" }).ContainsKey("called"),
                 "Finished teardown removes ingress registrations");
+        }
+    }
+
+    private static void TestPluginSiblingStopLifecycle(string tempRoot)
+    {
+        var stops = new List<string>();
+        var service = new DependencyLifetimeService();
+        var provider = new DependencyLifetimePlugin("com.smoke.sibling.provider", stops,
+            service: service, faultCommand: "siblingboom");
+        var first = new DependencyLifetimePlugin("com.smoke.sibling.first", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var last = new DependencyLifetimePlugin("com.smoke.sibling.last", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var optional = new DependencyLifetimePlugin("com.smoke.sibling.optional", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid, Optional = true } });
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "registry-sibling-stop"), new NullTransport(),
+            new ServerConfig { WorldId = "registry-sibling-stop" }))
+        {
+            IPluginContext firstContext = null, lastContext = null;
+            int calls = 0, optionalCalls = 0, refused = 0;
+            bool providerServiceAliveFirst = false, providerServiceAliveLast = false;
+            bool snapshotOnlyOptional = false;
+            first.AfterLoad = ctx =>
+            {
+                firstContext = ctx;
+                ctx.Commands.RegisterCommand("siblingcommand", (c, a) => { calls++; return "active"; });
+                ctx.Panel.RegisterRpcAction("sibling.rpc", _ => { calls++; return new Row { ["called"] = true }; });
+                ctx.Panel.RegisterStatusContributor("health", () => { calls++; return new Row { ["alive"] = true }; });
+            };
+            last.AfterLoad = ctx => lastContext = ctx;
+            optional.AfterLoad = ctx => ctx.Panel.RegisterStatusContributor("health", () =>
+            {
+                optionalCalls++; return new Row { ["alive"] = true };
+            });
+            bool LiveProviderService(IPluginContext ctx) => ctx.Services.TryGet<DependencyLifetimeService>(out var value) &&
+                ReferenceEquals(value, service) && service.DisposeCount == 0;
+            last.DuringStop = () =>
+            {
+                providerServiceAliveLast = LiveProviderService(lastContext);
+                host.ExecuteAdminCommand("siblingcommand");
+                host.RunPanelRpc(new Row { ["action"] = "sibling.rpc" });
+                var sections = PluginStatus(host);
+                snapshotOnlyOptional = sections.Count == 1 && sections.ContainsKey(optional.Metadata.Guid + ":health");
+                try { firstContext.Commands.RegisterCommand("siblinglate", (c, a) => "late"); }
+                catch (ObjectDisposedException) { refused++; }
+            };
+            first.DuringStop = () => providerServiceAliveFirst = LiveProviderService(firstContext);
+            host.RegisterServerPluginV4(provider);
+            host.RegisterServerPluginV4(first);
+            host.RegisterServerPluginV4(last);
+            host.RegisterServerPluginV4(optional);
+            Assert(host.ExecuteAdminCommand("siblingcommand") == "active" &&
+                host.RunPanelRpc(new Row { ["action"] = "sibling.rpc" }).ContainsKey("called") &&
+                PluginStatus(host).Count == 2 && calls == 3 && optionalCalls == 1,
+                "Both required siblings and the optional consumer initially operate");
+            calls = optionalCalls = 0;
+            for (int i = 0; i <= PluginFaultGuard.DefaultMaxErrorsPerWindow; i++) host.ExecuteAdminCommand("siblingboom");
+            Assert(calls == 0 && refused == 1 && snapshotOnlyOptional && optionalCalls == 1,
+                "The first sibling cleanup may not call or register callbacks of a later sibling");
+            Assert(providerServiceAliveFirst && providerServiceAliveLast && service.DisposeCount == 1 &&
+                stops.SequenceEqual(new[] { last.Metadata.Guid, first.Metadata.Guid, provider.Metadata.Guid }) &&
+                host.IsV4Started(optional),
+                "Consumers retain provider DI until postorder teardown; optional dependents remain alive");
         }
     }
 }

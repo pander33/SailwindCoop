@@ -1243,6 +1243,7 @@ internal static partial class Program
             Test("Plugin registries preserve foreign command aliases and panel RPCs on failed registration", () => TestPluginRegistryOwnership(tempRoot));
             Test("Plugin registries keep a healthy panel section through a reentrant dependency fault", () => TestPluginPanelSnapshotLifecycle(tempRoot));
             Test("Plugin registries do not dispatch stopping owners while DI remains available", () => TestPluginRegistryStopLifecycle(tempRoot));
+            Test("Plugin sibling dependents lose callback authority before the first cleanup", () => TestPluginSiblingStopLifecycle(tempRoot));
             Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",

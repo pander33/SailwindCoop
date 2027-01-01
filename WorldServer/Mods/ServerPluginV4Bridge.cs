@@ -192,24 +192,36 @@ namespace SailwindCoop.WorldServer
 
         private void SuspendV4PluginAndDependents(RegisteredV4Plugin entry)
         {
-            if (!BeginTeardownV4Plugin(entry)) return;
-            // Tear down consumers while their provider's service is still alive.
-            // Registrations follow dependency order, but recursion also handles a
-            // transitive dependency shared by several consumers exactly once.
-            for (int i = _v4Plugins.Count - 1; i >= 0; i--)
+            // First mark the whole required-dependency closure, without calling any
+            // plugin or logging hook. One consumer's OnStop can re-enter another
+            // branch of the cascade before that branch would ordinarily stop.
+            var faults = new List<(RegisteredV4Plugin Plugin, string Missing)>();
+            var cleanup = new List<RegisteredV4Plugin>();
+            void Mark(RegisteredV4Plugin current, string missing)
             {
-                RegisteredV4Plugin dependent = _v4Plugins[i];
-                if (dependent.Stopping || dependent.Stopped) continue;
-                foreach (PluginDependencySpec dep in dependent.Metadata.Dependencies ?? Array.Empty<PluginDependencySpec>())
+                if (!BeginTeardownV4Plugin(current)) return;
+                if (missing != null) faults.Add((current, missing));
+                for (int i = _v4Plugins.Count - 1; i >= 0; i--)
                 {
-                    if (dep == null || dep.Optional || !string.Equals(dep.Guid?.Trim(), entry.Metadata.Guid, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    dependent.FaultGuard.ForceSuspend("required dependency", new InvalidOperationException("Required plugin unavailable: " + entry.Metadata.Guid), EmitLog);
-                    SuspendV4PluginAndDependents(dependent);
-                    break;
+                    RegisteredV4Plugin dependent = _v4Plugins[i];
+                    if (dependent.Stopping || dependent.Stopped) continue;
+                    foreach (PluginDependencySpec dep in dependent.Metadata.Dependencies ?? Array.Empty<PluginDependencySpec>())
+                    {
+                        if (dep == null || dep.Optional || !string.Equals(dep.Guid?.Trim(), current.Metadata.Guid, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        Mark(dependent, current.Metadata.Guid);
+                        break;
+                    }
                 }
+                cleanup.Add(current);
             }
-            FinishTeardownV4Plugin(entry);
+            Mark(entry, null);
+            foreach (var fault in faults)
+                fault.Plugin.FaultGuard.ForceSuspend("required dependency", new InvalidOperationException("Required plugin unavailable: " + fault.Missing), EmitLog);
+            // Finish in the original reverse/postorder: providers are still available
+            // from DI throughout each consumer's cleanup, even though callbacks are fenced.
+            foreach (var plugin in cleanup)
+                FinishTeardownV4Plugin(plugin);
         }
 
         private void TeardownV4Plugin(RegisteredV4Plugin entry)
