@@ -747,6 +747,7 @@ internal static partial class Program
             if (args.Contains("--furstmate-only"))
             {
                 Test("FurstMate keeps the negotiated WorldServer route and leaves Solo's load untouched", VerifyM2CompatSessionClock);
+                Test("FurstMate retains unresolved purchases across conflicting legacy world frames", VerifyFurstMatePurchaseWorldConflict);
                 Console.WriteLine("FurstMate: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
@@ -2571,6 +2572,7 @@ internal static partial class Program
             Test("Markets use the WorldServer economy without a mandatory Classic carrier", VerifyM2MarketRoute);
             Test("Mission offices are run by the market leader and shared with everybody", VerifySharedMissionOffices);
             Test("NPC and pet adapters use the composed clock and retain their wire routes", VerifyM2CompatSessionClock);
+            Test("FurstMate retains unresolved purchases across conflicting legacy world frames", VerifyFurstMatePurchaseWorldConflict);
             Test("World interactions retain current door routes and fail closed for detached decks", VerifyM2WorldInteractions);
             Test("NetClock warmup snaps offset and RTT immediately to lowest RTT sample", () => {
                 var clock = new NetClock();

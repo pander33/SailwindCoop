@@ -42,6 +42,12 @@ namespace SailwindCoop.Sync
         internal static string GetResult(Dictionary<string, string> worldData, Guid world, Guid purchase)
             => worldData.TryGetValue(ResultKey(world, purchase), out var result) ? result : null;
 
+        // The current server pins its token, but a legacy p158 server may still
+        // announce a conflicting token. Rebinding would hide the original charge
+        // and allow the player to buy again while its outcome remains unknown.
+        internal static bool CanAcceptWorldToken(Guid current, Guid received, bool dedicated, bool unresolved) =>
+            received != Guid.Empty && !(dedicated && unresolved && current != Guid.Empty && received != current);
+
         internal static string QueryResult(Dictionary<string, string> worldData, Guid world, Guid purchase, bool closeMissing)
         {
             string result = GetResult(worldData, world, purchase);

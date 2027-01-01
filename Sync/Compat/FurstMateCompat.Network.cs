@@ -390,7 +390,7 @@ namespace SailwindCoop.Sync
                 charge.Purchase != id) return;
             // An unpatched p158 server/leader can still send the synthetic
             // unknown result. Keep the pending charge, never mint a refund.
-            if (SessionGateway.IsDedicatedPlaying && !FurstMatePurchaseOutcome.IsWitnessed(success, message)) return;
+            if (SessionGateway.IsDedicatedActive && !FurstMatePurchaseOutcome.IsWitnessed(success, message)) return;
             var wallet = WalletSync.WalletForProfile;
             // This pending charge came from the player's personal wallet. A
             // later switch to a shared wallet must not redirect the refund.
@@ -672,7 +672,19 @@ namespace SailwindCoop.Sync
                         reader.ReadBoolean(), reader.ReadString());
                     break;
                 case MsgDogPurchaseWorld:
-                    _dogPurchaseWorld = new Guid(reader.ReadBytes(16));
+                    var received = new Guid(reader.ReadBytes(16));
+                    bool unresolved = PendingPurchases.TryGetValue(_dogPurchaseWorld, out var charge);
+                    if (!DogPurchaseJournal.CanAcceptWorldToken(_dogPurchaseWorld, received,
+                        SessionGateway.IsDedicatedActive, unresolved))
+                    {
+                        if (received != System.Guid.Empty && unresolved && _warnedPurchase != charge.Purchase)
+                        {
+                            _warnedPurchase = charge.Purchase;
+                            Note("Dog purchase world identity changed. The previous purchase is unconfirmed. Do not buy again; contact the server administrator.");
+                        }
+                        break;
+                    }
+                    _dogPurchaseWorld = received;
                     _nextPurchaseStatus = 0f;
                     break;
             }

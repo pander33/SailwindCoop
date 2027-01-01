@@ -38,6 +38,7 @@ internal static partial class Program
         Require(pets, "QueryDogPurchase", "DogPurchaseJournal", "QueryResult");
         Require(pets, "QueryDogPurchase", "SessionGateway", "get_IsDedicatedPlaying");
         Require(pets, "SettleDogPurchase", "FurstMatePurchaseOutcome", "IsWitnessed");
+        Require(pets, "SettleDogPurchase", "SessionGateway", "get_IsDedicatedActive");
         Require(pets, "Tick", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
         Require(pets, "OnAuthorityChanged", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
         Require(pets, "OnWorld", "FurstMateCompat", "CapturePendingWorldScope");
