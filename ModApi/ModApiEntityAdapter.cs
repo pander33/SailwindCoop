@@ -228,11 +228,15 @@ namespace SailwindCoop.ModApi
 
         public bool TryGetItem(uint itemId, out GameObject itemObject)
         {
-            itemObject = null;
-            if (itemId == 0u || itemId > int.MaxValue) return false;
+            if (itemId == 0u || itemId > int.MaxValue) { itemObject = null; return false; }
             CoopBehaviour coop = CoopBehaviour.Instance;
-            ItemSync items = coop != null ? coop.Items : null;
-            if (items == null) return false;
+            return TryGetProjectedItem(coop != null ? coop.Items : null, itemId, out itemObject);
+        }
+
+        internal static bool TryGetProjectedItem(ItemSync items, uint itemId, out GameObject itemObject)
+        {
+            itemObject = null;
+            if (itemId == 0u || itemId > int.MaxValue || items == null) return false;
             ShipItem item = items.FindByInstanceId((int)itemId);
             if (item == null) return false;
             itemObject = item.gameObject;

@@ -254,6 +254,7 @@ internal static partial class Program
             {
                 case "get_IsSolo": return false;
                 case "get_IsReady":
+                case "get_HasPublishedWorldSession":
                 case "ItemExists": return true;
                 case "ControlsItem": return ownsFirst && (uint)args[0] == 17;
                 case "get_SimulatedBoats": return Array.Empty<ushort>();

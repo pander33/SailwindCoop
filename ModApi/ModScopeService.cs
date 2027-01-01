@@ -13,8 +13,10 @@ namespace SailwindCoop.ModApi
     internal interface IModScopePort
     {
         bool IsSolo { get; }
-        /// <summary>The world is running and its server assigns responsibility for this mod.</summary>
+        /// <summary>The endpoint can exchange scope announcements and assignments for this mod.</summary>
         bool IsReady { get; }
+        /// <summary>Gameplay may use assignments from this connection, not just receive them.</summary>
+        bool HasPublishedWorldSession { get; }
         Guid LocalPlayerId { get; }
         ushort[] SimulatedBoats { get; }
         bool SimulatesBoat(ushort boatIndex);
@@ -66,6 +68,7 @@ namespace SailwindCoop.ModApi
         private bool _executorReady;
         private bool _announced;
         private bool _reportQueued;
+        private long _sessionGeneration;
         private float _sinceCheck;
 
         internal ModScopeService(uint modId, string modGuid, IModScopePort port)
@@ -85,12 +88,13 @@ namespace SailwindCoop.ModApi
 
         public bool IsAuthorityFor(ModStateKeyRef key)
         {
-            bool now = key.Scope == ModStateScope.Item && !_port.IsSolo && _port.IsReady && Shore != null
-                ? Shore.ReadItem(key.ItemId, true) : Evaluate(key);
-            // The network budget belongs to actual shore watches. Never ration
-            // on-vessel notifications or silently grant an untracked shore key.
-            bool retain = key.Scope != ModStateScope.Item || Shore == null || _port.IsSolo ||
-                _port.IsReady && Shore.RetainsItem(key.ItemId);
+            bool now, retain = true;
+            if (key.Scope == ModStateScope.Item && Shore != null && !_port.IsSolo)
+            {
+                if (_port.IsReady) now = Shore.ReadItem(key.ItemId, true, out retain);
+                else now = retain = false;
+            }
+            else now = Evaluate(key);
             lock (_gate)
                 if (retain && !_reported.ContainsKey(key)) _reported[key] = now;
             return now;
@@ -99,7 +103,7 @@ namespace SailwindCoop.ModApi
         private bool Evaluate(ModStateKeyRef key)
         {
             if (_port.IsSolo) return true;
-            if (!_port.IsReady) return false;
+            if (!_port.IsReady || !_port.HasPublishedWorldSession) return false;
             switch (key.Scope)
             {
                 case ModStateScope.Vessel: return _port.SimulatesBoat(key.BoatIndex);
@@ -193,6 +197,7 @@ namespace SailwindCoop.ModApi
             {
                 _granted.Clear();
                 ForgetDiagnosticItemSample();
+                ++_sessionGeneration; // A handler can end the session from inside AuthorityChanged.
                 _announced = false;
                 _reportQueued = false; // The callback queue is emptied with the session.
                 _sinceCheck = CheckSeconds;
@@ -217,13 +222,15 @@ namespace SailwindCoop.ModApi
                 lock (_gate)
                     if (!_reported.ContainsKey(key)) _reported[key] = false;
             }
-            bool post = Changes().Count > 0;
+            bool post = SampleChanges();
+            long generation;
             lock (_gate)
             {
                 if (!post || _reportQueued) return;
                 _reportQueued = true;
+                generation = _sessionGeneration;
             }
-            _port.Post(ReportChanges);
+            _port.Post(() => ReportChanges(generation));
         }
 
         private void Announce()
@@ -242,24 +249,24 @@ namespace SailwindCoop.ModApi
             foreach (KeyValuePair<string, Vector3> place in places) SendPlace(place.Key, place.Value, acquire: true);
         }
 
-        private List<KeyValuePair<ModStateKeyRef, bool>> Changes()
+        private bool SampleChanges()
         {
             KeyValuePair<ModStateKeyRef, bool>[] known;
             long generation;
             lock (_gate) { known = _reported.ToArray(); generation = _sampleGeneration; }
             int items = 0, ownedItems = 0;
-            var changes = new List<KeyValuePair<ModStateKeyRef, bool>>();
+            bool changed = false;
             foreach (KeyValuePair<ModStateKeyRef, bool> entry in known)
             {
                 bool now = Evaluate(entry.Key);
                 if (entry.Key.Scope == ModStateScope.Item) { ++items; if (now) ++ownedItems; }
-                if (now != entry.Value) changes.Add(new KeyValuePair<ModStateKeyRef, bool>(entry.Key, now));
+                if (now != entry.Value) changed = true;
                 else if (!now && IsForgettable(entry.Key))
                     lock (_gate) _reported.Remove(entry.Key);
             }
             lock (_gate)
                 if (generation == _sampleGeneration) { _sampledItems = items; _sampledOwnedItems = ownedItems; }
-            return changes;
+            return changed;
         }
 
         private bool IsForgettable(ModStateKeyRef key)
@@ -293,14 +300,33 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        // Compares again at delivery, so a handler never hears about an answer that is already out of date.
-        private void ReportChanges()
+        private void ReportChanges(long generation)
         {
-            lock (_gate) _reportQueued = false;
-            foreach (KeyValuePair<ModStateKeyRef, bool> change in Changes())
+            ModStateKeyRef[] keys;
+            lock (_gate)
             {
-                lock (_gate) _reported[change.Key] = change.Value;
-                AuthorityChanged?.Invoke(change.Key, change.Value);
+                if (generation != _sessionGeneration) return;
+                _reportQueued = false;
+                keys = _reported.Keys.ToArray();
+            }
+            // Snapshot keys, not grants: each mod callback may change the next key's owner.
+            foreach (var key in keys)
+            {
+                lock (_gate) if (generation != _sessionGeneration) return;
+                bool now = Evaluate(key);
+                lock (_gate)
+                {
+                    if (generation != _sessionGeneration) return;
+                    if (!_reported.TryGetValue(key, out var previous) || previous == now) continue;
+                    _reported[key] = now;
+                }
+                var handlers = AuthorityChanged;
+                if (handlers == null) continue;
+                foreach (Action<ModStateKeyRef, bool> handler in handlers.GetInvocationList())
+                {
+                    lock (_gate) if (generation != _sessionGeneration) return;
+                    handler(key, now); // Never call a mod under the scope lock.
+                }
             }
         }
     }
@@ -314,6 +340,8 @@ namespace SailwindCoop.ModApi
             internal ModScopePort(ModHandle owner) { _owner = owner; }
 
             public bool IsSolo => IsSoloWorld;
+
+            public bool HasPublishedWorldSession => TryGetPublishedModWorld(out _, out _);
 
             public bool IsReady
             {
@@ -339,7 +367,7 @@ namespace SailwindCoop.ModApi
 
             // Neighbouring leaders can both be within reach of a shore item.
             // A local transform is not evidence that the server selected this actor.
-            public bool ControlsItem(uint itemId) => ReadItem(itemId, false);
+            public bool ControlsItem(uint itemId) => ReadItem(itemId, false, out _);
 
             public bool IsCrewmate(Guid playerId)
             {

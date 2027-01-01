@@ -20,6 +20,9 @@ internal static partial class Program
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Player Home: failed native Harmony installation revokes an existing deed registration", VerifyPlayerHomePatchAdmission);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
+        Test("Mod API v5: held Galley item authority follows the live session grant", VerifyModApiGalleyGrant);
+        Test("Mod API v5: scope delivery rechecks the next key after a mod callback", () => VerifyModScopeDelivery(false));
+        Test("Mod API v5: scope delivery stops when a callback replaces the session", () => VerifyModScopeDelivery(true));
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
         Test("Mod API: vessel state survives index changes without crossing identities", VerifyVesselMirrorIdentity);
         Test("Mod API: vessel binding keeps persistent identity and reprojects replacement bodies", VerifyVesselBindingIdentity);

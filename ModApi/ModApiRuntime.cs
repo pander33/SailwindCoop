@@ -388,7 +388,8 @@ namespace SailwindCoop.ModApi
                     return auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleEpoch : 0u;
                 }
             }
-            public bool IsBubbleLeader => IsSoloWorld || (IsInSession && GetAuthority()?.IsBubbleLeader == true);
+            public bool IsBubbleLeader => IsSoloWorld ||
+                (TryGetPublishedModWorld(out _, out var world) && world.AuthorityInternal?.IsBubbleLeader == true);
             public bool IsWorldAuthority => IsSoloWorld;
             public int GameDay
             {
@@ -415,14 +416,13 @@ namespace SailwindCoop.ModApi
                 }
             }
             public bool SimulatesBoat(ushort boatIndex) =>
-                IsSoloWorld || (IsInSession && GetAuthority()?.SimulatesBoat(boatIndex) == true);
+                IsSoloWorld || (TryGetPublishedModWorld(out _, out var world) && world.AuthorityInternal?.SimulatesBoat(boatIndex) == true);
 
             public bool CanControlItem(uint itemId)
             {
                 if (IsSoloWorld) return true;
-                var coop = CoopBehaviour.Instance;
-                return IsInSession && coop != null && coop.Authority != null && coop.Authority.HasBubbleAssignment &&
-                    coop.Items != null && coop.Items.CanLocalControlItem(itemId);
+                return TryGetPublishedModWorld(out var owner, out var world) && world.AuthorityInternal?.HasBubbleAssignment == true &&
+                    owner.Items != null && owner.Items.CanLocalControlItem(itemId);
             }
         }
 
@@ -702,11 +702,23 @@ namespace SailwindCoop.ModApi
 
         public static bool IsInSession => CurrentTopology != SessionTopology.Offline;
 
+        private static bool HasStartedModSession => _sessionActiveFlag && _sessionStartedEmitted;
+
+        // A topology announcement and cached assignments can outlive the native gameplay grant.
+        // Old and current mod APIs must agree before letting a mod act in the world.
+        private static bool TryGetPublishedModWorld(out CoopBehaviour owner, out DedicatedClientSession session)
+        {
+            owner = CoopBehaviour.Instance;
+            session = owner == null ? null : owner.Dedicated;
+            return HasStartedModSession && !_teardownInProgress && session?.HasLiveModAuthorityWorld == true &&
+                !owner.ClientAwaitingWorldSync;
+        }
+
         private static SessionTopology WorldServerTopology(DedicatedClientState state, bool hosting)
         {
             // Scoped replay temporarily reports Playing to compatibility handlers.
             // Only OnDedicatedCatchUpComplete commits the public Mod API session.
-            if (!_sessionActiveFlag || !_sessionStartedEmitted || state != DedicatedClientState.Playing)
+            if (!HasStartedModSession || state != DedicatedClientState.Playing)
                 return SessionTopology.Offline;
             return hosting ? SessionTopology.EmbeddedBubble : SessionTopology.Dedicated;
         }

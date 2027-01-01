@@ -121,7 +121,8 @@ internal static partial class Program
             switch (method)
             {
                 case "get_IsSolo": return solo;
-                case "get_IsReady": return ready;
+                case "get_IsReady":
+                case "get_HasPublishedWorldSession": return ready;
                 case "get_LocalPlayerId": return me;
                 case "get_SimulatedBoats": return simulates ? new ushort[] { 3 } : new ushort[0];
                 case "SimulatesBoat": return simulates && (ushort)args[0] == 3;
