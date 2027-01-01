@@ -5,6 +5,7 @@ All notable user-facing changes are documented in this file.
 ## [0.21.0] - 2027-01-01
 
 - **Everyone must update:** update the Dedicated server, host, and all clients together.
+- **FurstMate compatibility:** improved dog purchase recovery across leader changes and reconnects, and matched sleeping sound behavior in FurstMate 0.9.9. Existing ambiguous purchases are not silently refunded or charged again.
 - **Item trades:** pending buys and sales retain their ownership and evidence until settlement. Failed sales restore the item when its confirmed location is available; rejected or stale requests cannot transfer unpaid items or pay twice.
 - **Steam Relay:** connection cleanup and rejection now track the exact native connection instance, so delayed callbacks cannot close a replacement connection.
 - **Server plugins:** fixed registration ownership and shutdown ordering for network handlers, market modifiers, panel callbacks, and required dependencies. Removed or stopping registrations no longer receive new callbacks during cleanup.
