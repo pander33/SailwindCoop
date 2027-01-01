@@ -8,7 +8,7 @@ using System.Runtime.Remoting.Proxies;
 internal static partial class Program
 {
     /// <summary>Implements one of the plugin's internal interfaces with a function, so the smoke can stand in for the game.</summary>
-    private sealed class V5Port : RealProxy
+    private class V5Port : RealProxy
     {
         private readonly Type _contract;
         private readonly Func<string, object[], object> _answer;

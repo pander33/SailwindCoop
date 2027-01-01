@@ -23,6 +23,11 @@ internal static partial class Program
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
         Test("Mod API: vessel state survives index changes without crossing identities", VerifyVesselMirrorIdentity);
         Test("Mod API: vessel binding keeps persistent identity and reprojects replacement bodies", VerifyVesselBindingIdentity);
+        Test("Mod API: binding callback cut rejects apply after ordinary rebind", VerifyOrdinaryBindingRebind);
+        Test("Mod API: binding callback cut discards an entire retired session batch", VerifyBindingBatchTeardown);
+        Test("Mod API: binding callback cut follows the vessel body, not just its slot and GUID", VerifyBindingBodyReplacement);
+        Test("Mod API: binding callback cut rechecks the native body before finishing Apply", VerifyBindingBodyProjection);
+        Test("Mod API: binding callback cut records the body that first reported dirty state", VerifyBindingFirstBodyChange);
         Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
         Test("Mod compatibility SDK: accepted RPC and pending cancellation survive teardown exactly once", VerifySdkRpcTerminal);
         Test("Mod compatibility SDK: teardown inside Tick cancels undispatched RPC work", VerifySdkRpcTickClose);

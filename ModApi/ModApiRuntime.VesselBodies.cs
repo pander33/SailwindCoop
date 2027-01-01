@@ -63,12 +63,11 @@ namespace SailwindCoop.ModApi
             ForEachBinding(bindings => bindings.OnVesselBodyLoaded(ModStateKeyRef.Vessel(slot), replacement));
         }
 
-        // A body can change between half-second polls. Check just this vessel before
-        // capturing a dirty binding, not the entire world or each mod's body watches.
+        // A body can change between half-second polls, even inside a mod callback. The
+        // binding port checks the session before entering this native-only method.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static void RefreshBindingVesselBody(ushort slot)
         {
-            if (!IsInSession) return;
             Transform hull = BoatLocator.FindByIndex(slot);
             if (hull == null || !hull.gameObject.activeInHierarchy ||
                 !TryGetVesselInfo(slot, out Guid vessel, out int prefab, out bool clone))

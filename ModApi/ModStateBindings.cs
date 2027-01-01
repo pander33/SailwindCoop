@@ -15,7 +15,11 @@ namespace SailwindCoop.ModApi
 
             public bool IsAuthorityFor(ModStateKeyRef key) => IsInSession && _owner.Scopes.IsAuthorityFor(key);
 
-            public void RefreshVesselBody(ushort slot) => RefreshBindingVesselBody(slot);
+            public void RefreshVesselBody(ushort slot)
+            {
+                // Keep the native Unity call behind the actual game-session boundary.
+                if (IsInSession) RefreshBindingVesselBody(slot);
+            }
 
             public bool IsLoaded(ModStateKeyRef key)
             {

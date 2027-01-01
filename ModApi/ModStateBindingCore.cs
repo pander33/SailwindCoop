@@ -66,6 +66,7 @@ namespace SailwindCoop.ModApi
             internal ModStateBinding Binding;
             internal Guid VesselId;
             internal bool BodyApplyAfterReceipt;
+            internal uint BodyGeneration;
 
             // The server's latest known value.
             internal uint Revision;
@@ -250,17 +251,34 @@ namespace SailwindCoop.ModApi
 
         private void ReprojectVessel(Entry entry)
         {
+            entry.BodyGeneration++;
             Forget(entry);
             if (entry.InFlight) entry.BodyApplyAfterReceipt = true;
             else if (entry.Revision != 0 && !entry.UnknownFormat && !entry.AwaitsServerValue) RequestApply(entry);
         }
 
-        private bool SameCut(Entry entry, uint revision) =>
-            _entries.TryGetValue(Identity(entry), out var here) &&
-            ReferenceEquals(here, entry) && here.Revision == revision && HasCurrentAlias(entry);
+        // A public callback may replace a registration, the session, a vessel body or the
+        // canonical revision synchronously. A GUID identifies a hull, not its loaded copy.
+        private readonly struct CallbackCut
+        {
+            internal readonly ModStateKeyRef Key;
+            internal readonly uint Revision, BodyGeneration;
+            internal CallbackCut(Entry e) { Key = e.Key; Revision = e.Revision; BodyGeneration = e.BodyGeneration; }
+        }
 
-        private bool CanCaptureAt(Entry entry, uint revision) => SameCut(entry, revision) &&
+        private bool SameCut(Entry entry, CallbackCut cut) =>
+            _entries.TryGetValue(Identity(entry), out var here) &&
+            ReferenceEquals(here, entry) && entry.Revision == cut.Revision &&
+            entry.BodyGeneration == cut.BodyGeneration && entry.Key.Equals(cut.Key) && HasCurrentAlias(entry);
+
+        private bool CanCaptureAt(Entry entry, CallbackCut cut) => SameCut(entry, cut) &&
             !entry.ApplyPending && !entry.UnknownFormat && !entry.AwaitsServerValue && !entry.InFlight;
+
+        private void RefreshBody(Entry entry)
+        {
+            if (entry.VesselId != Guid.Empty && _port is IModStateBindingBodyPort observer && HasCurrentAlias(entry))
+                observer.RefreshVesselBody(entry.Key.BoatIndex);
+        }
 
         internal readonly struct DiagnosticCounts
         {
@@ -299,6 +317,9 @@ namespace SailwindCoop.ModApi
         {
             if (_inCallback > 0 || !IsBound(key.Scope, keyId) || !_port.IsAuthorityFor(key)) return false;
             Entry entry = GetOrAdd(key, keyId);
+            // The first dirty mark may precede the periodic body poll. Observe this slot now;
+            // otherwise the scheduler could mistake a later replacement for the first body.
+            if (!entry.Dirty) RefreshBody(entry);
             // The owner must have taken over the stored value before changing it.
             if (entry.ApplyPending || entry.UnknownFormat || entry.AwaitsServerValue || entry.BodyApplyAfterReceipt) return false;
             Schedule(entry, WriteSeconds);
@@ -385,6 +406,7 @@ namespace SailwindCoop.ModApi
                 if (id >> 16 == (uint)ModStateScope.Vessel &&
                     _entries.TryGetValue(Identity(key, (ushort)id), out Entry entry))
                 {
+                    entry.BodyGeneration++;
                     Forget(entry); // A later Capture must not read the previous body's dirty mark.
                     if (entry.InFlight) entry.BodyApplyAfterReceipt = true;
                 }
@@ -449,12 +471,12 @@ namespace SailwindCoop.ModApi
             // that value (or let a new authority overwrite it) against an earlier confirmed cut.
             // New revisions, tombstones and EndSession already replace/forget this exact entry.
             if (entry.Binding.WaitForWriteClock && entry.Exists && _hours < entry.WrittenHours) return;
-            bool ordered = entry.Binding.WaitForWriteClock;
-            uint revision = entry.Revision;
+            RefreshBody(entry);
+            var cut = new CallbackCut(entry);
             bool loaded = false;
-            ModStateKeyRef applyKey = entry.Key;
             bool canChecked = Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key));
-            if ((ordered || entry.VesselId != Guid.Empty) && (!SameCut(entry, revision) || !_toApply.Contains(entry) || !entry.Key.Equals(applyKey))) return;
+            if (canChecked && loaded) RefreshBody(entry);
+            if (!SameCut(entry, cut) || !_toApply.Contains(entry)) return;
             if (!canChecked)
             {
                 entry.NextApply = _now + FaultRetrySeconds;
@@ -465,20 +487,14 @@ namespace SailwindCoop.ModApi
                 entry.NextApply = _now + LoadCheckSeconds;
                 return;
             }
-            // The read view stays unavailable throughout an ordered callback, including on failure.
-            bool fenced = ordered || entry.VesselId != Guid.Empty;
-            entry.ApplyPending = fenced;
+            // Keep the baseline pending until the same registration and body finish applying it.
             _toApply.Remove(entry);
             byte[] data = (byte[])entry.Data?.Clone();
             double elapsed = data == null ? 0.0 : Math.Max(0.0, _hours - entry.WrittenHours);
             bool applied = Guarded(entry.Binding, "State.Apply", b => b.Apply(entry.Key, data, elapsed));
-            if (fenced)
-            {
-                if (!SameCut(entry, revision) || _toApply.Contains(entry) || !entry.Key.Equals(applyKey)) return;
-                if (applied) { entry.ApplyPending = false; return; }
-            }
-            else if (applied || entry.ApplyPending) return;
-            entry.ApplyPending = true;
+            RefreshBody(entry);
+            if (!SameCut(entry, cut) || _toApply.Contains(entry)) return;
+            if (applied) { entry.ApplyPending = false; return; }
             entry.NextApply = _now + FaultRetrySeconds;
             _toApply.Add(entry);
         }
@@ -488,42 +504,37 @@ namespace SailwindCoop.ModApi
         {
             var writes = new List<ModBindingWrite>();
             var sent = new List<Entry>();
-            List<KeyValuePair<int, uint>> orderedCuts = null;
+            var cuts = new List<CallbackCut>();
             int bytes = 0;
             foreach (Entry entry in entries)
             {
-                if (entry.VesselId != Guid.Empty && _port is IModStateBindingBodyPort bodyPort && HasCurrentAlias(entry))
-                    bodyPort.RefreshVesselBody(entry.Key.BoatIndex);
-                uint revision = entry.Revision;
-                bool ordered = entry.Binding.WaitForWriteClock;
-                ModStateKeyRef capturedKey = entry.Key;
-                if ((ordered || entry.VesselId != Guid.Empty) && (!entry.Dirty || !CanCaptureAt(entry, revision))) continue;
+                RefreshBody(entry);
+                var cut = new CallbackCut(entry);
+                if (!entry.Dirty || !CanCaptureAt(entry, cut)) continue;
                 Forget(entry); // A change reported from now on needs another write.
                 byte[] data = null;
                 if (!Guarded(entry.Binding, "State.Capture", b => data = b.Capture(entry.Key))) continue;
-                if ((ordered || entry.VesselId != Guid.Empty) && (!CanCaptureAt(entry, revision) || !entry.Key.Equals(capturedKey))) continue;
+                if (!CanCaptureAt(entry, cut)) continue;
                 if (data == null && !entry.Exists) continue;
                 if (data != null && data.Length > MaxDataBytes)
                 {
-                    if (SameCut(entry, revision)) _issues.OversizedBinding();
+                    _issues.OversizedBinding();
                     WarnOnce(entry, "is too large to save: " + data.Length + " bytes, at most " + MaxDataBytes + ".");
                     continue;
                 }
                 byte[] value = data != null ? EncodeEnvelope(flushCut ?? _hours, data) : null;
-                if (!ordered && entry.VesselId == Guid.Empty) { entry.InFlight = true; entry.Sent = value; }
                 bytes += value?.Length ?? HeaderBytes;
                 sent.Add(entry);
-                if (ordered || entry.VesselId != Guid.Empty) (orderedCuts ?? (orderedCuts = new List<KeyValuePair<int, uint>>()))
-                    .Add(new KeyValuePair<int, uint>(sent.Count - 1, revision));
+                cuts.Add(cut);
                 writes.Add(new ModBindingWrite { Key = entry.Key, KeyId = entry.KeyId, VesselId = entry.VesselId, Value = value, ExpectedRevision = entry.Exists ? entry.Revision : 0u });
             }
-            // A later mod Capture in the same batch can synchronously tear down/rebind an earlier
-            // key or deliver a newer revision. Do not book a stale clock-ordered capture as in flight.
-            for (int cut = (orderedCuts?.Count ?? 0) - 1; cut >= 0; --cut)
+            // A later Capture can invalidate an earlier member of this transaction. Observe
+            // current native bodies first, then validate all members without any callbacks.
+            foreach (Entry e in sent) RefreshBody(e);
+            for (int i = sent.Count - 1; i >= 0; --i)
             {
-                int i = orderedCuts[cut].Key;
                 Entry e = sent[i];
-                if (!CanCaptureAt(e, orderedCuts[cut].Value) || !e.Key.Equals(writes[i].Key))
+                if (!CanCaptureAt(e, cuts[i]))
                 {
                     bytes -= writes[i].Value?.Length ?? HeaderBytes;
                     writes.RemoveAt(i); sent.RemoveAt(i);
