@@ -16,6 +16,8 @@ namespace SailwindCoop.WorldServer
             public Action<Exception> FaultHandler;
             public Func<bool> OwnerActive;
             public readonly object Registration = new object();
+            // Snapshots may outlive registration changes during an earlier callback.
+            public volatile bool Retired;
         }
 
         private readonly object _lock = new object();
@@ -52,7 +54,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = _entries.Count - 1; i >= 0; i--)
                 {
                     if (string.Equals(_entries[i].Id, cleanId, StringComparison.OrdinalIgnoreCase))
-                        _entries.RemoveAt(i);
+                        RetireAtLocked(i);
                 }
                 _entries.Add(entry);
             }
@@ -68,7 +70,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = _entries.Count - 1; i >= 0; i--)
                 {
                     if (string.Equals(_entries[i].Id, cleanId, StringComparison.OrdinalIgnoreCase))
-                        _entries.RemoveAt(i);
+                        RetireAtLocked(i);
                 }
             }
         }
@@ -81,9 +83,15 @@ namespace SailwindCoop.WorldServer
                 for (int i = _entries.Count - 1; i >= 0; i--)
                 {
                     if (string.Equals(_entries[i].OwnerKey, ownerKey, StringComparison.OrdinalIgnoreCase))
-                        _entries.RemoveAt(i);
+                        RetireAtLocked(i);
                 }
             }
+        }
+
+        private void RetireAtLocked(int index)
+        {
+            _entries[index].Retired = true;
+            _entries.RemoveAt(index);
         }
 
         public float Apply(int portId, int goodIndex, float basePrice)
@@ -100,7 +108,10 @@ namespace SailwindCoop.WorldServer
                 try
                 {
                     Entry entry = snapshot[i];
-                    if (entry.OwnerActive != null && !entry.OwnerActive()) continue;
+                    // Honor removal/replacement before a callback starts, without holding
+                    // the registry lock through plugin code. A call already started may
+                    // finish its return (including a one-shot modifier that retires itself).
+                    if (entry.Retired || (entry.OwnerActive != null && !entry.OwnerActive())) continue;
                     float next = entry.Fn(portId, goodIndex, price);
                     if ((entry.OwnerActive == null || entry.OwnerActive()) &&
                         !float.IsNaN(next) && !float.IsInfinity(next) && next >= 0f)
@@ -129,7 +140,12 @@ namespace SailwindCoop.WorldServer
             {
                 // Remove only this instance. An older handle cannot remove another owner's
                 // replacement, and repeated/concurrent Dispose is naturally a no-op.
-                lock (_registry._lock) _registry._entries.RemoveAll(e => ReferenceEquals(e.Registration, _registration));
+                lock (_registry._lock)
+                {
+                    for (int i = _registry._entries.Count - 1; i >= 0; i--)
+                        if (ReferenceEquals(_registry._entries[i].Registration, _registration))
+                            _registry.RetireAtLocked(i);
+                }
             }
         }
     }

@@ -177,8 +177,14 @@ namespace SailwindCoop.WorldServer
 
         internal void ShutdownAllV4Plugins()
         {
+            // The whole host is stopping. Fence every callback owner first, just as
+            // in a dependency cascade; one OnStop cannot re-enter a later owner.
+            // Retain original reverse order and DI until each cleanup finishes.
+            var cleanup = new List<RegisteredV4Plugin>(_v4Plugins.Count);
             for (int i = _v4Plugins.Count - 1; i >= 0; i--)
-                TeardownV4Plugin(_v4Plugins[i]);
+                if (BeginTeardownV4Plugin(_v4Plugins[i])) cleanup.Add(_v4Plugins[i]);
+            foreach (var plugin in cleanup)
+                FinishTeardownV4Plugin(plugin);
             _v4Plugins.Clear();
             try { _pluginServices.Dispose(); } catch { }
         }

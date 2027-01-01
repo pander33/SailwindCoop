@@ -319,6 +319,114 @@ internal static partial class Program
         }
     }
 
+    private static void TestPluginMarketModifierSnapshotRetirement()
+    {
+        var registry = new MarketPriceModifierRegistry();
+        IDisposable disposed = null, replaced = null, replacement = null;
+        bool edited = false;
+        int retiredCalls = 0, replacementCalls = 0, healthyCalls = 0;
+        registry.Register("first", (p, g, price) =>
+        {
+            if (!edited)
+            {
+                edited = true;
+                disposed.Dispose();
+                replacement = registry.Register("replaced", (p2, g2, current) => { replacementCalls++; return current * 2; });
+            }
+            return price + 1;
+        });
+        disposed = registry.Register("disposed", (p, g, price) => { retiredCalls++; return price + 100; });
+        replaced = registry.Register("replaced", (p, g, price) => { retiredCalls++; return price + 100; });
+        registry.Register("healthy", (p, g, price) => { healthyCalls++; return price + 10; });
+        float first = registry.Apply(0, 0, 100);
+        Assert(first == 111 && retiredCalls == 0 && replacementCalls == 0 && healthyCalls == 1,
+            $"A callback cannot start after its exact registration was removed; replacement waits for the next snapshot (price={first}, retired={retiredCalls})");
+        replaced.Dispose(); // A retired handle still cannot remove the replacement.
+        float second = registry.Apply(0, 0, 100);
+        Assert(second == 222 && retiredCalls == 0 && replacementCalls == 1 && healthyCalls == 2,
+            "The next price calculation uses the new stable order and no retired callback");
+        replacement.Dispose();
+
+        var oneShotRegistry = new MarketPriceModifierRegistry();
+        IDisposable oneShot = null;
+        oneShot = oneShotRegistry.Register("one-shot", (p, g, current) => { oneShot.Dispose(); return current + 7; });
+        Assert(oneShotRegistry.Apply(0, 0, 100) == 107 && oneShotRegistry.Apply(0, 0, 100) == 100,
+            "An already-started callback may return normally even when it disposes itself");
+    }
+
+    private sealed class ShutdownRawEndpoint : IServerModEndpointV4
+    {
+        private readonly Action _handle;
+        internal ShutdownRawEndpoint(Action handle) { _handle = handle; }
+        public void OnModPacket(PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable) => _handle();
+    }
+
+    private static void TestPluginFullShutdownFence(string tempRoot)
+    {
+        var stops = new List<string>();
+        var service = new DependencyLifetimeService();
+        var provider = new DependencyLifetimePlugin("com.smoke.shutdown.provider", stops, service: service);
+        var first = new DependencyLifetimePlugin("com.smoke.shutdown.first", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var last = new DependencyLifetimePlugin("com.smoke.shutdown.last", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        int calls = 0, refused = 0;
+        bool firstDI = false, lastDI = false, inactive = false, rawDispatched = true, rpcDispatched = true;
+        float price = -1;
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "registry-full-shutdown"), new NullTransport(),
+            new ServerConfig { WorldId = "registry-full-shutdown" }))
+        {
+            IPluginContext firstContext = null, lastContext = null;
+            uint firstId = 0;
+            var sender = new PeerSessionSnapshot { NetId = 2u, PlayerName = "ShutdownTester" };
+            byte[] request = { 1, 1, 0, 0, 0 };
+            first.AfterLoad = ctx =>
+            {
+                firstContext = ctx;
+                firstId = ctx.ModNet.ComputeModId(first.Metadata.Guid);
+                ctx.ModNet.RegisterEndpoint(first.Metadata.Guid, 1, new ShutdownRawEndpoint(() => calls++));
+                ctx.ModNet.RegisterRpcHandler(first.Metadata.Guid, 1, 77, (peer, bytes) => { calls++; return Array.Empty<byte>(); });
+                ctx.Commands.RegisterCommand("shutdownfence", (c, a) => { calls++; return "active"; });
+                ctx.Panel.RegisterRpcAction("shutdown.fence", _ => { calls++; return new Row { ["called"] = true }; });
+                ctx.Economy.RegisterMarketPriceModifier("shutdown.market", (p, g, current) => { calls++; return current + 10; });
+                ctx.Events.Subscribe<WorldPausedChangedEvent>(_ => calls++);
+            };
+            last.AfterLoad = ctx => lastContext = ctx;
+            bool LiveProviderService(IPluginContext ctx) => ctx.Services.TryGet<DependencyLifetimeService>(out var value) &&
+                ReferenceEquals(value, service) && service.DisposeCount == 0;
+            first.DuringStop = () => firstDI = LiveProviderService(firstContext);
+            last.DuringStop = () =>
+            {
+                lastDI = LiveProviderService(lastContext);
+                inactive = !host.PluginHost.HasEndpoint(firstId, out _);
+                rawDispatched = host.PluginHost.DispatchModPacket(firstId, sender, 78, Array.Empty<byte>(), true);
+                rpcDispatched = host.PluginHost.DispatchModPacket(firstId, sender, 77, request, true);
+                host.ExecuteAdminCommand("shutdownfence");
+                host.RunPanelRpc(new Row { ["action"] = "shutdown.fence" });
+                host.Events.Publish(new WorldPausedChangedEvent());
+                price = host.Economy.ApplyMarketPriceModifiers(0, 0, 100);
+                try { firstContext.Commands.RegisterCommand("shutdownlate", (c, a) => "late"); }
+                catch (ObjectDisposedException) { refused++; }
+            };
+            host.RegisterServerPluginV4(provider);
+            host.RegisterServerPluginV4(first);
+            host.RegisterServerPluginV4(last);
+            Assert(host.PluginHost.HasEndpoint(firstId, out _) &&
+                host.PluginHost.DispatchModPacket(firstId, sender, 78, Array.Empty<byte>(), true) &&
+                host.PluginHost.DispatchModPacket(firstId, sender, 77, request, true) &&
+                host.ExecuteAdminCommand("shutdownfence") == "active" &&
+                host.RunPanelRpc(new Row { ["action"] = "shutdown.fence" }).ContainsKey("called") &&
+                host.Economy.ApplyMarketPriceModifiers(0, 0, 100) == 110 && calls == 5,
+                "Normal plugin ingress is live before the real host shutdown");
+            calls = 0;
+        }
+        Assert(inactive && !rawDispatched && !rpcDispatched && price == 100 && calls == 0 && refused == 1,
+            $"Full host shutdown must fence other registrations before the first OnStop (calls={calls}, price={price}, refused={refused})");
+        Assert(firstDI && lastDI && service.DisposeCount == 1 && provider.StopCount == 1 && first.StopCount == 1 && last.StopCount == 1 &&
+            stops.SequenceEqual(new[] { last.Metadata.Guid, first.Metadata.Guid, provider.Metadata.Guid }),
+            "Cleanup still observes the provider DI until original reverse registration order finishes");
+    }
+
     private static void TestPluginMarketModifierReplacementLifetime()
     {
         var registry = new MarketPriceModifierRegistry();

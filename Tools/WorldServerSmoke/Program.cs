@@ -1246,6 +1246,8 @@ internal static partial class Program
             Test("Plugin sibling dependents lose callback authority before the first cleanup", () => TestPluginSiblingStopLifecycle(tempRoot));
             Test("Plugin ingress and market callbacks do not run during sibling cleanup", () => TestPluginIngressStopLifecycle(tempRoot));
             Test("Plugin market modifier handles own one exact registration", TestPluginMarketModifierReplacementLifetime);
+            Test("Plugin market modifier snapshot skips registrations retired before dispatch", TestPluginMarketModifierSnapshotRetirement);
+            Test("Plugin full shutdown fences every ingress before the first cleanup", () => TestPluginFullShutdownFence(tempRoot));
             Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
