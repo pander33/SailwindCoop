@@ -95,6 +95,80 @@ internal static partial class Program
             "Failed backup must leave previous archives intact and clean up its temporary file");
     }
 
+    private enum BackupDamage { MissingEntry, ModifiedPayload, ManifestOperation }
+
+    private static void TestBackupRotationKeepsVerifiedRecoveryPoints(string tempRoot, BackupDamage damage)
+    {
+        string world = Path.Combine(tempRoot, "backup-damage-" + damage);
+        var cfg = new ServerConfig { UseRealStarterWorld = false, BackupKeepCount = 2 };
+        var errors = new List<string>();
+        using var host = new WorldServerHost(world, new NullTransport(), cfg);
+        string dir = Path.Combine(world, "backups");
+        void Backup()
+        {
+            using var service = new WorldBackupService(host, _ => { }, errors.Add);
+            service.Request();
+        }
+        string[] Archives() => Directory.GetFiles(dir, "world-*.zip");
+        Backup();
+        string good = Archives().Single();
+        Backup();
+        string damaged = Archives().Single(f => f != good);
+        using (var zip = ZipFile.Open(damaged, ZipArchiveMode.Update))
+        {
+            if (damage == BackupDamage.ManifestOperation)
+            {
+                var pointer = zip.GetEntry("current.manifest");
+                var generation = zip.Entries.Single(e => e.FullName.EndsWith("/manifest.json", StringComparison.Ordinal));
+                GenerationManifest manifest;
+                using (var reader = new StreamReader(pointer.Open()))
+                    manifest = GenerationManifest.FromJson(reader.ReadToEnd());
+                manifest.LastOperationId++;
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(manifest.ToJson());
+                foreach (var entry in new[] { pointer, generation })
+                {
+                    string name = entry.FullName;
+                    entry.Delete();
+                    using var replacement = zip.CreateEntry(name).Open();
+                    replacement.Write(bytes);
+                }
+            }
+            else
+            {
+                var entry = zip.Entries.Single(e => e.FullName.EndsWith("/profiles.bin", StringComparison.Ordinal));
+                string name = entry.FullName;
+                byte[] data;
+                using (var source = entry.Open())
+                using (var buffer = new MemoryStream()) { source.CopyTo(buffer); data = buffer.ToArray(); }
+                entry.Delete();
+                if (damage == BackupDamage.ModifiedPayload)
+                {
+                    data[data.Length - 1] ^= 0x80;
+                    using var replacement = zip.CreateEntry(name).Open();
+                    replacement.Write(data, 0, data.Length);
+                }
+            }
+        }
+        File.SetLastWriteTimeUtc(good, new DateTime(2001, 1, 1));
+        File.SetLastWriteTimeUtc(damaged, DateTime.UtcNow);
+        Backup();
+        string newest = Archives().Single(f => f != good && f != damaged);
+        Assert(errors.Count > 0 && File.Exists(good), "damaged archive displaced or silently threatened the previous recoverable checkpoint");
+        foreach (var valid in new[] { good, newest })
+        {
+            string destination = Path.Combine(tempRoot, Guid.NewGuid().ToString("N"));
+            Assert(ServerCliOptions.TryParse(new[] { "--restore-backup", valid, "--world", destination }, out var opts, out _) &&
+                WorldBackupRestoreCli.Run(opts) == 0, "a retained recovery point could not be restored");
+        }
+        // A subsequent healthy backup can rotate the oldest good point once two
+        // newer recoverable points exist. Never count the corrupt ZIP toward keep.
+        File.SetLastWriteTimeUtc(damaged, DateTime.UtcNow.AddMinutes(1));
+        Backup();
+        var recoverable = Archives().Where(f => f != damaged).ToArray();
+        Assert(recoverable.Length == 2 && recoverable.Contains(newest) && !File.Exists(good),
+            "rotation must retire a surplus good point only after two replacements are verified");
+    }
+
     // Explicit, disk-heavy test: the writer must preserve a cold-restorable ZIP when an
     // ordinary checkpoint crosses the transfer cap. Run --backup-size-boundary-only.
     private static void SeedAtomicBackupWorld(string world, ServerConfig cfg)

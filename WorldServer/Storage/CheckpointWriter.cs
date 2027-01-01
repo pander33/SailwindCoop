@@ -1364,12 +1364,23 @@ namespace SailwindCoop.WorldServer
             if (requireRegularPaths && !IsRegularCheckpointEntry(pack))
                 throw new InvalidDataException("The selected checkpoint sidecar pack is not an existing regular file.");
             byte[] bytes = ReadAllBytesShared(pack, maximumBytes);
-            if (!string.Equals(ComputeSha256Hex(bytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Checkpoint sidecar checksum mismatch.");
-            return DeserializeSidecars(bytes, AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures));
+            return ReadVerifiedSidecarPack(bytes, manifest);
         }
 
-        private static Dictionary<string, byte[]> DeserializeSidecars(byte[] bytes, bool requireCanonical)
+        internal static Dictionary<string, byte[]> ReadVerifiedSidecarPack(byte[] bytes, GenerationManifest manifest,
+            Func<string, bool> retain = null)
+        {
+            if (!string.Equals(ComputeSha256Hex(bytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Checkpoint sidecar checksum mismatch.");
+            bool canonical = AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures);
+            return retain == null ? DeserializeSidecars(bytes, canonical) : DeserializeSidecarSelection(bytes, canonical, retain);
+        }
+
+        private static Dictionary<string, byte[]> DeserializeSidecars(byte[] bytes, bool requireCanonical) =>
+            DeserializeSidecarSelection(bytes, requireCanonical, retain: null);
+
+        private static Dictionary<string, byte[]> DeserializeSidecarSelection(byte[] bytes, bool requireCanonical,
+            Func<string, bool> retain)
         {
             var dict = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             if (bytes == null || bytes.Length < 4)
@@ -1393,8 +1404,10 @@ namespace SailwindCoop.WorldServer
                     int len = br.ReadInt32();
                     if (len < 0 || len > 32 * 1024 * 1024 || ms.Position + len > ms.Length)
                         throw new InvalidDataException("Invalid sidecar length: " + len);
-                    byte[] payload = len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
-                    dict[key] = payload;
+                    if (retain == null || retain(key))
+                        dict[key] = len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
+                    else
+                        ms.Seek(len, SeekOrigin.Current);
                 }
                 if (requireCanonical && ms.Position != ms.Length)
                     throw new InvalidDataException("Trailing checkpoint sidecar data.");

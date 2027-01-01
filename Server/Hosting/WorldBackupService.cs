@@ -156,8 +156,7 @@ namespace SailwindCoop.Server
 
                 WorldBackupArchiveContract.RequireEntryCount(inputs.Count);
                 int keep = Math.Max(1, _host.Config.BackupKeepCount);
-                string owner = "SailwindCoop.Server:backup:v1:" +
-                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.WorldId))) + ":";
+                string owner = WorldBackupArchiveContract.Owner(manifest.WorldId);
                 string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
                 string name = "world-" + stamp + ".zip";
                 if (File.Exists(Path.Combine(dir, name)))
@@ -242,29 +241,84 @@ namespace SailwindCoop.Server
         private void Rotate(string dir, string newest, string owner, int keep)
         {
             RequireRegular(dir);
-            int retained = 1; // Never prune the archive just published, even after clock rollback.
-            foreach (var file in new DirectoryInfo(dir).EnumerateFiles("world-*.zip")
+            var candidates = new DirectoryInfo(dir).EnumerateFiles("world-*.zip")
                 .Where(f => f.Name != newest && (f.Attributes & FileAttributes.ReparsePoint) == 0)
-                .OrderByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal))
+                .OrderByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal)
+                .ToArray();
+            if (candidates.Length < keep) return;
+
+            var retained = new List<ZipArchive>();
+            try
             {
-                // A filename alone is not evidence that this server owns an archive.
-                try
+                // The new archive is never pruned, even after a clock rollback.
+                // Read-only handles keep our checked recovery points from being
+                // changed by a cooperating writer until the end of rotation.
+                string justPublished = Path.Combine(dir, newest);
+                RequireRegular(justPublished);
+                var fresh = ZipFile.OpenRead(justPublished);
+                retained.Add(fresh); // release it on a failed preflight too
+                RequireRecoveryPoint(fresh, owner, newest);
+                foreach (var file in candidates)
                 {
-                    using var archive = ZipFile.OpenRead(file.FullName);
-                    if (archive.Comment != owner + file.Name || archive.GetEntry("current.manifest") == null)
-                        continue;
-                }
-                catch (InvalidDataException) { continue; }
-                catch (IOException) { continue; }
-                if (++retained > keep)
-                {
+                    ZipArchive archive = null;
+                    bool owned = false, retire = false;
+                    long scannedLength = 0;
+                    DateTime scannedWrite = default;
+                    try
+                    {
+                        scannedLength = file.Length;
+                        scannedWrite = file.LastWriteTimeUtc;
+                        archive = ZipFile.OpenRead(file.FullName);
+                        if (archive.Comment != owner + file.Name) continue;
+                        owned = true;
+                        if (retained.Count < keep)
+                        {
+                            RequireRecoveryPoint(archive, owner, file.Name);
+                            retained.Add(archive);
+                            archive = null;
+                        }
+                        else
+                        {
+                            // Once the requested number of verified recovery points
+                            // is pinned, there is no need to decompress the remaining
+                            // older checkpoints. Still verify their ownership.
+                            var manifest = WorldBackupArchiveContract.ReadManifest(
+                                WorldBackupArchiveContract.ReadEntryTable(archive), out _);
+                            if (WorldBackupArchiveContract.Owner(manifest.WorldId) == owner)
+                                retire = true;
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidDataException ||
+                        ex is UnauthorizedAccessException || ex is ArgumentException || ex is InvalidOperationException)
+                    {
+                        if (owned) _error("Backup retained but not counted as recoverable: " + file.Name + ": " + ex.Message);
+                    }
+                    finally { archive?.Dispose(); }
+                    if (!retire) continue;
+
+                    // ZIP I/O above runs on the background worker outside the WAL
+                    // lock. Keep the existing live recovery gate around deletion.
                     lock (_host.WalTx.SyncRoot)
                     {
                         _host.WalTx.EnsureCommittedCutLocked();
-                        file.Delete();
+                        // Do not unlink a replacement that appeared while this
+                        // worker was reading the archive in the shared folder.
+                        file.Refresh();
+                        if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                            file.Length == scannedLength && file.LastWriteTimeUtc == scannedWrite)
+                            file.Delete();
                     }
                 }
             }
+            finally { foreach (var archive in retained) archive.Dispose(); }
+        }
+
+        private static void RequireRecoveryPoint(ZipArchive archive, string owner, string name)
+        {
+            if (archive.Comment != owner + name) throw new InvalidDataException("Backup owner changed.");
+            var point = WorldBackupArchiveContract.ReadRecoveryPoint(archive);
+            if (WorldBackupArchiveContract.Owner(point.Manifest.WorldId) != owner)
+                throw new InvalidDataException("Backup checkpoint belongs to a different world.");
         }
 
         public void Dispose() => _worker.GetAwaiter().GetResult();

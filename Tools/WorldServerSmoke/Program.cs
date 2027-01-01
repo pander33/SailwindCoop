@@ -235,6 +235,9 @@ internal static partial class Program
         Test("Unknown mods are reported, asked about or refused", () => TestUnknownModAdmission(tempRoot));
         Test("A pinned unknown mod does not lock the world", () => TestPinnedUnknownMod(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+        Test("Dedicated backup rotation preserves recoverable points with missing entries", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.MissingEntry));
+        Test("Dedicated backup rotation preserves recoverable points with modified payloads", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.ModifiedPayload));
+        Test("Dedicated backup rotation preserves recoverable points with mismatched manifest cuts", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.ManifestOperation));
         Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
         Test("Author port preflight matches WorldServer and preserves the source", () => TestMapAuthorPortCatalog(tempRoot));
         Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
@@ -726,6 +729,9 @@ internal static partial class Program
             if (args.Contains("--crew-backup-only"))
             {
                 Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+                Test("Dedicated backup rotation preserves recoverable points with missing entries", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.MissingEntry));
+                Test("Dedicated backup rotation preserves recoverable points with modified payloads", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.ModifiedPayload));
+                Test("Dedicated backup rotation preserves recoverable points with mismatched manifest cuts", () => TestBackupRotationKeepsVerifiedRecoveryPoints(tempRoot, BackupDamage.ManifestOperation));
                 Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
                 Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
                 return _failed == 0 ? 0 : 1;

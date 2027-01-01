@@ -405,7 +405,7 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
 | `MissionTimerMode` | string | `"WorldTime"` | Mission deadline clock mode: `"WorldTime"` (advances with world time), `"CrewOnlineTime"` (advances only while the crew is online), or `"NoDeadline"` (disables mission expiry). |
 | `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
-| `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
+| `BackupKeepCount` | int | `24` | Recovery points retained per world, minimum 1. Includes manual backups. Before pruning older archives, the server verifies the retained replacements' checkpoint contents and checksums. Unreadable or damaged archives may be left for manual inspection without counting toward the limit. |
 | `CrewMode` | string | `"solo_teams"` | `"solo_teams"` (players start solo and can create/join teams) or `"single_crew"` (all players share one crew). |
 | `SharedCrewWalletDefault` | bool | `false` | When `true`, puts the world in single-crew shared-wallet mode (mirrors `CrewMode = "single_crew"`). |
 | `SpawnPolicy` | string | `"player_choice"` | `"player_choice"` (new players choose their starting port) or `"server_region"` (new players spawn in `StartRegion`). |

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -58,61 +57,14 @@ namespace SailwindCoop.Server
                 throw new IOException("The archive must not be a link.");
 
             using var zip = ZipFile.OpenRead(archivePath);
-            var rows = WorldBackupArchiveContract.ReadEntryTable(zip);
-            if (!rows.TryGetValue("current.manifest", out var pointer))
-                throw new InvalidDataException("Invalid backup manifest.");
-            byte[] pointerBytes;
-            using (var stream = pointer.Open())
-            using (var buffer = new MemoryStream())
-            {
-                CopyExact(stream, buffer, pointer.Length);
-                pointerBytes = buffer.ToArray();
-            }
+            var recovery = WorldBackupArchiveContract.ReadRecoveryPoint(zip);
+            var manifest = recovery.Manifest;
+            string prefix = recovery.Prefix, template = recovery.Template;
+            var rows = recovery.Entries;
+            var atomic = recovery.Atomic;
 
-            // Server-generated manifests are flat. Bound parse depth before the
-            // shared serializer sees bytes supplied by an offline archive.
-            try
-            {
-                using var json = System.Text.Json.JsonDocument.Parse(pointerBytes,
-                    new System.Text.Json.JsonDocumentOptions { MaxDepth = 2 });
-                if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ||
-                    json.RootElement.EnumerateObject().Any(p => p.Value.ValueKind ==
-                        System.Text.Json.JsonValueKind.Object || p.Value.ValueKind == System.Text.Json.JsonValueKind.Array))
-                    throw new InvalidDataException("Invalid backup manifest shape.");
-            }
-            catch (System.Text.Json.JsonException ex) { throw new InvalidDataException("Invalid backup manifest JSON.", ex); }
-            var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(pointerBytes));
-            if (manifest == null || manifest.Generation <= 0 || string.IsNullOrWhiteSpace(manifest.WorldId))
-                throw new InvalidDataException("Invalid backup checkpoint identity.");
-            AdminLabFence.RequireOrdinary(manifest.RequiredDurableFeatures);
-            // Legacy checkpoint loading permits optional hashes for old worlds. This
-            // restore format is produced only by the current backup writer; do not
-            // silently discard packed sidecars or skip verification of any payload.
-            if (!IsSha256(manifest.WorldStateSha256) || !IsSha256(manifest.ProfilesSha256) ||
-                !IsSha256(manifest.MarketsSha256) || !IsSha256(manifest.SidecarsSha256) ||
-                !IsSha256(manifest.TemplateSha256))
-                throw new InvalidDataException("Backup manifest is missing a valid checkpoint checksum.");
-            string prefix = "generations/" + manifest.Generation.ToString("D6", CultureInfo.InvariantCulture) + "/";
-            string template = rows.ContainsKey(CheckpointWriter.Pro6TemplateName)
-                ? CheckpointWriter.Pro6TemplateName : "template.save";
-            var required = new HashSet<string>(StringComparer.Ordinal)
-            {
-                "current.manifest", template, prefix + "manifest.json", prefix + "world-state.bin",
-                prefix + "profiles.bin", prefix + "markets.bin", prefix + "sidecars/sidecars.pack",
-            };
-            var permitted = new HashSet<string>(required, StringComparer.Ordinal)
-            {
-                CheckpointWriter.DurableCommandArchiveMarker, WorldContentCatalog.FileName,
-                CargoTradeCatalog.FileName, CargoCarrierFeeCatalog.FileName,
-            };
-            bool hasAtomicCatalog = AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures);
-            if ((!hasAtomicCatalog && rows.Keys.Any(name => !permitted.Contains(name))) ||
-                required.Any(name => !rows.ContainsKey(name)) ||
-                rows[prefix + "manifest.json"].Length != pointerBytes.Length)
-                throw new InvalidDataException("Unexpected or missing backup entry.");
-
-            // Copy only fixed checkpoint names until the verified generation
-            // sidecar identifies the exact, bounded content entries to extract.
+            // The common archive preflight verified every name and its payload
+            // against the checkpoint and its pins, before creating anything.
             string stage = Path.Combine(parent, ".crew-restore-" + Guid.NewGuid().ToString("N"));
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(stage);
             else Directory.CreateDirectory(stage, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -129,29 +81,8 @@ namespace SailwindCoop.Server
                     CopyExact(input, output, entry.Length);
                     output.Flush(true);
                 }
-                AtomicCatalogCheckpoint atomic = null;
-                string sidecarPack = prefix + "sidecars/sidecars.pack";
-                if (hasAtomicCatalog)
-                {
-                    // Establish the exact additional names using only the verified
-                    // sidecar pack, before writing any other generation entries.
-                    Extract(sidecarPack, rows[sidecarPack]);
-                    var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(stage, manifest);
-                    atomic = AtomicCatalogCheckpoint.Read(manifest.RequiredDurableFeatures, sidecars);
-                    if (rows.Keys.Any(name => !permitted.Contains(name) &&
-                        !atomic.References.Any(r => r.RelativePath == name)))
-                        throw new InvalidDataException("Unexpected backup entry.");
-                    foreach (var reference in atomic.References)
-                    {
-                        string name = reference.RelativePath;
-                        if (!rows.TryGetValue(name, out var entry) || entry.Length > AtomicCatalogManifestV1.MaxEncodedBytes)
-                            throw new InvalidDataException("Missing or oversized checkpoint atomic catalog: " + name);
-                        Extract(name, entry);
-                    }
-                }
-                foreach (var name in permitted)
-                    if ((!hasAtomicCatalog || name != sidecarPack) && rows.TryGetValue(name, out var entry)) Extract(name, entry);
-                if (!File.ReadAllBytes(Path.Combine(stage, prefix + "manifest.json")).SequenceEqual(pointerBytes) ||
+                foreach (var row in rows) Extract(row.Key, row.Value);
+                if (!File.ReadAllBytes(Path.Combine(stage, prefix + "manifest.json")).SequenceEqual(recovery.PointerBytes) ||
                     !CheckpointWriter.TryLoadCurrentValidReadOnly(stage, out var db, out var savedReceipts, out var verified) ||
                     db.WorldId != manifest.WorldId || db.WorldEpoch == 0 ||
                     db.LastOperationId != manifest.LastOperationId || db.ServerTick != manifest.ServerTick ||
@@ -206,8 +137,6 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static bool IsSha256(string value) =>
-            value?.Length == 64 && value.All(Uri.IsHexDigit);
         private static void CopyExact(Stream input, Stream output, long size)
         {
             var buf = new byte[65536];
