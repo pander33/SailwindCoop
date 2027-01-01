@@ -274,6 +274,12 @@ internal static partial class Program
         Test("Virtual Crew BTB: guest native sale survives checkpoint before wallet", () => TestGuestCrewSaleCheckpoint(tempRoot));
         Test("Virtual Crew BTB: abandoned guest sale permits ordinary sale after rejoin", () => TestGuestCrewSaleAfterReconnect(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
+        Test("Trade settlement: bounded evidence preserves a pending purchase", () => TestTradeEvidenceSaturation(tempRoot));
+        Test("Trade settlement: all pending evidence retires a purchase before eviction", () => TestAllPendingTradeEvidenceCap(tempRoot));
+        Test("Trade settlement: hand return and late rejected/accepted requests", () => TestSaleReturnAndLateRejectedReceipt(tempRoot));
+        Test("Trade settlement: missing support retains the exact recovery preimage", () => TestSaleReturnWithoutSupportKeepsEvidence(tempRoot));
+        Test("Trade settlement: refused and expired sales restore their live item", () => TestRejectedSaleRestoresLiveItem(tempRoot));
+        Test("Trade settlement: ModWorldOperation cannot consume or update an unpaid source", () => TestUnpaidModWorldOperationFence(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
         Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));

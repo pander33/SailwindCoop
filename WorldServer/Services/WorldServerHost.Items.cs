@@ -896,7 +896,7 @@ namespace SailwindCoop.WorldServer
                 rec.Placement != ItemPlacementKind.Container)
             {
                 rec.UnpaidPurchase = sp.WalletTrade;
-                ObserveTradeItem(stateBubble, iid, sale: false, wallNowMs);
+                if (!ObserveTradeItem(stateBubble, iid, sale: false, wallNowMs)) return false;
             }
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
                 ForgetPublicHandSample(previousHand, iid);
@@ -1000,9 +1000,9 @@ namespace SailwindCoop.WorldServer
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.TombstoneReason = "BubbleDespawn";
                     rec.LifecycleRevision++;
-                    if (sellable) ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs, guestSale);
+                    if (sellable && !ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs, guestSale)) return false;
                 }
-                ModCompat?.RemoveCompatItemDetails(iid);
+                if (rec.BeforeSale == null) ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
                 {
                     ItemId = iid,

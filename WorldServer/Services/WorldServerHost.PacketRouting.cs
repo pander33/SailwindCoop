@@ -906,7 +906,7 @@ namespace SailwindCoop.WorldServer
                             if (dsoMsg.Kind == (byte)NetObjKind.Item && dsoMsg.InstanceId > 0)
                                 MarkFormerLeaderItemChanged((uint)dsoMsg.InstanceId);
                         }
-                        else if (type == MsgType.TradeSaleReceipt && _guestSales.Count != 0)
+                        else if (type == MsgType.TradeSaleReceipt)
                         {
                             var receiptReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (Protocol.ReadBody(type, receiptReader) is TradeSaleReceiptMsg tradeReceipt &&

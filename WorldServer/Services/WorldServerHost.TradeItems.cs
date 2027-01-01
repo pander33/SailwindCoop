@@ -107,9 +107,18 @@ namespace SailwindCoop.WorldServer
             t.Until >= now || (KeepGuestEvidence(t) && ReferenceEquals(t.Guest.Seller,session) &&
                 t.Guest.Batch == payment.TradeId);
 
-        internal void RetireGuestSaleEvidence(WorldClientSession session, Guid trade)
+        internal void RetireRejectedSale(WorldClientSession session, WalletDeltaMsg payment, long now)
         {
-            _tradeItems.RemoveAll(t=>t.Guest!=null && ReferenceEquals(t.Guest.Seller,session) && t.Guest.Batch==trade);
+            if (session == null || payment?.TradeItems == null || !payment.Sale) return;
+            foreach (var t in _tradeItems.ToArray())
+            {
+                if (!t.Sale || t.Busy || t.Row.BeforeSale == null ||
+                    Array.IndexOf(payment.TradeItems, t.Row.ItemId) < 0 ||
+                    !SaleEvidenceValid(t, session, payment, now) ||
+                    (t.Guest != null && !ReferenceEquals(t.Guest.Seller, session)) ||
+                    !IsPlayerEligibleForTradeItem(session, t, t.Row)) continue;
+                RetireTradeEvidence(t);
+            }
         }
 
         private void RetireGuestSale(ActiveBubble bubble, Guid batch)
@@ -120,25 +129,149 @@ namespace SailwindCoop.WorldServer
                     pair.Value.Epoch == bubble.BubbleEpoch && pair.Value.Leader == bubble.LeaderNetId)
                     (done ?? (done = new List<uint>())).Add(pair.Key);
             if (done != null) foreach (uint id in done) _guestSales.Remove(id);
+            foreach (var trade in _tradeItems.ToArray())
+                if (trade.Sale && !trade.Busy && trade.Guest != null && trade.Guest.Batch == batch &&
+                    trade.Guest.Bubble == bubble.BubbleId && trade.Guest.Epoch == bubble.BubbleEpoch &&
+                    trade.Guest.Leader == bubble.LeaderNetId)
+                    RetireTradeEvidence(trade);
         }
         // A rejection has no WAL mutation. Keep recent terminal outcomes across
         // reconnects so another sequence number cannot retry a rejected payment.
         private readonly Queue<KeyValuePair<Guid, Guid>> _rejectedTrades = new Queue<KeyValuePair<Guid, Guid>>();
 
-        internal void RememberRejectedTrade(Guid player, Guid trade)
+        internal bool RememberRejectedTrade(Guid player, Guid trade)
         {
             var key = new KeyValuePair<Guid, Guid>(player, trade);
-            if (_rejectedTrades.Contains(key)) return;
+            if (_rejectedTrades.Contains(key)) return false;
             if (_rejectedTrades.Count >= 2048) _rejectedTrades.Dequeue();
             _rejectedTrades.Enqueue(key);
+            return true;
+        }
+
+        // All retirement paths (expiry, pressure and terminal refusal) settle the
+        // live provisional row before forgetting its evidence. Ordinary observations
+        // without a pending wallet leg are disposable, but a pending one is not.
+        private bool IsUnsettledTrade(TradeItem evidence) =>
+            evidence?.Row != null && Database.Items.TryGetValue(evidence.Row.ItemId, out var current) &&
+            ReferenceEquals(current, evidence.Row) && (evidence.Sale
+                ? current.Placement == ItemPlacementKind.Tombstone && current.BeforeSale != null &&
+                    ReferenceEquals(current.BeforeSale, evidence.Observed.BeforeSale)
+                : current.UnpaidPurchase);
+
+        private void RetireTradeEvidence(TradeItem evidence)
+        {
+            if (evidence == null || evidence.Busy) return;
+            _tradeItems.Remove(evidence);
+            if (!IsUnsettledTrade(evidence)) return;
+            if (evidence.Sale) RestoreUnpaidSale(evidence);
+            else RetireUnpaidPurchaseRow(evidence.Row);
+        }
+
+        private void RestoreUnpaidSale(TradeItem evidence)
+        {
+            // BeforeSale is a server-owned preimage, not the actor's current position.
+            // A successful payment clears it. A later replacement cannot name it.
+            var removed = evidence.Row;
+            var restored = removed.BeforeSale.Clone();
+            restored.BeforeSale = null;
+            // A rapid resale can be refused after its original purchase was paid;
+            // the live buy flag, not the old preimage's flag, records that commit.
+            restored.UnpaidPurchase = removed.UnpaidPurchase;
+            uint revision = Math.Max(removed.ItemRevision, restored.ItemRevision);
+            uint lifecycle = Math.Max(removed.LifecycleRevision, restored.LifecycleRevision);
+            restored.ItemRevision = revision == uint.MaxValue ? revision : revision + 1;
+            restored.LifecycleRevision = lifecycle == uint.MaxValue ? lifecycle : lifecycle + 1;
+            restored.LastLoosePose = default;
+            restored.TombstoneReason = "";
+
+            // Native hands cannot be reinserted by a server baseline: a player may
+            // have picked up something else or left. Use the same safe support
+            // recovery as disconnect. Never reattach to a retired parent/vessel.
+            bool missingParent = restored.ParentItemId != 0 &&
+                (!Database.Items.TryGetValue(restored.ParentItemId, out var parent) || parent == null ||
+                    parent.Placement == ItemPlacementKind.Tombstone);
+            bool missingVessel = restored.VesselId == Guid.Empty
+                ? restored.Placement == ItemPlacementKind.VesselDeck
+                : !Database.Vessels.TryGetValue(restored.VesselId, out var vessel) || vessel == null || vessel.IsStored;
+            if (missingParent || missingVessel || !IsReasonablePos(restored.LocalPos) ||
+                restored.Placement == ItemPlacementKind.PlayerHand || restored.Placement == ItemPlacementKind.PlayerBelt)
+            {
+                // Do not guess a new position if both the last confirmed support
+                // and the holder's live shore support are gone. Keep the preimage
+                // for committed snapshot recovery, not an eligible sale receipt.
+                if (!TrySelectSaleReturnSupport(restored))
+                {
+                    removed.TombstoneReason = "TradeReturnPending";
+                    EmitLog("Trade return awaiting recovery for item #" + restored.ItemId + "; no confirmed support.");
+                    return;
+                }
+                if (HasNonWorldSceneMetadata(restored.LastConfirmedSceneKey))
+                    restored.LastConfirmedSceneKey = "";
+                foreach (var player in Database.Players.Values)
+                    for (int i = 0; i < player.BeltItemIds.Length; ++i)
+                        if (player.BeltItemIds[i] == restored.ItemId) player.BeltItemIds[i] = 0;
+                restored.NativeSocket = NativeSocketKind.None;
+                restored.NativeWall = default;
+                Database.RestoreHandPlacement(restored);
+            }
+            Database.Items[restored.ItemId] = restored;
+            removed.BeforeSale = null;
+            // The buyer's original unsettled debit remains valid if a rapid
+            // resale was refused. Repoint that observation to the restored row;
+            // never preserve a sale observation for the newly live item.
+            foreach (var buy in _tradeItems)
+                if (!buy.Sale && ReferenceEquals(buy.Row, removed))
+                {
+                    buy.Row = restored;
+                    buy.Observed = restored.Clone();
+                }
+            _tradeItems.RemoveAll(t => t.Sale && ReferenceEquals(t.Row, removed));
+
+            // Some peers that saw the speculative removal may have since left
+            // this scope. The next scoped baseline must explicitly revive them.
+            foreach (var peer in _sessionsById.Values)
+                if (peer.Stage == PeerJoinStage.Playing &&
+                    (peer.Routing.BubbleId == evidence.Bubble ||
+                     evidence.EligiblePlayers?.Contains(peer.PlayerId) == true ||
+                     peer.ScopedJoinItems?.Contains(restored.ItemId) == true))
+                    MarkPeerEvictedLiveItem(peer, restored.ItemId);
+            Database.Vessels.TryGetValue(restored.VesselId, out var support);
+            var spawn = BuildDirectItemSpawnMsg(restored, support);
+            spawn.Tick = Database.ServerTick;
+            PublishScopedPluginItemSpawn(restored, support, spawn);
+        }
+
+        private bool TrySelectSaleReturnSupport(ItemRecord item)
+        {
+            if (IsReasonablePos(item.LastConfirmedPos))
+            {
+                if (item.LastConfirmedKind == SupportAnchorKind.Shore) return true;
+                if (item.LastConfirmedKind == SupportAnchorKind.Vessel &&
+                    Database.Vessels.TryGetValue(item.LastConfirmedVesselId, out var ship) && ship != null &&
+                    (!ship.IsStored || IsFinite(ship.Rot) && IsReasonablePos(ship.RealPos +
+                        WorldPortCatalog.NormalizeOrIdentity(ship.Rot) * item.LastConfirmedPos))) return true;
+            }
+            if (item.HolderPlayerId == Guid.Empty ||
+                !Database.Players.TryGetValue(item.HolderPlayerId, out var holder) || holder == null ||
+                holder.SupportKind != SupportAnchorKind.Shore || !IsReasonablePos(holder.SupportPos)) return false;
+            item.LastConfirmedKind = SupportAnchorKind.Shore;
+            item.LastConfirmedVesselId = Guid.Empty;
+            item.LastConfirmedSceneKey = "";
+            item.LastConfirmedPos = holder.SupportPos;
+            item.LastConfirmedRot = WorldPortCatalog.NormalizeOrIdentity(holder.SupportRot);
+            return true;
         }
 
         private void RetireUnpaidPurchaseRow(ItemRecord row)
         {
-            if (row == null || !row.UnpaidPurchase) return;
+            if (row == null || !row.UnpaidPurchase || !Database.Items.TryGetValue(row.ItemId, out var live) ||
+                !ReferenceEquals(live, row)) return;
             uint id = row.ItemId;
             row.UnpaidPurchase = false;
             row.BeforeSale = null;
+            row.TombstoneReason = "TradeRejected";
+            _tradeItems.RemoveAll(t => ReferenceEquals(t.Row, row));
+            ModCompat?.RemoveCompatItemDetails(id);
             if (row.Placement != ItemPlacementKind.Tombstone)
             {
                 var recipients = new List<WorldClientSession>();
@@ -162,13 +295,11 @@ namespace SailwindCoop.WorldServer
                 }
                 ForgetPublicHandSample(row.HolderPlayerId, id);
                 row.Placement = ItemPlacementKind.Tombstone;
-                row.TombstoneReason = "TradeRejected";
-                row.LifecycleRevision++;
+                if (row.LifecycleRevision != uint.MaxValue) row.LifecycleRevision++;
                 var despawn = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)id) };
                 for (int i = 0; i < recipients.Count; i++)
                     SendItemMessageToPeer(recipients[i], despawn, null);
             }
-            _tradeItems.RemoveAll(t => t.Row == row);
         }
 
         // Only the eligible buyer's failed debit (or an expired buy evidence sweep)
@@ -188,23 +319,16 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs, GuestSale guest = null)
+        private const int OrdinaryTradeEvidenceLimit = 2048;
+
+        // False means the incoming speculative lifecycle itself was retired and
+        // must not be relayed after its corrective server projection.
+        private bool ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs, GuestSale guest = null)
         {
-            SweepExpiredUnpaidPurchases(wallNowMs);
-            _tradeItems.RemoveAll(t => (t.Until < wallNowMs && !KeepGuestEvidence(t)) || (t.Row.ItemId == id && t.Sale == sale));
-            // Keep the ordinary evidence budget independent of the bounded
-            // pending guest sale context (at most another 2048 rows).
-            if (_tradeItems.Count >= 2048)
-            {
-                int ordinary = 0, oldest = -1;
-                for (int i = 0; i < _tradeItems.Count; i++)
-                    if (!KeepGuestEvidence(_tradeItems[i]))
-                    {
-                        if (oldest < 0) oldest = i;
-                        ordinary++;
-                    }
-                if (ordinary >= 2048 && oldest >= 0) _tradeItems.RemoveAt(oldest);
-            }
+            SweepExpiredTradeEvidence(wallNowMs);
+            if (!Database.Items.TryGetValue(id, out var row)) return false;
+            if (sale && row.TombstoneReason == "TradeRejected") return true; // its unpaid buy was retired
+            _tradeItems.RemoveAll(t => !t.Busy && t.Row.ItemId == id && t.Sale == sale);
             var eligible = new HashSet<Guid>();
             if (bubble != null)
             {
@@ -213,25 +337,53 @@ namespace SailwindCoop.WorldServer
                         member.PlayerId != Guid.Empty)
                         eligible.Add(member.PlayerId);
             }
-            _tradeItems.Add(new TradeItem
+            var entry = new TradeItem
             {
-                Row = Database.Items[id], Observed = Database.Items[id].Clone(),
+                Row = row, Observed = row.Clone(),
                 Bubble = bubble != null ? bubble.BubbleId : 0u, EligiblePlayers = eligible,
                 Sale = sale, Until = wallNowMs + 30000, Guest = guest
-            });
+            };
+            // Keep the separate, exact same-session guest-sale lifetime unchanged.
+            if (!KeepGuestEvidence(entry) && _tradeItems.Count >= OrdinaryTradeEvidenceLimit)
+            {
+                int ordinary = 0;
+                TradeItem disposable = null, unsettled = null;
+                foreach (var existing in _tradeItems)
+                {
+                    if (KeepGuestEvidence(existing)) continue;
+                    ++ordinary;
+                    if (existing.Busy) continue;
+                    if (!IsUnsettledTrade(existing)) disposable ??= existing;
+                    else unsettled ??= existing;
+                }
+                if (ordinary >= OrdinaryTradeEvidenceLimit)
+                {
+                    var oldest = disposable ?? unsettled;
+                    if (oldest == null)
+                    {
+                        // Only possible on reentrant settlement while every slot
+                        // is held. Do not sever their evidence or leak the new row.
+                        bool provisional = IsUnsettledTrade(entry);
+                        RetireTradeEvidence(entry);
+                        return !provisional;
+                    }
+                    RetireTradeEvidence(oldest);
+                    if (row.TombstoneReason == "TradeRejected") return true;
+                }
+            }
+            _tradeItems.Add(entry);
+            return true;
         }
 
-        private void SweepExpiredUnpaidPurchases(long now)
+        private void SweepExpiredTradeEvidence(long now)
         {
-            List<ItemRecord> expired = null;
-            for (int i = 0; i < _tradeItems.Count; i++)
-            {
-                var t = _tradeItems[i];
-                if (!t.Sale && !t.Busy && t.Until < now && t.Row != null && t.Row.UnpaidPurchase)
-                    (expired ?? (expired = new List<ItemRecord>())).Add(t.Row);
-            }
+            List<TradeItem> expired = null;
+            foreach (var evidence in _tradeItems)
+                if (!evidence.Busy && evidence.Until < now && !KeepGuestEvidence(evidence))
+                    (expired ?? (expired = new List<TradeItem>())).Add(evidence);
             if (expired != null)
-                for (int i = 0; i < expired.Count; i++) RetireUnpaidPurchaseRow(expired[i]);
+                foreach (var evidence in expired)
+                    if (_tradeItems.Contains(evidence)) RetireTradeEvidence(evidence);
         }
 
         private bool IsPlayerEligibleForTradeItem(WorldClientSession session, TradeItem evidence, ItemRecord row)
@@ -293,7 +445,11 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var row in rows)
                     _tradeItems.RemoveAll(t => t.Row == row && (payment.Sale || !t.Sale));
-                if (payment.Sale) NoteItemsSold(rows, session);
+                if (payment.Sale)
+                {
+                    foreach (var row in rows) ModCompat?.RemoveCompatItemDetails(row.ItemId);
+                    NoteItemsSold(rows, session);
+                }
             }
             else if (!payment.Sale)
                 retireUnpaid = true;
@@ -307,11 +463,8 @@ namespace SailwindCoop.WorldServer
         private void PumpTradePayments()
         {
             long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            SweepExpiredUnpaidPurchases(utc);
+            SweepExpiredTradeEvidence(utc);
             SweepGuestSales();
-            // The original marker lives only as long as its exact seller session
-            // and tombstone. Other existing evidence keeps its old expiry rules.
-            _tradeItems.RemoveAll(t=>t.Guest!=null && !KeepGuestEvidence(t) && t.Until < utc);
             List<WorldClientSession> waiting = null;
             foreach (var session in _sessionsById.Values)
                 if (session.Stage == PeerJoinStage.Playing && session.PendingWalletDeltas.Count != 0)

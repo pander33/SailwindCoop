@@ -243,6 +243,63 @@ internal static partial class Program
         finally {host.Dispose();}
     }
 
+    private static void TestUnpaidModWorldOperationFence(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "v5-trade-pending-fence", Port = 0, UseRealStarterWorld = false,
+            ShareMods = false, DurableCommandWorld = true, DurableNativeConsumptionV1 = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams, CheckpointIntervalSeconds = 600 };
+        var player = IdentityCrypto.GenerateIdentity();
+        var mod = MakeModRec("examples.sailwind.openworld", ModRequirementPolicy.ClientOptional);
+        mod.Flags |= Wire.RegistrationFlag | ModScopeWire.ScopeAwareRegistration;
+        var transport = new ModApiSmokeTransport();
+        using var host = V5Host(root, transport, null, cfg);
+        uint net = AuthenticateModClient(host, transport, 20, player, "OpenSailor", new[] { mod },
+            out var rejected, gameVersion: "1.0.5", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1,
+            nativeDomains: NativeDomainContract.Meals);
+        Assert(net != 0 && !rejected, "signed mod client admitted");
+        var actor = host.Database.Players[player.PlayerId];
+        actor.Currencies[0] = 1000;
+        actor.SupportKind = SupportAnchorKind.Shore;
+        actor.SupportPos = Vector3.zero;
+        host.StepClustering(600000L, forceRun: true);
+        uint epoch = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(net)).BubbleEpoch;
+        const uint source = 910;
+        host.Database.Items[source] = new ItemRecord { ItemId = source, PrefabIndex = 89,
+            Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = player.PlayerId, UnpaidPurchase = true };
+        Wire.Request Intent(bool update) => new Wire.Request
+        {
+            Id = Guid.NewGuid(), BubbleEpoch = epoch,
+            Consumed = update ? Array.Empty<Wire.Item>() : new[] { new Wire.Item { Id = source, Revision = 1 } },
+            Updated = update ? new[] { new Wire.Item { Id = source, Revision = 1, Amount = 0.5f } } : Array.Empty<Wire.Item>(),
+            Created = new[] { new Wire.Spawn { PrefabIndex = 82, Pos = Vector3.zero, Rot = Quaternion.identity, Amount = 1 } },
+        };
+        foreach (bool update in new[] { false, true })
+        {
+            var before = host.Database.Items[source];
+            uint next = host.Database.NextItemId;
+            var count = host.Database.Items.Count;
+            var denied = ExchangeWorldOperation(host, transport, 20, net, mod.ModId, Intent(update));
+            Assert(denied.Status == OperationReceiptStatus.Rejected && denied.Created.Length == 0 &&
+                ReferenceEquals(before, host.Database.Items[source]) && before.UnpaidPurchase &&
+                before.Placement == ItemPlacementKind.PlayerHand && before.Amount == 1 &&
+                host.Database.Items.Count == count && host.Database.NextItemId == next && actor.Currencies[0] == 1000,
+                "the provisional purchase cannot be transformed, charged or spawn an output");
+        }
+        // A terminal rejection is tied to its ID; payment permits a fresh request.
+        host.Database.Items[source].UnpaidPurchase = false;
+        var heldSource = host.Database.Items[source];
+        heldSource.BeforeSale = heldSource.Clone();
+        var saleDenied = ExchangeWorldOperation(host, transport, 20, net, mod.ModId, Intent(false));
+        Assert(saleDenied.Status == OperationReceiptStatus.Rejected && saleDenied.Created.Length == 0 &&
+            ReferenceEquals(heldSource, host.Database.Items[source]),
+            "the unresolved sale preimage also prevents compound transformations");
+        heldSource.BeforeSale = null;
+        var applied = ExchangeWorldOperation(host, transport, 20, net, mod.ModId, Intent(false));
+        Assert(applied.Durable && applied.Status == OperationReceiptStatus.Applied && applied.Created.Length == 1 &&
+            host.Database.Items[source].Placement == ItemPlacementKind.Tombstone,
+            "the identical paid source supports an ordinary compound operation");
+    }
+
     private static void ExerciseOpenWorldClientOperations(string root)
     {
         var cfg = new ServerConfig { WorldId="v5-open-world-ops", WorldName="OpenWorldOps", Port=0, UseRealStarterWorld=false,

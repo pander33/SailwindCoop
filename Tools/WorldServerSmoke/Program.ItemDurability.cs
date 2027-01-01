@@ -30,6 +30,205 @@ internal static partial class Program
                 TestIndependentRemoval(root, owned, order);
     }
 
+    private static void TestTradeEvidenceSaturation(string root)
+    {
+        CrashDurabilityWorld(root, "trade-evidence-cap", w =>
+        {
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            ItemRecord pending = w.Host.Database.Items[4300];
+            Assert(pending.UnpaidPurchase, "the native spawn precedes the debit");
+            var observe = typeof(WorldServerHost).GetMethod("ObserveTradeItem",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var bubble = w.Host.Clusterer.CurrentBubbles.Values.Single();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            // The first unresolved purchase is older than a full burst of ordinary observations.
+            for (uint id = 10000; id < 12048; ++id)
+            {
+                w.Host.Database.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 55,
+                    Placement = ItemPlacementKind.Tombstone, LifecycleRevision = 2 };
+                observe.Invoke(w.Host, new object[] { bubble, id, true, now, null });
+            }
+            w.Pay(w.Follower, 1, -2, 4300);
+            Assert(!pending.UnpaidPurchase && pending.Placement == ItemPlacementKind.VesselDeck,
+                "disposable sale observations cannot evict an outstanding purchase");
+        }, h => Assert(h.Database.Items[4300].Placement == ItemPlacementKind.VesselDeck,
+            "a paid purchase under pressure survives the checkpoint"));
+    }
+
+    private static void TestAllPendingTradeEvidenceCap(string root)
+    {
+        CrashDurabilityWorld(root, "trade-evidence-all-pending", w =>
+        {
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            var pending = w.Host.Database.Items[4300];
+            var observe = typeof(WorldServerHost).GetMethod("ObserveTradeItem",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var evidence = (System.Collections.IList)typeof(WorldServerHost).GetField("_tradeItems",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(w.Host);
+            var bubble = w.Host.Clusterer.CurrentBubbles.Values.Single();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            for (uint id = 10000; id < 12048; ++id)
+            {
+                w.Host.Database.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 55,
+                    Placement = ItemPlacementKind.WorldShore, UnpaidPurchase = true };
+                observe.Invoke(w.Host, new object[] { bubble, id, false, now, null });
+            }
+            Assert(evidence.Count == 2048 && !pending.UnpaidPurchase &&
+                pending.Placement == ItemPlacementKind.Tombstone && pending.TombstoneReason == "TradeRejected",
+                "a completely full pending set retires its oldest unpaid purchase, not just its evidence");
+            w.Wait(() => w.Follower.ReceivedAll.OfType<DespawnObjectMsg>().Any(s => s.InstanceId == 4300));
+            Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId, out var session), "the buyer is current");
+            int balance = DurableMoney(w.Host, w.FollowerId);
+            var delayed = new WalletDeltaMsg { Seq = 1, Delta = new[] { -2, 0, 0, 0 }, TradeId = Guid.NewGuid(),
+                TradeItems = new uint[] { 4300 }, Sale = false };
+            Assert(!w.Host.TryCompleteTrade(session, delayed, now, out bool applied, out _) &&
+                !applied && DurableMoney(w.Host, w.FollowerId) == balance,
+                "the retired purchase cannot later debit a wallet or reappear");
+        }, _ => { });
+    }
+
+    private static void TestSaleReturnAndLateRejectedReceipt(string root)
+    {
+        Guid seller = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "trade-retry-after-return", w =>
+        {
+            seller = w.FollowerId;
+            balance = DurableMoney(w.Host, seller);
+            w.Spawn(4300, w.Follower, purchased: true);
+            var row = w.Host.Database.Items[4300];
+            // A native sale of a held object must not force a new object back
+            // into a possibly occupied hand. Its last confirmed deck is known.
+            row.Placement = ItemPlacementKind.PlayerHand;
+            row.HolderPlayerId = seller;
+            row.LastConfirmedKind = SupportAnchorKind.Vessel;
+            row.LastConfirmedVesselId = row.VesselId;
+            row.LastConfirmedPos = row.LocalPos;
+            row.LastConfirmedRot = row.LocalRot;
+            w.Remove(4300, trade: true);
+            WalletDeltaMsg rejected;
+            using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind == (ushort)WalOpKind.WalletDelta)
+                    ev.Verdict = PluginHookVerdict.Deny("test refused held sale");
+            }))
+            {
+                rejected = w.SendTrade(w.Follower, 1, 5, 4300);
+                w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 1));
+            }
+            var restored = w.Host.Database.Items[4300];
+            Assert(restored.Placement == ItemPlacementKind.VesselDeck && restored.HolderPlayerId == Guid.Empty &&
+                restored.VesselId == row.LastConfirmedVesselId && restored.LocalPos.Equals(row.LastConfirmedPos),
+                "refused sale of a held item returns to its known deck rather than a stale hand");
+            w.Wait(() => w.Follower.ReceivedAll.OfType<SpawnObjectMsg>().Any(s =>
+                s.InstanceId == 4300 && s.IsSnapshot && s.IsBaselineItem && s.Revision == restored.ItemRevision));
+            w.Remove(4300, trade: true);
+            rejected.Seq = 2;
+            w.Follower.Send(rejected);
+            w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 2));
+            Assert(w.Gone(4300) && w.Host.Database.Items[4300].BeforeSale != null &&
+                DurableMoney(w.Host, seller) == balance,
+                "a previously rejected receipt does not restore or credit another sale of the same identity");
+            var paid = w.SendTrade(w.Follower, 3, 5, 4300);
+            w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 3));
+            Assert(DurableMoney(w.Host, seller) == balance + 5 && w.Host.Database.Items[4300].BeforeSale == null,
+                "a fresh sale may commit once");
+            paid.Seq = 4;
+            w.Follower.Send(paid);
+            w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 4));
+            Assert(DurableMoney(w.Host, seller) == balance + 5 && w.Gone(4300), "repeated paid receipt never duplicates proceeds or restores its cargo");
+        }, h => Assert(DurableMoney(h, seller) == balance + 5 && h.Database.Items[4300].Placement == ItemPlacementKind.Tombstone,
+            "a newly committed sale persists once after a refused one"));
+    }
+
+    private static void TestSaleReturnWithoutSupportKeepsEvidence(string root)
+    {
+        CrashDurabilityWorld(root, "trade-return-missing-support", w =>
+        {
+            w.Spawn(4300, w.Follower, purchased: true);
+            w.Remove(4300, trade: true);
+            var row = w.Host.Database.Items[4300];
+            // Model a no-longer-resolvable vessel in the preimage. Never invent
+            // a new player's hand or a coordinate for the returned item.
+            row.BeforeSale.VesselId = Guid.NewGuid();
+            row.BeforeSale.LastConfirmedKind = SupportAnchorKind.Vessel;
+            row.BeforeSale.LastConfirmedVesselId = row.BeforeSale.VesselId;
+            var exact = row.BeforeSale;
+            int balance = DurableMoney(w.Host, w.FollowerId);
+            using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind == (ushort)WalOpKind.WalletDelta)
+                    ev.Verdict = PluginHookVerdict.Deny("test refused sale without support");
+            }))
+            {
+                w.SendTrade(w.Follower, 1, 5, 4300);
+                w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 1));
+            }
+            Assert(ReferenceEquals(w.Host.Database.Items[4300], row) && row.Placement == ItemPlacementKind.Tombstone &&
+                row.TombstoneReason == "TradeReturnPending" && ReferenceEquals(row.BeforeSale, exact) &&
+                DurableMoney(w.Host, w.FollowerId) == balance,
+                "without confirmed support the precise preimage is retained for recovery, not credited or misplaced");
+            Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId, out var session), "the seller is current");
+            var late = new WalletDeltaMsg { Seq = 2, Delta = new[] { 5, 0, 0, 0 }, TradeId = Guid.NewGuid(),
+                TradeItems = new uint[] { 4300 }, Sale = true };
+            Assert(!w.Host.TryCompleteTrade(session, late, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out bool paid, out _) &&
+                !paid && DurableMoney(w.Host, w.FollowerId) == balance, "retained recovery evidence is not a new sale");
+        }, _ => { });
+    }
+
+    private static void TestRejectedSaleRestoresLiveItem(string root)
+    {
+        foreach (bool expire in new[] { false, true })
+        {
+            Guid seller = Guid.Empty;
+            int balance = 0;
+            CrashDurabilityWorld(root, "trade-restore-live-" + expire, w =>
+            {
+                seller = w.FollowerId;
+                balance = DurableMoney(w.Host, seller);
+                w.Spawn(4300, w.Follower, purchased: true, amount: 0.8f);
+                var original = w.Host.Database.Items[4300].Clone();
+                w.Remove(4300, trade: true);
+                var gone = w.Host.Database.Items[4300];
+                Assert(gone.BeforeSale != null, "sale still awaits its wallet commit");
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (expire)
+                {
+                    var observe = typeof(WorldServerHost).GetMethod("ObserveTradeItem",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    w.Host.Database.Items[9900] = new ItemRecord { ItemId = 9900, PrefabIndex = 55,
+                        Placement = ItemPlacementKind.Tombstone };
+                    observe.Invoke(w.Host, new object[] { w.Host.Clusterer.CurrentBubbles.Values.Single(),
+                        9900u, true, now + 31000, null });
+                }
+                else
+                {
+                    using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+                    {
+                        if (ev.OpKind == (ushort)WalOpKind.WalletDelta)
+                            ev.Verdict = PluginHookVerdict.Deny("test refused sale");
+                    }))
+                    {
+                        w.SendTrade(w.Follower, 1, 5, 4300);
+                        w.Wait(() => w.Follower.ReceivedWallets.Any(s => s.AckSeq == 1));
+                    }
+                }
+                var restored = w.Host.Database.Items[4300];
+                Assert(restored.BeforeSale == null && restored.Placement == original.Placement &&
+                    restored.OwnerPlayerId == original.OwnerPlayerId && restored.OwnerCrewId == original.OwnerCrewId &&
+                    restored.AccessMode == original.AccessMode && restored.Amount == original.Amount &&
+                    restored.Health == original.Health && restored.VesselId == original.VesselId &&
+                    restored.LocalPos.Equals(original.LocalPos) && restored.LifecycleRevision > gone.LifecycleRevision &&
+                    restored.ItemRevision > gone.ItemRevision && DurableMoney(w.Host, seller) == balance,
+                    "an unpaid sale restores the original item and ownership in the live world");
+                w.Wait(() => w.Follower.ReceivedAll.OfType<SpawnObjectMsg>().Any(s =>
+                    s.InstanceId == 4300 && s.IsSnapshot && s.IsBaselineItem && s.Revision == restored.ItemRevision));
+                w.Checkpoint();
+            }, h => Assert(h.Database.Items[4300].Placement == ItemPlacementKind.VesselDeck &&
+                DurableMoney(h, seller) == balance, "rolled-back sale persists with no proceeds"));
+        }
+    }
+
     private static void TestGuestCrewSaleAfterReconnect(string root)
     {
         Guid captain = Guid.Empty;
