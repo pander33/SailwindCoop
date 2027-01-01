@@ -107,7 +107,7 @@ namespace SailwindCoop.Runtime {
  public sealed partial class DedicatedClientSession {
   // This fixture drives the negotiated ReserveShelf route. Atomic checkout has its own contract.
   public bool SupportsNativeShelfCheckout => false;
-  private sealed class NativeShelfClick { public ShipItem PanelItem; public float ExpiresAt; }
+  private sealed class NativeShelfClick { public ShipItem PanelItem; public bool Panel; public float ExpiresAt; }
   private NativeShelfClick _nativeShelfQuote;
   private void ResetNativeShelfCheckout() { _nativeShelfQuote=null; }
   public void RequestNativeShelfCheckout(Shopkeeper keeper, ShipItem item) => throw new InvalidOperationException("unexpected atomic checkout");
@@ -144,6 +144,13 @@ namespace SailwindCoop.Runtime {
    Time.realtimeSinceStartup=4;
    Check(!session.AwaitingShelfSelection(item));
    Time.realtimeSinceStartup=0;
+   session.CancelShelfPanel();
+   Check(session._nativeShelfQuote!=null); // R with an unrelated panel open
+   session._nativeShelfQuote.Panel=true;
+   session.CancelShelfPanel();
+   panel.activeItem=null;panel.activeItem=item; // same panel reopened before the old quote arrives
+   Check(session._nativeShelfQuote==null && !session.AwaitingShelfSelection(item));
+   session._nativeShelfQuote=new NativeShelfClick {PanelItem=item,Panel=true,ExpiresAt=4};
    session.ResetNativeShelfCheckout();
    Check(!session.AwaitingShelfSelection(item));
    panel.ClickBuyOrSell();

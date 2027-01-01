@@ -335,6 +335,14 @@ namespace SailwindCoop.WorldServer
                 if (!kv.TryGetValue(lookupKey, out string val))
                     continue;
 
+                // Both supported NANDFixes releases bind every shared key as bool, default true.
+                // At startup BepInEx binds the last exact entry and keeps the default on parse failure.
+                if (rule.Guid == ModCatalog.NandFixesGuid && !bool.TryParse(val, out _))
+                {
+                    _log?.Invoke("[Mods] Invalid NANDFixes boolean for " + rule.Key + ", using default true.");
+                    val = "true";
+                }
+
                 dest.Add(new ModSetting
                 {
                     Guid = ClipText(rule.Guid),
@@ -464,7 +472,9 @@ namespace SailwindCoop.WorldServer
                 if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 1024 * 1024)
                     return null;
 
-                var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                // BepInEx ConfigDefinition is case-sensitive. Preserve the legacy lookup for other mods.
+                bool nandFixes = guid == ModCatalog.NandFixesGuid;
+                var map = new Dictionary<string, string>(nandFixes ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
                 // As in BepInEx ConfigFile.Reload: lines before the first header belong to the
                 // empty section, which it writes as []. The client reads the same file that way.
                 string currentSection = "";
@@ -477,7 +487,8 @@ namespace SailwindCoop.WorldServer
                         continue;
                     if (line[0] == '[' && line[line.Length - 1] == ']')
                     {
-                        currentSection = line.Substring(1, line.Length - 2).Trim();
+                        currentSection = line.Substring(1, line.Length - 2);
+                        if (!nandFixes) currentSection = currentSection.Trim();
                         continue;
                     }
                     int eq = line.IndexOf('=');

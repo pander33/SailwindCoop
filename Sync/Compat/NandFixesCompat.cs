@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using BepInEx.Bootstrap;
@@ -18,7 +19,7 @@ namespace SailwindCoop.Sync
         internal const string Guid = ModCatalog.NandFixesGuid;
         private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         private static ConfigEntry<bool> _ao, _mooring, _spin;
-        private static FieldInfo _effect, _oldBoat, _crate, _shipItem;
+        private static FieldInfo _effect, _oldBoat, _crate, _shipItem, _recoveryReferences;
 
         internal static void Install(Harmony harmony)
         {
@@ -82,7 +83,9 @@ namespace SailwindCoop.Sync
             Guard(typeof(BuyItemUI), nameof(BuyItemUI.ClickBuyOrSell), nameof(BeforeShelfClick));
             Guard(Patch("BoatColPatch"), "Prefix", nameof(BeforeCapsule), typeof(CapsuleCollider));
             Guard(Patch("SaltTextFix"), "UpdateLookText", nameof(BeforeSaltText), typeof(ShipItemSalt), typeof(Good));
-            Guard(Patch("RecoveryPortFix"), "Postfix", nameof(BeforeRecovery), typeof(RecoveryPort));
+            Type recovery = Patch("RecoveryPortFix");
+            _recoveryReferences = recovery?.GetField("referenceList", Static);
+            Guard(recovery, "Postfix", nameof(BeforeRecovery), typeof(RecoveryPort));
             Guard(Patch("ShipyardTextWrap+OrderTextPatch"), "Prefix", nameof(BeforeOrderLine),
                 typeof(ShipyardUIOrderText), typeof(string).MakeByRefType());
             // Abandon requests can be forwarded, refused or replayed against a different journal.
@@ -123,7 +126,7 @@ namespace SailwindCoop.Sync
         // Authority may change between any two physics steps. The co-op policy owns even
         // local embark decisions (including sleeping cargo and origin shifts).
         private static bool SharedWorld => InteractionContext.Suppressed ||
-            CoopBehaviour.Instance?.HasModMultiplayerWorldContext == true;
+            CoopBehaviour.Instance?.HasMultiplayerSimulationContext == true;
 
         private static bool AllowSolo()
         {
@@ -248,10 +251,19 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
+        // Both releases append dock transforms to a static list on each scene load.
+        // Drop only destroyed entries, retaining live ports in additive scenes.
+        private static void PruneRecoveryDocks()
+        {
+            if (_recoveryReferences?.GetValue(null) is List<Transform> docks)
+                docks.RemoveAll(dock => dock == null);
+        }
+
         private static bool BeforeRecovery(RecoveryPort __0)
         {
             try
             {
+                PruneRecoveryDocks();
                 if (__0 == null || __0.parentPort == null || __0.boatPos == null) return false;
                 var root = __0.parentPort.transform.parent;
                 // FindClosestMooring logs closest.name even on an empty dock list.

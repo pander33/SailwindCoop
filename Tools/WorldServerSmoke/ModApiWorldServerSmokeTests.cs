@@ -2118,7 +2118,8 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         File.WriteAllText(Path.Combine(clientConfigsDir, "com.raddude.climate.cfg"),
             "# Climate config\n[Settings]\nDays In A Year = 365\nEnable Custom Winds = true\n", Encoding.UTF8);
         File.WriteAllText(Path.Combine(clientConfigsDir, ModCatalog.NandFixesGuid + ".cfg"),
-            "Recovery Fix = false\n[]\nBoat Collider Fix = true\nTrade Fix = false\nSpin Fix = true\n" +
+            "Recovery Fix = false\n[]\nBoat Collider Fix = true\nTrade Fix = true\nTrade Fix = false\n" +
+            "trade fix = true\nmap fix = false\nCrane Fix = false\nCrane Fix = invalid\nSpin Fix = true\n" +
             "Ambient Occlusion fog fix = true\n[Settings]\nTrade Fix = true\n", Encoding.UTF8);
         var simCfg = new ServerConfig
         {
@@ -2135,7 +2136,9 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Days In A Year") == "365" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Enable Custom Winds") == "true",
             "Expected standalone ServerModSharing to read BepInEx .cfg entries from client_configs/");
-        Assert(manifestSettings.Count(row => row.Guid == ModCatalog.NandFixesGuid) == 3 &&
+        Assert(manifestSettings.Count(row => row.Guid == ModCatalog.NandFixesGuid) == 4 &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Crane Fix") == "true" &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Map Fix") == null &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Recovery Fix") == "false" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Boat Collider Fix") == "true" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Trade Fix") == "false" &&

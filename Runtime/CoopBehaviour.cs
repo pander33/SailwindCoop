@@ -190,10 +190,13 @@ namespace SailwindCoop.Runtime
             BorrowedTitleHoldsSaves || (_dedicatedSlotSaved && _dedicatedSavedTargetSlot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
                 !_bubbleStayInOwnWorld && Dedicated?.SkipDiskStageForLocalHost != true);
 
-        // Mod permissions also cover uncommitted and retained copies, not just Playing.
-        internal bool HasModMultiplayerWorldContext => HasDedicatedSceneOrTransition ||
-            PendingJoinLeavesHostCopy || ClientAwaitingWorldSync || IsBubbleHosting || HasPendingWorldJoin ||
-            Reconnect?.Active == true;
+        // A join confirmation can still be cancelled in a live solo scene. Its physics
+        // and suspended coroutines keep running under solo rules until a transition starts.
+        internal bool HasMultiplayerSimulationContext => HasDedicatedSceneOrTransition ||
+            PendingJoinLeavesHostCopy || ClientAwaitingWorldSync || IsBubbleHosting || Reconnect?.Active == true;
+
+        // Mod permissions additionally cover a join awaiting confirmation.
+        internal bool HasModMultiplayerWorldContext => HasMultiplayerSimulationContext || HasPendingWorldJoin;
 
         private bool CanTickSoloScene =>
             GameState.playing && !GameState.currentlyLoading && !HasDedicatedSceneOrTransition &&

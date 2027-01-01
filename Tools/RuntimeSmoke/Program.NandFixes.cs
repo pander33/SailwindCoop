@@ -67,8 +67,13 @@ internal static partial class Program
         object Hook(string name) => hooks.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hooks);
         Assert(Equals(Hook("Ready"), Hook("Total")) && (int)Hook("Installed") == NandGuards.Select(g => g[0]).Distinct().Count() &&
             NandGuards.Count > 20, "NANDFixes " + version + " guards: " + Hook("Detail"));
-        foreach (string name in new[] { "_oldBoat", "_crate", "_shipItem", "_effect" })
+        foreach (string name in new[] { "_oldBoat", "_crate", "_shipItem", "_effect", "_recoveryReferences" })
             Assert(adapter.GetField(name, flags).GetValue(null) != null, "NANDFixes " + version + " lacks " + name);
+        var recovery = (FieldInfo)adapter.GetField("_recoveryReferences", flags).GetValue(null);
+        var docks = (IList)recovery.GetValue(null);
+        docks.Add(null);
+        adapter.GetMethod("PruneRecoveryDocks", flags).Invoke(null, null);
+        Assert(docks.Count == 0, "NANDFixes " + version + " retained a dead dock across scene loads");
         foreach (var pair in NandGuards)
         foreach (var parameter in pair[1].GetParameters())
         {
@@ -171,6 +176,11 @@ internal static partial class Program
             NandFixture.Skip = false;
             var scene = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(coop);
             instance.SetValue(null, scene);
+            const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var pending = coop.GetField("_pendingWorldJoin", privateInstance);
+            pending.SetValue(scene, (Action)(() => { }));
+            Assert((bool)coop.GetProperty("HasModMultiplayerWorldContext", privateInstance).GetValue(scene) &&
+                NandFixture.DelayedThrow().MoveNext(), "a solo join prompt must keep vendor physics and mod permissions separate");
             foreach (string name in new[] { "_loadingDedicatedStagedWorld", "_loadedDedicatedWorldCopy", "_fastReconnectInFlight" })
             {
                 var field = coop.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
@@ -180,6 +190,7 @@ internal static partial class Program
                 Assert(NandFixture.Postfixes == 1 && NandFixture.Originals == count + 1, "co-op ownership lost during " + name);
                 field.SetValue(scene, false);
             }
+            pending.SetValue(scene, null);
             NandFixture.Native();
             Assert(NandFixture.Postfixes == 2 && NandFixture.Originals == 3, "vendor did not resume in solo");
         }
@@ -192,7 +203,24 @@ internal static partial class Program
         // Semicolon-separated paths of released NANDFixes DLLs. Nothing here runs without them.
         foreach (string file in (Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_NANDFIXES_DLLS") ?? "")
             .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
-            CheckNandRelease(adapter, Assembly.Load(File.ReadAllBytes(file)).GetType("NANDFixes.Plugin", true));
+        {
+            var main = Assembly.Load(File.ReadAllBytes(file)).GetType("NANDFixes.Plugin", true);
+            CheckNandRelease(adapter, main);
+            var version = new Version((string)main.GetField("PLUGIN_VERSION").GetRawConstantValue());
+            using var release = Mono.Cecil.AssemblyDefinition.ReadAssembly(file);
+            var bindings = release.MainModule.GetType(main.FullName).Methods.Single(m => m.Name == "Awake").Body.Instructions;
+            foreach (var rule in ModCatalog.SimulationSettings.Where(r => r.Guid == ModCatalog.NandFixesGuid))
+            {
+                var key = bindings.SingleOrDefault(i => i.Operand as string == rule.Key &&
+                    i.Previous?.Operand as string == rule.Section);
+                var bind = bindings.SkipWhile(i => i != key).Select(i => i.Operand)
+                    .OfType<Mono.Cecil.GenericInstanceMethod>().FirstOrDefault(m => m.Name == "Bind");
+                Assert(ModCatalog.RemovedSetting(rule, version) ? key == null :
+                    key != null && key.Next.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1 &&
+                    bind?.GenericArguments.Single().FullName == "System.Boolean",
+                    "NANDFixes " + version + " config key/default mismatch for " + rule.Key);
+            }
+        }
 
         var fish = ModCatalog.FindRule(ModCatalog.NandFixesGuid, "", "Rotten albacore fix");
         var rope = ModCatalog.FindRule(ModCatalog.NandFixesGuid, "", "Mooring Rope Fix");
@@ -221,6 +249,14 @@ internal static partial class Program
         string path = Path.Combine(Path.GetTempPath(), "sail-nand-" + Guid.NewGuid().ToString("N") + ".cfg");
         try
         {
+            // Same duplicate, orphan and malformed values as the Dedicated manifest fixture.
+            File.WriteAllText(path, "[]\nTrade Fix = true\nTrade Fix = false\ntrade fix = true\n" +
+                "map fix = false\nCrane Fix = false\nCrane Fix = invalid\n");
+            var raw = new ConfigFile(path, false) { SaveOnConfigSet = false };
+            Assert(!raw.Bind("", "Trade Fix", true, "test").Value &&
+                raw.Bind("", "Map Fix", true, "test").Value && raw.Bind("", "Crane Fix", true, "test").Value,
+                "BepInEx must use the last exact key and fall back to the bound default on invalid input");
+            File.Delete(path);
             var config = new ConfigFile(path, false);
             var rules = ModCatalog.SimulationSettings.Where(r => r.Guid == ModCatalog.NandFixesGuid).ToArray();
             Assert(rules.Length == 11 && rules.All(r => r.Section == ""), "unexpected NANDFixes schema");

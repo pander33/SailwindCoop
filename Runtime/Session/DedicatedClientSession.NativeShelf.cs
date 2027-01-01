@@ -157,6 +157,10 @@ namespace SailwindCoop.Runtime
 
         internal void CancelShelfPanel()
         {
+            // A reopened panel can have the same item, keeper and price. Retire the
+            // old quote on close, before a reply can mistake it for a new click.
+            // Never clear a submitted purchase or a separate R-key request here.
+            if (_nativeShelfQuote?.Panel == true) _nativeShelfQuote = null;
             if (_pendingShelf?.Panel == true) CancelPendingShelf();
         }
 

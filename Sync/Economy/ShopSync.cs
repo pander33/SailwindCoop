@@ -256,8 +256,9 @@ namespace SailwindCoop.Sync
             bool sell = PatchDestroy(harmony) &&
                         TryPatch(harmony, "TryToBuyItem", nameof(PreSell), nameof(FinishSell));
             bool shelf = PatchShelfUpdate(harmony);
-            ShelfGuardReady = buy && payment && shelf && PatchShelfPanel(harmony);
-            NativeShelfCheckoutReady = buy && shelf && Runtime.DedicatedClientSession.NativeShelfCheckoutFieldsReady &&
+            bool panel = PatchShelfPanel(harmony);
+            ShelfGuardReady = buy && payment && shelf && panel;
+            NativeShelfCheckoutReady = buy && shelf && panel && Runtime.DedicatedClientSession.NativeShelfCheckoutFieldsReady &&
                 ShopSync.NativeShelfReplayFieldsReady;
             Plugin.Logger.LogInfo("[ShopPatches] Shop patches: buy=" + buy + ", payment=" + payment + ", sell=" + sell + ", shelf=" + shelf);
             SailwindCoop.Runtime.PatchHealth.Report("Shop", (buy ? 1 : 0) + (payment ? 1 : 0) + (sell ? 1 : 0) + (shelf ? 1 : 0), 4);
