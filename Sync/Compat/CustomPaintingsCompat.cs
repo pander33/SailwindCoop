@@ -26,11 +26,11 @@ namespace SailwindCoop.Sync
         private const float AttachScanSeconds = 0.5f;
         private const float RequestTimeoutSeconds = 10f;
         private const int MaxRequestAttempts = 4;
-        private const int CachePruneIntervalWrites = 16;
+
         private const int MaxChunksPerTick = 4;
         private const int MaxConcurrentInbound = 8;
-        private const int MaxCacheFiles = 128;
-        private const long MaxCacheBytes = 32L * 1024 * 1024;
+        private const int MaxResidentImages = 128;
+        private const long MaxResidentImageBytes = 32L * 1024 * 1024;
         private const int MaxImageSide = 1024;
         private const int DirectCopyThresholdBytes = 200 * 1024;
         private const int MaxSourceFileBytes = 32 * 1024 * 1024;
@@ -88,6 +88,7 @@ namespace SailwindCoop.Sync
             public byte[] Hash;
             public PaintingImageFormat Format;
             public string CachePath;
+            public long WriteTicks;
             public byte[] Bytes;
         }
 
@@ -95,7 +96,9 @@ namespace SailwindCoop.Sync
         {
             public long Length;
             public long WriteTicks;
-            public CachedImage Image;
+            public string Hex;
+            public byte[] Hash;
+            public PaintingImageFormat Format;
         }
 
         private sealed class TrackedPainting
@@ -130,18 +133,18 @@ namespace SailwindCoop.Sync
         }
 
         private static bool _applyingRemote;
-        private static bool _cacheInitialized;
         private static bool _dedicatedHostSeeded;
         private static float _nextAttachScan;
         private static float _nextRetryApply;
         private static int _retryCursor;
-        private static int _cacheWritesSincePrune;
+
         private static readonly List<ShipItem> AttachScanScratch = new List<ShipItem>(128);
 
-        private static readonly Dictionary<string, CachedImage> ImagesByHash =
-            new Dictionary<string, CachedImage>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, PathStamp> PathCache =
-            new Dictionary<string, PathStamp>(StringComparer.OrdinalIgnoreCase);
+        private static readonly PaintingHotCache<CachedImage> ImagesByHash =
+            new PaintingHotCache<CachedImage>(MaxResidentImages, MaxResidentImageBytes);
+        // A stamp is a lookup hint, not a second owner of the encoded image bytes.
+        private static readonly PaintingHotCache<PathStamp> PathCache =
+            new PaintingHotCache<PathStamp>(MaxResidentImages, MaxResidentImages);
         private static readonly Dictionary<int, TrackedPainting> Paintings = new Dictionary<int, TrackedPainting>();
         private static readonly Dictionary<string, float> PendingRequests =
             new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
@@ -155,6 +158,7 @@ namespace SailwindCoop.Sync
         private static readonly List<int> PendingApplyIds = new List<int>();
         private static readonly List<string> ExpiredKeys = new List<string>();
         private static CoopLog.Repeat _faults;
+        private static CoopLog.Repeat _cacheFaults;
 
         private static string CacheDir => Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop", "Paintings");
 
@@ -633,12 +637,11 @@ namespace SailwindCoop.Sync
             PathCache.Clear();
             _retryCursor = 0;
             _nextRetryApply = 0f;
-            CloseModUiAndResetRandom();
+            if (_adapterReady) CloseModUiAndResetRandom();
         }
 
         private static void CloseModUiAndResetRandom()
         {
-            if (!_adapterReady) return;
             try
             {
                 if (_pickerInstance != null && _pickerClose != null)
@@ -945,41 +948,35 @@ namespace SailwindCoop.Sync
             var fi = new FileInfo(fullPath);
             if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes) return false;
 
-            if (PathCache.TryGetValue(fullPath, out PathStamp stamp) &&
-                stamp.Length == fi.Length && stamp.WriteTicks == fi.LastWriteTimeUtc.Ticks &&
-                File.Exists(stamp.Image.CachePath))
-            {
-                image = stamp.Image;
-                return true;
-            }
+            if (TryGetPreparedSource(fullPath, fi, out image)) return true;
 
             byte[] raw = File.ReadAllBytes(fullPath);
             if (raw == null || raw.Length == 0) return false;
 
             string cacheDirFull = Path.GetFullPath(CacheDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
-            if (fullPath.StartsWith(cacheDirFull, StringComparison.OrdinalIgnoreCase) &&
-                raw.Length <= PaintingImageChunkMsg.MaxImageBytes)
-            {
-                byte[] existingHash = ComputeSha256(raw);
-                string existingHex = HashToHex(existingHash);
-                PaintingImageFormat existingFmt = fullPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-                    ? PaintingImageFormat.Png : PaintingImageFormat.Jpg;
-                image = new CachedImage
-                {
-                    Hex = existingHex,
-                    Hash = existingHash,
-                    Format = existingFmt,
-                    CachePath = fullPath,
-                    Bytes = raw,
-                };
-                ImagesByHash[existingHex] = image;
-                PathCache[fullPath] = new PathStamp { Length = fi.Length, WriteTicks = fi.LastWriteTimeUtc.Ticks, Image = image };
-                return true;
-            }
+            byte[] encoded = raw;
+            PaintingImageFormat format = fullPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                ? PaintingImageFormat.Png : PaintingImageFormat.Jpg;
+            if (!(fullPath.StartsWith(cacheDirFull, StringComparison.OrdinalIgnoreCase) && raw.Length <= PaintingImageChunkMsg.MaxImageBytes) &&
+                !TryEncodeSource(fullPath, raw, out encoded, out format))
+                return false;
+            if (encoded == null || encoded.Length == 0 || encoded.Length > PaintingImageChunkMsg.MaxImageBytes)
+                return false;
 
-            byte[] encoded = null;
-            PaintingImageFormat format = PaintingImageFormat.Jpg;
+            // The chosen file may have been renamed or edited, even under CacheDir.
+            // Never advertise a hash backed only by its old name or a hot cache entry.
+            byte[] hash = ComputeSha256(encoded);
+            image = SaveBytesToCache(hash, HashToHex(hash), format, encoded);
+            if (image == null) return false;
+            RememberSource(fullPath, fi, image);
+            return true;
+        }
+
+        private static bool TryEncodeSource(string fullPath, byte[] raw, out byte[] encoded, out PaintingImageFormat format)
+        {
+            encoded = null;
+            format = PaintingImageFormat.Jpg;
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             try
             {
@@ -1011,21 +1008,24 @@ namespace SailwindCoop.Sync
                 UnityEngine.Object.Destroy(tex);
             }
 
-            if (encoded == null || encoded.Length == 0 || encoded.Length > PaintingImageChunkMsg.MaxImageBytes)
-                return false;
-
-            byte[] hash = ComputeSha256(encoded);
-            string hex = HashToHex(hash);
-            image = SaveBytesToCache(hash, hex, format, encoded);
-            if (image == null) return false;
-
-            PathCache[fullPath] = new PathStamp
-            {
-                Length = fi.Length,
-                WriteTicks = fi.LastWriteTimeUtc.Ticks,
-                Image = image,
-            };
             return true;
+        }
+
+        private static bool TryGetPreparedSource(string path, FileInfo file, out CachedImage image)
+        {
+            image = null;
+            return PathCache.TryGetValue(path, out PathStamp stamp) &&
+                stamp.Length == file.Length && stamp.WriteTicks == file.LastWriteTimeUtc.Ticks &&
+                TryResolveCachedImage(stamp.Hash, stamp.Hex, stamp.Format, out image);
+        }
+
+        private static void RememberSource(string path, FileInfo file, CachedImage image)
+        {
+            PathCache.Put(path, new PathStamp
+            {
+                Length = file.Length, WriteTicks = file.LastWriteTimeUtc.Ticks,
+                Hex = image.Hex, Hash = image.Hash, Format = image.Format,
+            }, 1);
         }
 
         private static byte[] EncodeResizedJpg(Texture2D source, int srcWidth, int srcHeight, int maxSide, int quality)
@@ -1082,120 +1082,91 @@ namespace SailwindCoop.Sync
         {
             if (ImagesByHash.TryGetValue(hex, out image))
             {
-                if (image.Bytes != null && image.Bytes.Length > 0 && File.Exists(image.CachePath))
+                var file = new FileInfo(image.CachePath);
+                if (file.Exists && file.Length == image.Bytes.Length && file.LastWriteTimeUtc.Ticks == image.WriteTicks)
                     return true;
                 ImagesByHash.Remove(hex);
+                // A manual edit can leave the old hash in the file name. Keep the edit and
+                // give this still-hot frame a verified path for its own original bytes.
+                image = SaveBytesToCache(image.Hash, image.Hex, image.Format, image.Bytes);
+                return true;
             }
 
-            EnsureCacheInitialized();
-            string path = Path.Combine(CacheDir, hex + ExtensionFor(format));
-            if (!File.Exists(path))
-            {
-                image = null;
-                return false;
-            }
-            var fi = new FileInfo(path);
-            if (fi.Length <= 0 || fi.Length > PaintingImageChunkMsg.MaxImageBytes)
-            {
-                image = null;
-                return false;
-            }
+            string name = hex + ExtensionFor(format);
+            return TryReadAsset(Path.Combine(CacheDir, name), hash, hex, format, out image) ||
+                   TryReadAsset(Path.Combine(CacheDir, "assets-v1", name), hash, hex, format, out image);
+        }
+
+        private static bool TryReadAsset(string path, byte[] hash, string hex, PaintingImageFormat format, out CachedImage image)
+        {
+            image = null;
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length <= 0 || file.Length > PaintingImageChunkMsg.MaxImageBytes) return false;
             byte[] bytes = File.ReadAllBytes(path);
-            if (!HashesEqual(ComputeSha256(bytes), hash))
-            {
-                try { File.Delete(path); } catch { }
-                image = null;
-                return false;
-            }
-            image = new CachedImage
-            {
-                Hex = hex,
-                Hash = CopyHash(hash),
-                Format = format,
-                CachePath = path,
-                Bytes = bytes,
-            };
-            ImagesByHash[hex] = image;
+            if (!HashesEqual(ComputeSha256(bytes), hash)) return false;
+            image = RememberImage(path, hash, hex, format, bytes, file.LastWriteTimeUtc.Ticks);
             return true;
+        }
+
+        private static CachedImage RememberImage(string path, byte[] hash, string hex, PaintingImageFormat format, byte[] bytes, long? writeTicks = null)
+        {
+            var image = new CachedImage { Hex = hex, Hash = CopyHash(hash), Format = format, CachePath = path,
+                WriteTicks = writeTicks ?? File.GetLastWriteTimeUtc(path).Ticks, Bytes = bytes };
+            ImagesByHash.Put(hex, image, bytes.Length);
+            return image;
         }
 
         private static CachedImage SaveBytesToCache(byte[] hash, string hex, PaintingImageFormat format, byte[] bytes)
         {
-            EnsureCacheInitialized();
-            string path = Path.Combine(CacheDir, hex + ExtensionFor(format));
-            if (!File.Exists(path))
-            {
-                string tmp = path + ".tmp";
-                try
-                {
-                    File.WriteAllBytes(tmp, bytes);
-                    if (!File.Exists(path))
-                        File.Move(tmp, path);
-                }
-                finally
-                {
-                    if (File.Exists(tmp))
-                        try { File.Delete(tmp); } catch { }
-                }
-            }
-            var image = new CachedImage
-            {
-                Hex = hex,
-                Hash = CopyHash(hash),
-                Format = format,
-                CachePath = path,
-                Bytes = bytes,
-            };
-            ImagesByHash[hex] = image;
-            if (++_cacheWritesSincePrune >= CachePruneIntervalWrites)
-            {
-                _cacheWritesSincePrune = 0;
-                PruneDiskCache();
-            }
-            return image;
-        }
-
-        private static void EnsureCacheInitialized()
-        {
-            if (_cacheInitialized) return;
-            _cacheInitialized = true;
+            // These paths escape into the native mod's PictureStore and may be the only copy
+            // in a different save or game process. Unlike resident byte buffers, the final
+            // files are assets: there is no complete cross-save owner list on this client.
+            string name = hex + ExtensionFor(format);
+            string legacy = Path.Combine(CacheDir, name);
+            string assets = Path.Combine(CacheDir, "assets-v1");
+            string canonical = Path.Combine(assets, name);
             Directory.CreateDirectory(CacheDir);
-            try
-            {
-                foreach (var staleTmp in new DirectoryInfo(CacheDir).GetFiles("*.tmp"))
-                    try { staleTmp.Delete(); } catch { }
-            }
-            catch { }
-            PruneDiskCache();
+            if (InstallAsset(legacy, bytes))
+                return RememberImage(legacy, hash, hex, format, bytes);
+            // A user may have edited the flat file in place. Never replace or delete
+            // that artwork. Only a name collision needs the second, resolvable location.
+            Directory.CreateDirectory(assets);
+            if (InstallAsset(canonical, bytes))
+                return RememberImage(canonical, hash, hex, format, bytes);
+            throw new InvalidDataException("Both painting asset paths contain other data.");
         }
 
-        private static void PruneDiskCache()
+        private static bool ContainsPayload(string path, byte[] bytes)
         {
+            var file = new FileInfo(path);
+            return file.Exists && file.Length == bytes.Length && HashesEqual(File.ReadAllBytes(path), bytes);
+        }
+
+        private static bool InstallAsset(string path, byte[] bytes)
+        {
+            if (File.Exists(path)) return ContainsPayload(path, bytes);
+            string scratch = path + "." + System.Guid.NewGuid().ToString("N") + ".tmp";
+            bool ownsScratch = false;
             try
             {
-                var files = new DirectoryInfo(CacheDir).GetFiles();
-                long totalBytes = 0;
-                for (int i = 0; i < files.Length; i++) totalBytes += files[i].Length;
-                if (files.Length <= MaxCacheFiles && totalBytes <= MaxCacheBytes) return;
-
-                Array.Sort(files, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
-                int remainingCount = files.Length;
-                for (int i = 0; i < files.Length && (remainingCount > MaxCacheFiles || totalBytes > MaxCacheBytes); i++)
+                using (var stream = new FileStream(scratch, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    var fi = files[i];
-                    string stem = Path.GetFileNameWithoutExtension(fi.Name);
-                    if (ImagesByHash.ContainsKey(stem)) continue;
-                    long len = fi.Length;
-                    try
-                    {
-                        fi.Delete();
-                        totalBytes -= len;
-                        remainingCount--;
-                    }
-                    catch { }
+                    ownsScratch = true;
+                    stream.Write(bytes, 0, bytes.Length);
                 }
+                try { File.Move(scratch, path); }
+                catch (IOException) when (File.Exists(path)) { return ContainsPayload(path, bytes); }
+                ownsScratch = false; // renamed atomically: no temporary file remains
+                return true;
             }
-            catch { }
+            finally
+            {
+                // A concurrent client may still be writing its own temporary file.
+                // Never sweep the shared directory for *.tmp or historical hash names.
+                if (ownsScratch)
+                    try { File.Delete(scratch); }
+                    catch (Exception e) { Plugin.Logger?.ReportError("[CustomPaintingsCompat] Could not remove own temporary file", e.GetType().Name, ref _cacheFaults); }
+            }
         }
 
         private static string ExtensionFor(PaintingImageFormat format)
