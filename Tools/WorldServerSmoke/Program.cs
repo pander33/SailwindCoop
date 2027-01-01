@@ -280,6 +280,10 @@ internal static partial class Program
         Test("Trade settlement: missing support retains the exact recovery preimage", () => TestSaleReturnWithoutSupportKeepsEvidence(tempRoot));
         Test("Trade settlement: refused and expired sales restore their live item", () => TestRejectedSaleRestoresLiveItem(tempRoot));
         Test("Trade settlement: ModWorldOperation cannot consume or update an unpaid source", () => TestUnpaidModWorldOperationFence(tempRoot));
+        Test("Trade settlement: guest proof cannot be claimed or rejected by another actor or batch", () => TestGuestSaleExactProof(tempRoot, false));
+        Test("Trade settlement: previous-world receipt cannot restore a current guest batch", () => TestGuestSaleExactProof(tempRoot, true));
+        Test("Trade settlement: protected sale and marked purchase require the legal actor", () => TestOrdinaryTradeOwner(tempRoot));
+        Test("Trade settlement: reentrant expiry cannot remove the reciprocal leg of an in-progress item commit", () => TestTradeRetirementReentrancy(tempRoot));
         Test("Purchase recovery: belt replacement preserves both items", () => TestBeltReplacement(tempRoot));
         Test("Purchase recovery: house and vessel recheck plugin spending", () => TestPurchaseAfterPolicy(tempRoot));
         Test("Vessel sale rechecks ownership after nested policy sale", () => TestNestedSale(tempRoot));

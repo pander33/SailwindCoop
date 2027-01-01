@@ -910,7 +910,8 @@ namespace SailwindCoop.WorldServer
                         {
                             var receiptReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (Protocol.ReadBody(type, receiptReader) is TradeSaleReceiptMsg tradeReceipt &&
-                                tradeReceipt.CargoStatus == CargoTradeReceipt.Rejected)
+                                tradeReceipt.CargoStatus == CargoTradeReceipt.Rejected &&
+                                tradeReceipt.World == TradeWorldIdentity.DeriveDedicated(Database.WorldId, Database.WorldEpoch))
                                 RetireGuestSale(stateBubble, tradeReceipt.Sale);
                         }
                         else if (type == MsgType.ItemState)

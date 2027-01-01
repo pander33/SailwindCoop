@@ -61,6 +61,15 @@ internal static partial class Program
         {
             w.Spawn(4300, w.Follower, purchased: true, trade: true);
             var pending = w.Host.Database.Items[4300];
+            // Capture the same visibility set populated by SendPreparedJoinBootstrap.
+            // A loading client can already have this live provisional purchase in
+            // its immutable cut, even though its bubble route is not assigned yet.
+            var visible = new HashSet<uint>();
+            var joinCut = JoinBootstrapCodec.Decode(w.Host.Database.BuildJoinBootstrapRaw(w.FollowerId, w.Host.Database.ServerTick,
+                false, false, visible));
+            Assert(visible.Contains(4300) && joinCut.Items.Any(i => i.ItemId == 4300), "real join bootstrap includes the live unpaid item");
+            var loading = new WorldClientSession { SessionId = 99999, Stage = PeerJoinStage.LoadingBootstrap, ScopedJoinItems = visible };
+            w.Host.SessionsByIdInternal.Add(loading.SessionId, loading);
             var observe = typeof(WorldServerHost).GetMethod("ObserveTradeItem",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var evidence = (System.Collections.IList)typeof(WorldServerHost).GetField("_tradeItems",
@@ -76,6 +85,10 @@ internal static partial class Program
             Assert(evidence.Count == 2048 && !pending.UnpaidPurchase &&
                 pending.Placement == ItemPlacementKind.Tombstone && pending.TombstoneReason == "TradeRejected",
                 "a completely full pending set retires its oldest unpaid purchase, not just its evidence");
+            Assert(loading.CatchUpQueue.Any(q => q.Key == PeerExt.InteractiveChannel &&
+                q.Value is DespawnObjectMsg d && d.InstanceId == 4300),
+                "corrective removal is queued behind the exact loading client's bootstrap cut");
+            w.Host.SessionsByIdInternal.Remove(loading.SessionId);
             w.Wait(() => w.Follower.ReceivedAll.OfType<DespawnObjectMsg>().Any(s => s.InstanceId == 4300));
             Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId, out var session), "the buyer is current");
             int balance = DurableMoney(w.Host, w.FollowerId);
@@ -229,6 +242,144 @@ internal static partial class Program
         }
     }
 
+    private static void TestGuestSaleExactProof(string root, bool wrongWorld)
+    {
+        Guid seller = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "guest-sale-exact-proof-" + wrongWorld, w =>
+        {
+            seller = w.FollowerId;
+            balance = DurableMoney(w.Host, seller);
+            int otherBalance = DurableMoney(w.Host, w.LeaderId);
+            Assert(w.Host.Sessions.TryGetByNetId(w.Follower.AssignedNetId, out var session), "guest seller session");
+            session.EffectiveModApis = new[] { new NegotiatedModApiEntry
+            {
+                ModId = VirtualCrewPayrollWire.Mod, NegotiatedFlags = VirtualCrewPayrollWire.Flag | VirtualCrewPayrollWire.GuestSaleFlag
+            }};
+            w.Spawn(4300, w.Follower, purchased: true);
+            var order = new TradePurchaseMsg
+            {
+                World = TradeWorldIdentity.DeriveDedicated(w.Host.Database.WorldId, w.Host.Database.WorldEpoch),
+                Trade = Guid.NewGuid(), BetterTradeBook = true,
+                Sales = new[] { new TradeSaleLine { Instance = 4300, Prefab = 55 } },
+                PersonalWallet = new[] { 10, 0, 0, 0 }
+            }.ForWalletBackedSale(new uint[] { 4300 });
+            w.Follower.Send(order);
+            w.Wait(() => w.Leader.StampedEnvelopes.Any(e => e.InnerMsgType == MsgType.TradePurchase));
+            w.Remove(4300); // a legacy simulator has no explicit sale marker, but the server knows the negotiated batch
+            var provisional = w.Host.Database.Items[4300];
+            Assert(provisional.BeforeSale != null, "exact server-owned guest sale preimage");
+            WalletDeltaMsg Pay(TestUdpClient source, uint seq, Guid batch)
+            {
+                var msg = new WalletDeltaMsg { Seq = seq, TradeId = batch, Sale = true, Delta = new[] { 10, 0, 0, 0 },
+                    TradeItems = new uint[] { 4300 } };
+                source.Send(msg);
+                w.Wait(() => source.ReceivedWallets.Any(wallet => wallet.AckSeq == seq));
+                return msg;
+            }
+            if (wrongWorld)
+            {
+                Guid oldWorld = Guid.NewGuid();
+                int receipts = w.Follower.StampedEnvelopes.Count(e => e.InnerMsgType == MsgType.TradeSaleReceipt);
+                w.Leader.Send(new TradeSaleReceiptMsg { World = oldWorld, Sale = order.Trade, CargoStatus = CargoTradeReceipt.Rejected });
+                w.Wait(() => w.Follower.StampedEnvelopes.Count(e => e.InnerMsgType == MsgType.TradeSaleReceipt) > receipts ||
+                    w.Follower.ReceivedAll.OfType<TradeSaleReceiptMsg>().Any(r => r.World == oldWorld && r.Sale == order.Trade));
+                Assert(ReferenceEquals(provisional, w.Host.Database.Items[4300]) && provisional.BeforeSale != null,
+                    "an exact batch in a foreign world cannot undo the current provisional sale");
+            }
+            else
+            {
+                Pay(w.Leader, 1, order.Trade);
+                Assert(DurableMoney(w.Host, w.LeaderId) == otherBalance && ReferenceEquals(provisional, w.Host.Database.Items[4300]) &&
+                    provisional.BeforeSale != null, "even an immediate receipt must name the exact seller");
+                using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+                {
+                    if (ev.OpKind == (ushort)WalOpKind.WalletDelta) ev.Verdict = PluginHookVerdict.Deny("wrong batch");
+                }))
+                    Pay(w.Follower, 1, Guid.NewGuid());
+                Assert(DurableMoney(w.Host, seller) == balance && ReferenceEquals(provisional, w.Host.Database.Items[4300]) &&
+                    provisional.BeforeSale != null, "a refusal of an unrelated trade ID must not undo the exact guest batch");
+            }
+            Pay(w.Follower, 2, order.Trade);
+            Assert(DurableMoney(w.Host, seller) == balance + 10 && provisional.BeforeSale == null &&
+                w.Gone(4300), "the exact current batch can still commit once");
+        }, h => Assert(DurableMoney(h, seller) == balance + 10 && h.Database.Items[4300].Placement == ItemPlacementKind.Tombstone,
+            "only the right wallet and sold cargo persisted"));
+    }
+
+    private static void TestOrdinaryTradeOwner(string root)
+    {
+        Guid buyer = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "ordinary-trade-owner", w =>
+        {
+            buyer = w.FollowerId;
+            balance = DurableMoney(w.Host, buyer);
+            int bystander = DurableMoney(w.Host, w.LeaderId);
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            var pending = w.Host.Database.Items[4300];
+            Assert(pending.OwnerPlayerId == buyer && pending.UnpaidPurchase &&
+                w.Host.Economy.OwnershipPolicy != ItemOwnershipPolicy.Open, "marked personal purchase");
+            w.SendTrade(w.Leader, 1, -2, 4300);
+            w.Wait(() => w.Leader.ReceivedWallets.Any(wallet => wallet.AckSeq == 1));
+            Assert(pending.UnpaidPurchase && DurableMoney(w.Host, w.LeaderId) == bystander,
+                "a same-bubble bystander cannot settle a different player's marked purchase");
+            w.Pay(w.Follower, 1, -2, 4300);
+            Assert(!pending.UnpaidPurchase && DurableMoney(w.Host, buyer) == balance - 2, "buyer still settles");
+            w.Remove(4300, trade: true);
+            using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind == (ushort)WalOpKind.WalletDelta) ev.Verdict = PluginHookVerdict.Deny("not this sale");
+            }))
+            {
+                w.SendTrade(w.Leader, 2, 5, 4300);
+                w.Wait(() => w.Leader.ReceivedWallets.Any(wallet => wallet.AckSeq == 2));
+            }
+            Assert(ReferenceEquals(pending, w.Host.Database.Items[4300]) && pending.BeforeSale != null &&
+                w.Gone(4300) && DurableMoney(w.Host, w.LeaderId) == bystander,
+                "a rejected credit from outside protected ownership cannot undo the legitimate seller's provisional removal");
+            w.Pay(w.Follower, 2, 5, 4300);
+            Assert(pending.BeforeSale == null && DurableMoney(w.Host, buyer) == balance + 3, "legitimate sale still commits");
+        }, h => Assert(DurableMoney(h, buyer) == balance + 3 && h.Database.Items[4300].Placement == ItemPlacementKind.Tombstone,
+            "the correct wallet legs replay"));
+    }
+
+    private static void TestTradeRetirementReentrancy(string root)
+    {
+        Guid buyer = Guid.Empty;
+        int balance = 0;
+        CrashDurabilityWorld(root, "trade-retirement-reentrant", w =>
+        {
+            buyer = w.FollowerId;
+            balance = DurableMoney(w.Host, buyer);
+            w.Spawn(4300, w.Follower, purchased: true, trade: true);
+            w.Remove(4300, trade: true);
+            var pending = w.Host.Database.Items[4300];
+            Assert(pending.UnpaidPurchase && pending.BeforeSale != null, "crossed purchase/sale legs");
+            var sweep = typeof(WorldServerHost).GetMethod("SweepExpiredTradeEvidence",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            bool hookRan = false;
+            using (w.Host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind != (ushort)WalOpKind.WalletDelta || hookRan) return;
+                hookRan = true;
+                // Simulate expiration during a nested callback. The buy was admitted
+                // before this clock cut; the reciprocal sale must not replace its row.
+                sweep.Invoke(w.Host, new object[] { DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 31000 });
+            }))
+            {
+                w.SendTrade(w.Follower, 1, -2, 4300);
+                w.Wait(() => w.Follower.ReceivedWallets.Any(wallet => wallet.AckSeq == 1));
+            }
+            Assert(hookRan && ReferenceEquals(pending, w.Host.Database.Items[4300]) &&
+                !pending.UnpaidPurchase && pending.BeforeSale != null && DurableMoney(w.Host, buyer) == balance - 2,
+                "expiry did not replace the identity while its reciprocal buy evidence was busy");
+            w.Pay(w.Follower, 2, 5, 4300);
+            Assert(pending.BeforeSale == null && DurableMoney(w.Host, buyer) == balance + 3, "the later sale settles once");
+        }, h => Assert(DurableMoney(h, buyer) == balance + 3 && h.Database.Items[4300].Placement == ItemPlacementKind.Tombstone,
+            "both exact legs replay"));
+    }
+
     private static void TestGuestCrewSaleAfterReconnect(string root)
     {
         Guid captain = Guid.Empty;
@@ -366,7 +517,9 @@ internal static partial class Program
                 }
                 else if(paid)
                 {
-                    var payment = w.SendTrade(w.Follower,1,10,4300);
+                    var payment = new WalletDeltaMsg { Seq = 1, Delta = new[] { 10, 0, 0, 0 }, Sale = true,
+                        TradeId = order.Trade, TradeItems = new uint[] { 4300 } };
+                    w.Follower.Send(payment);
                     w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==1));
                     int replies = w.Follower.ReceivedWallets.Count(s=>s.AckSeq==1);
                     w.Follower.Send(payment);
@@ -380,7 +533,8 @@ internal static partial class Program
                         if (ev.OpKind == (ushort)WalOpKind.WalletDelta) ev.Verdict=PluginHookVerdict.Deny("ordinary policy refused payment");
                     }))
                     {
-                        w.SendTrade(w.Follower,1,10,4300);
+                        w.Follower.Send(new WalletDeltaMsg { Seq = 1, Delta = new[] { 10, 0, 0, 0 }, Sale = true,
+                            TradeId = order.Trade, TradeItems = new uint[] { 4300 } });
                         w.Wait(()=>w.Follower.ReceivedWallets.Any(s=>s.AckSeq==1));
                     }
                 }
@@ -582,7 +736,7 @@ internal static partial class Program
                 DurableMoney(h, seller) == sellerBefore + (paid ? 5 : 0), "both wallets recover in purchase order");
             Assert(paid ? h.Database.Items[4300].Placement == ItemPlacementKind.Tombstone :
                 !h.Database.Items.ContainsKey(4300), "no resale of an unpaid item after restart");
-        }, reopen: true);
+        }, reopen: true, ownershipPolicy: ItemOwnershipPolicy.Open);
     }
 
     private static void TestIndependentRemoval(string root, bool owned, int order)
@@ -690,12 +844,13 @@ internal static partial class Program
 
     // Plays until the server dies, then opens the same world again.
     private static void CrashDurabilityWorld(string root, string name, Action<DurabilityWorld> play,
-        Action<WorldServerHost> check, bool reopen = false)
+        Action<WorldServerHost> check, bool reopen = false, ItemOwnershipPolicy ownershipPolicy = ItemOwnershipPolicy.CoopProtected)
     {
         var cfg = new ServerConfig
         {
             WorldId = name, Port = 0, UseRealStarterWorld = true, CheckpointIntervalSeconds = 3600,
-            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice
+            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+            ItemOwnershipPolicy = ownershipPolicy
         };
         var dir = Path.Combine(root, name);
         SpawnSelectMsg Pick(SpawnOptionsMsg menu)

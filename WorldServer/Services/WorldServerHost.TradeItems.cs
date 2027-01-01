@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
         {
             internal ItemRecord Row;
             internal ItemRecord Observed;
-            internal bool Busy;
+            internal bool RetireRequested;
             internal uint Bubble;
             internal HashSet<Guid> EligiblePlayers;
             internal long Until;
@@ -21,6 +21,10 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly List<TradeItem> _tradeItems = new List<TradeItem>();
+        // A rapid purchase/resale has two observations but one mutable item row.
+        // Lock that identity, including its reciprocal observation, across plugin callbacks.
+        private readonly HashSet<uint> _busyTradeItems = new HashSet<uint>();
+        private bool TradeBusy(TradeItem evidence) => _busyTradeItems.Contains(evidence.Row.ItemId);
 
         // A negotiated guest sale is forwarded in the legacy format even to a
         // new simulator. Preserve the exact canonical rows here until that
@@ -103,19 +107,20 @@ namespace SailwindCoop.WorldServer
             row.BeforeSale != null && row.Placement == ItemPlacementKind.Tombstone &&
             row.LifecycleRevision == t.Observed.LifecycleRevision;
 
+        private bool NamesGuestSale(TradeItem t, WorldClientSession session, WalletDeltaMsg payment) =>
+            t.Guest == null || (ReferenceEquals(t.Guest.Seller, session) && t.Guest.Batch == payment.TradeId);
+
         private bool SaleEvidenceValid(TradeItem t, WorldClientSession session, WalletDeltaMsg payment, long now) =>
-            t.Until >= now || (KeepGuestEvidence(t) && ReferenceEquals(t.Guest.Seller,session) &&
-                t.Guest.Batch == payment.TradeId);
+            t.Guest == null ? t.Until >= now : NamesGuestSale(t, session, payment) && KeepGuestEvidence(t);
 
         internal void RetireRejectedSale(WorldClientSession session, WalletDeltaMsg payment, long now)
         {
             if (session == null || payment?.TradeItems == null || !payment.Sale) return;
             foreach (var t in _tradeItems.ToArray())
             {
-                if (!t.Sale || t.Busy || t.Row.BeforeSale == null ||
+                if (!t.Sale || t.Row.BeforeSale == null ||
                     Array.IndexOf(payment.TradeItems, t.Row.ItemId) < 0 ||
                     !SaleEvidenceValid(t, session, payment, now) ||
-                    (t.Guest != null && !ReferenceEquals(t.Guest.Seller, session)) ||
                     !IsPlayerEligibleForTradeItem(session, t, t.Row)) continue;
                 RetireTradeEvidence(t);
             }
@@ -130,7 +135,7 @@ namespace SailwindCoop.WorldServer
                     (done ?? (done = new List<uint>())).Add(pair.Key);
             if (done != null) foreach (uint id in done) _guestSales.Remove(id);
             foreach (var trade in _tradeItems.ToArray())
-                if (trade.Sale && !trade.Busy && trade.Guest != null && trade.Guest.Batch == batch &&
+                if (trade.Sale && trade.Guest != null && trade.Guest.Batch == batch &&
                     trade.Guest.Bubble == bubble.BubbleId && trade.Guest.Epoch == bubble.BubbleEpoch &&
                     trade.Guest.Leader == bubble.LeaderNetId)
                     RetireTradeEvidence(trade);
@@ -160,7 +165,14 @@ namespace SailwindCoop.WorldServer
 
         private void RetireTradeEvidence(TradeItem evidence)
         {
-            if (evidence == null || evidence.Busy) return;
+            if (evidence == null) return;
+            if (TradeBusy(evidence))
+            {
+                // A terminal refusal can arrive reentrantly while the other leg
+                // owns the row. Honor it only after that commit/rejection settles.
+                evidence.RetireRequested = true;
+                return;
+            }
             _tradeItems.Remove(evidence);
             if (!IsUnsettledTrade(evidence)) return;
             if (evidence.Sale) RestoreUnpaidSale(evidence);
@@ -276,9 +288,11 @@ namespace SailwindCoop.WorldServer
             {
                 var recipients = new List<WorldClientSession>();
                 foreach (var session in _sessionsById.Values)
-                    if (session.Stage == PeerJoinStage.Playing &&
+                    if ((session.Stage == PeerJoinStage.Playing &&
                         Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var b) &&
-                        IsItemInBubbleScope(row, b))
+                        IsItemInBubbleScope(row, b)) ||
+                        ((session.Stage == PeerJoinStage.LoadingBootstrap || session.Stage == PeerJoinStage.WaitingCatchUpAck) &&
+                         session.ScopedJoinItems?.Contains(id) == true))
                         recipients.Add(session);
                 if (row.Placement == ItemPlacementKind.PlayerBelt &&
                     Database.Players.TryGetValue(row.HolderPlayerId, out var holder))
@@ -314,8 +328,8 @@ namespace SailwindCoop.WorldServer
                 if (!Database.Items.TryGetValue(id, out var row) || row == null || !row.UnpaidPurchase) continue;
                 if (row.OwnerPlayerId != Guid.Empty && row.OwnerPlayerId != session.PlayerId) continue;
                 var evidence = _tradeItems.Find(t => t.Row == row && !t.Sale);
-                if (evidence == null || evidence.Busy || !IsPlayerEligibleForTradeItem(session, evidence, row)) continue;
-                RetireUnpaidPurchaseRow(row);
+                if (evidence == null || !IsPlayerEligibleForTradeItem(session, evidence, row)) continue;
+                RetireTradeEvidence(evidence);
             }
         }
 
@@ -328,7 +342,7 @@ namespace SailwindCoop.WorldServer
             SweepExpiredTradeEvidence(wallNowMs);
             if (!Database.Items.TryGetValue(id, out var row)) return false;
             if (sale && row.TombstoneReason == "TradeRejected") return true; // its unpaid buy was retired
-            _tradeItems.RemoveAll(t => !t.Busy && t.Row.ItemId == id && t.Sale == sale);
+            _tradeItems.RemoveAll(t => !TradeBusy(t) && t.Row.ItemId == id && t.Sale == sale);
             var eligible = new HashSet<Guid>();
             if (bubble != null)
             {
@@ -352,7 +366,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (KeepGuestEvidence(existing)) continue;
                     ++ordinary;
-                    if (existing.Busy) continue;
+                    if (TradeBusy(existing)) continue;
                     if (!IsUnsettledTrade(existing)) disposable ??= existing;
                     else unsettled ??= existing;
                 }
@@ -379,7 +393,7 @@ namespace SailwindCoop.WorldServer
         {
             List<TradeItem> expired = null;
             foreach (var evidence in _tradeItems)
-                if (!evidence.Busy && evidence.Until < now && !KeepGuestEvidence(evidence))
+                if (!TradeBusy(evidence) && (evidence.RetireRequested || evidence.Until < now && !KeepGuestEvidence(evidence)))
                     (expired ?? (expired = new List<TradeItem>())).Add(evidence);
             if (expired != null)
                 foreach (var evidence in expired)
@@ -388,6 +402,18 @@ namespace SailwindCoop.WorldServer
 
         private bool IsPlayerEligibleForTradeItem(WorldClientSession session, TradeItem evidence, ItemRecord row)
         {
+            // For a marked purchase the canonical personal attribution is the
+            // buyer, even in an open-ownership world. A broad bubble match does
+            // not authorize spending on that buyer's speculative item.
+            if (!evidence.Sale && row.UnpaidPurchase && row.OwnerPlayerId != Guid.Empty &&
+                row.OwnerPlayerId != session.PlayerId) return false;
+            // A marked sale has a server-owned preimage. Use the existing
+            // ownership policy (open worlds still permit selling another player's
+            // property), not the presence of a nearby actor, to authorize its
+            // credit or rollback. Older unmarked evidence has no seller identity.
+            if (evidence.Sale && row.BeforeSale != null && Economy.OwnershipPolicy != ItemOwnershipPolicy.Open &&
+                (!Database.Players.TryGetValue(session.PlayerId, out var seller) || !Economy.CanUse(seller, row.BeforeSale)))
+                return false;
             if (evidence.Bubble != 0u && evidence.Bubble == session.Routing.BubbleId) return true;
             if (evidence.EligiblePlayers != null && evidence.EligiblePlayers.Contains(session.PlayerId)) return true;
             if (row.OwnerPlayerId == session.PlayerId || row.AccessMode == ItemAccessMode.Public) return true;
@@ -415,9 +441,12 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < rows.Length; i++)
             {
                 uint id = payment.TradeItems[i];
-                var evidence = _tradeItems.Find(t => t.Row.ItemId == id && t.Sale == payment.Sale && SaleEvidenceValid(t, session, payment, now));
+                var evidence = _tradeItems.Find(t => t.Row.ItemId == id && t.Sale == payment.Sale);
                 if (evidence == null) return false;
-                if (_tradeItems.Exists(t => t.Row.ItemId == id && t.Busy)) return false;
+                // A known foreign batch is terminal, not a missing item that
+                // might still appear on the other reliable channel.
+                if (!NamesGuestSale(evidence, session, payment) || evidence.RetireRequested) return true;
+                if (!SaleEvidenceValid(evidence, session, payment, now) || _busyTradeItems.Contains(id)) return false;
                 selected[i] = evidence;
                 var row = rows[i] = evidence.Row;
                 // Different players have independent wallet queues. A resale must
@@ -437,10 +466,10 @@ namespace SailwindCoop.WorldServer
                 if (!IsPlayerEligibleForTradeItem(session, evidence, row))
                     return true;
             }
-            foreach (var item in selected) item.Busy = true;
+            foreach (var item in selected) _busyTradeItems.Add(item.Row.ItemId);
             try { applied = Economy.CommitItemTrade(session.PlayerId, payment, rows, facts, now,
                 () => IsCurrentTradeSession(session)); }
-            finally { foreach (var item in selected) item.Busy = false; }
+            finally { foreach (var item in selected) _busyTradeItems.Remove(item.Row.ItemId); }
             if (applied)
             {
                 foreach (var row in rows)
