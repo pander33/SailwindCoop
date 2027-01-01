@@ -35,6 +35,7 @@ namespace SailwindCoop.WorldServer
 
         // A temporary in-run rate fence keyed by identity, not connection. Cancel
         // remains immediate, consent has an independent limit, and no alert history is kept.
+        private const long SupportControlWindowMs = 350;
         private readonly Dictionary<Guid,long> _nextSupportHelpByPlayer=new Dictionary<Guid,long>();
         private long _nextSupportAlertAt;
         // A passive exact teleport target needs only an authenticated current
@@ -84,13 +85,14 @@ namespace SailwindCoop.WorldServer
             long now=ClockMs;
             if(frame.Type==K.Help&&frame.Token==Guid.Empty){
                 if(now<s.NextAdminSupportControlAt)return;
-                s.NextAdminSupportControlAt=now+350;
+                s.NextAdminSupportControlAt=now+SupportControlWindowMs;
                 if(s.AdminSupportHelp){SupportSend(s,K.HelpOpen,"Help already requested.");return;}
                 foreach(var expired in _nextSupportHelpByPlayer.Where(p=>p.Value<=now).Select(p=>p.Key).ToArray())_nextSupportHelpByPlayer.Remove(expired);
                 if(_nextSupportHelpByPlayer.ContainsKey(s.PlayerId)||_nextSupportHelpByPlayer.Count>=2048){
                     SupportSend(s,K.Result,"Wait before requesting admin help again.");return;
                 }
                 _nextSupportHelpByPlayer[s.PlayerId]=now+20000;
+                s.ActiveSupportTicketId=null; // Basic help does not create a durable ticket.
                 s.AdminSupportHelp=true;SupportSend(s,K.HelpOpen,"Help requested.");
                 // Bound fan-out even when multiple identities request help at once.
                 // All open requests remain visible through support.help.
@@ -102,7 +104,9 @@ namespace SailwindCoop.WorldServer
             } else if(frame.Type==K.CancelHelp&&frame.Token==Guid.Empty){
                 if(!s.AdminSupportHelp)return;
                 s.AdminSupportHelp=false;
-                SupportTickets?.MarkPlayerCancelled(s.PlayerId);
+                string ticketId=s.ActiveSupportTicketId;
+                s.ActiveSupportTicketId=null;
+                SupportTickets?.MarkPlayerCancelled(s.PlayerId,ticketId);
                 SupportSend(s,K.HelpClosed,"Help request closed.");
             } else if((frame.Type==K.Accept||frame.Type==K.Decline)&&frame.Token!=Guid.Empty) {
                 // A valid one-time invitation is already rate-bounded by the

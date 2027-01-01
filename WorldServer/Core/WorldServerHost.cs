@@ -802,6 +802,7 @@ namespace SailwindCoop.WorldServer
             if (RequiresStorageRecovery) return;
             PumpTradePayments();
             if (RequiresStorageRecovery) return;
+            TickSupportReportReplies(clockNow);
             TickAdminBodyFlights(clockNow);
             TickAdminStormDirectives(clockNow);
             TickAdminDirectTeleports(clockNow);

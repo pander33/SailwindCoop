@@ -325,6 +325,85 @@ internal static partial class Program
         Assert(!fresh.AdminSupportHelp&&Frames(91).Length==0,"identity help cooldown survives reconnect");
     }
 
+    private static void TestSupportReportControlWindow(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "support-report-window", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
+        host.SupportTickets = new SupportTicketStore(Path.Combine(root, cfg.WorldId + "-tickets"));
+        var firstIdentity = IdentityCrypto.GenerateIdentity();
+        var secondIdentity = IdentityCrypto.GenerateIdentity();
+        WorldClientSession Join(uint sid, ClientIdentity identity)
+        {
+            uint netId = AuthenticateModClient(host, tx, sid, identity, "Guest", Array.Empty<ModRegistrationRecord>(), out _,
+                coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, offer) =>
+                    h.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+            SendModWireMsg(host, sid, AdminSupportWire.Hello());
+            return host.Sessions.ByNetId[netId];
+        }
+        void Begin(uint sid, Guid id)
+        {
+            var msg = SupportReportWire.PackBegin(id, "Help with the dock", "Thunderstore", "0.20.2", false, 0, null);
+            var writer = new LiteNetLib.Utils.NetDataWriter();
+            msg.Serialize(writer);
+            host.OnPacketReceived(sid, PeerExt.FileTransferChannel, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                msg.Type, new ArraySegment<byte>(writer.CopyData()));
+        }
+        SupportReportWire.Frame[] Acks(uint sid) => tx.Sent.Where(p => p.SessionId == sid)
+            .Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Select(m => SupportReportWire.TryRead(m, out var f) ? f : null)
+            .Where(f => f != null && f.Type == SupportReportWire.Kind.Ack).ToArray();
+
+        var a = Join(97, firstIdentity);
+        var b = Join(98, secondIdentity);
+        host.ExecuteAdminCommand("pause on");
+        SendModWireMsg(host, 97, AdminSupportWire.Pack(AdminSupportWire.Kind.Help, Guid.Empty, ""));
+        SendModWireMsg(host, 98, AdminSupportWire.Pack(AdminSupportWire.Kind.Help, Guid.Empty, ""));
+        SendModWireMsg(host, 97, AdminSupportWire.Pack(AdminSupportWire.Kind.CancelHelp, Guid.Empty, ""));
+        tx.Sent.Clear();
+        Guid latest = Guid.NewGuid(), departed = Guid.NewGuid();
+        for (int i = 0; i < 5; i++) Begin(97, Guid.NewGuid());
+        Begin(97, latest);
+        Begin(98, departed);
+        Assert(Acks(97).Length <= 1, "overlapping Begin requests cannot trigger a reply per packet");
+        long due = Math.Max(a.NextAdminSupportControlAt, b.NextAdminSupportControlAt);
+        host.OnPeerDisconnected(98, "test-reconnect");
+        Join(98, secondIdentity); // same wire/session id, new authenticated connection
+
+        Assert(System.Threading.SpinWait.SpinUntil(() => host.ClockMs >= due, 2000), "support control deadline elapsed");
+        host.Tick(host.ClockMs);
+        host.Tick(host.ClockMs);
+        var replies = Acks(97);
+        Assert(replies.Length == 1 && replies[0].ReportId == latest && replies[0].Status == SupportReportWire.AckCode.RateLimited,
+            "a legitimate Begin after Help is answered once on idle tick with its current report ID, not after the client timeout");
+        Assert(host.IsPaused && Acks(98).Length == 0 && !a.AdminSupportHelp && host.SupportTickets.CountOpenTickets() == 0,
+            "a refusal cannot create a ticket, reopen help or reach a reconnected peer");
+    }
+
+    private static void TestBasicHelpCancellationKeepsPriorReport(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "support-basic-cancel", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
+        string dir = Path.Combine(root, cfg.WorldId + "-tickets");
+        host.SupportTickets = new SupportTicketStore(dir);
+        var identity = IdentityCrypto.GenerateIdentity();
+        Assert(host.SupportTickets.SaveTicket(new SupportTicketRecord
+        {
+            PlayerId = identity.PlayerId.ToString("N"), Description = "Previous connection's report",
+        }, null, out var ticketId), "the saved previous report remains available to the admins");
+        string path = Path.Combine(dir, ticketId + ".json");
+        string before = File.ReadAllText(path);
+        uint net = AuthenticateModClient(host, tx, 99, identity, "Guest", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, offer) => h.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+        SendModWireMsg(host, 99, AdminSupportWire.Hello());
+        SendModWireMsg(host, 99, AdminSupportWire.Pack(AdminSupportWire.Kind.Help, Guid.Empty, ""));
+        Assert(host.Sessions.ByNetId[net].AdminSupportHelp, "basic help on a fresh connection is open");
+        SendModWireMsg(host, 99, AdminSupportWire.Pack(AdminSupportWire.Kind.CancelHelp, Guid.Empty, ""));
+        Assert(!host.Sessions.ByNetId[net].AdminSupportHelp && File.ReadAllText(path) == before,
+            "cancel only closes the current basic request, not the previously submitted report");
+    }
+
     private static void TestSupportReportTicketsAndLogs(string root)
     {
         // 1. Wire codec roundtrip and malformed validation
@@ -378,11 +457,11 @@ internal static partial class Program
         host.SupportTickets = new SupportTicketStore(ticketDir);
 
         uint aNet = AuthenticateModClient(host, tx, 81, adminId, "Admin", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         uint g1Net = AuthenticateModClient(host, tx, 82, guest1, "SailorOne", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         uint g2Net = AuthenticateModClient(host, tx, 83, guest2, "SailorTwo", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         Assert(aNet > 1 && g1Net > 1 && g2Net > 1, "support report test peers authenticated");
 
         SupportReportWire.Frame[] ReportFrames(uint sid) => tx.Sent
@@ -425,6 +504,19 @@ internal static partial class Program
         var parsedFirst = SimpleJson.ParseObject(File.ReadAllText(firstJson));
         Assert(SimpleJson.GetBool(parsedFirst, "playerCancelled", false), "cancel marks persisted ticket as playerCancelled");
 
+        // A replay of this exact accepted ID (even after Cancel) returns its original terminal result.
+        tx.Sent.Clear();
+        SendFileChannel(82, SupportReportWire.PackBegin(r1, "Cannot moor at Dragon Cliffs", "Thunderstore", "0.20.2", false, 0, null));
+        long replayWindow = host.Sessions.ByNetId[g1Net].NextAdminSupportControlAt;
+        Assert(System.Threading.SpinWait.SpinUntil(() => host.ClockMs >= replayWindow, 2000), "replay control deadline elapsed");
+        host.Tick(host.ClockMs);
+        var replay = ReportFrames(82).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(replay.ReportId == r1 && replay.Status == ack1.Status && replay.Message == ack1.Message &&
+            !host.Sessions.ByNetId[g1Net].AdminSupportHelp && Directory.GetFiles(ticketDir, "*.json").Length == 1 &&
+            !tx.Sent.Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>().Any(m =>
+                AdminSupportWire.TryRead(m, out var op) && (op.Type == AdminSupportWire.Kind.HelpOpen || op.Type == AdminSupportWire.Kind.Result)),
+            "replayed receipt is identical and cannot reopen help, create a second ticket or notify admins again");
+
         // Guest 2: report with multi-chunk ZIP log archive (Full edition)
         // Make sure payload spans at least 2 chunks (> 32 KB)
         byte[] largeZip;
@@ -447,7 +539,18 @@ internal static partial class Program
 
         tx.Sent.Clear();
         Guid r2 = Guid.NewGuid();
-        SendFileChannel(83, SupportReportWire.PackBegin(r2, "Inventory desync after trade", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        var upload = SupportReportWire.PackBegin(r2, "Inventory desync after trade", "Full", "0.20.2", true, largeZip.Length, largeSha);
+        SendFileChannel(83, upload);
+        Guid competing = Guid.NewGuid();
+        SendFileChannel(83, SupportReportWire.PackBegin(competing, "Second report", "Full", "0.20.2", false, 0, null));
+        SendFileChannel(83, upload); // same ID: do not refuse or replace the active transfer
+        long uploadWindow = host.Sessions.ByNetId[g2Net].NextAdminSupportControlAt;
+        Assert(System.Threading.SpinWait.SpinUntil(() => host.ClockMs >= uploadWindow, 2000), "upload control deadline elapsed");
+        host.Tick(host.ClockMs);
+        var competingAck = ReportFrames(83).Single(f => f.Type == SupportReportWire.Kind.Ack);
+        Assert(competingAck.ReportId == competing && competingAck.Status == SupportReportWire.AckCode.RateLimited,
+            "a competing Begin receives a bounded refusal; the existing upload receives no premature terminal Ack");
+        tx.Sent.Clear();
         ushort chunks = SupportReportWire.ComputeChunkCount(largeZip.Length);
         int off = 0;
         for (ushort idx = 0; idx < chunks; idx++)
@@ -484,7 +587,7 @@ internal static partial class Program
         // Fresh guest: aborted Begin(hasLogs=true) triggers short Begin cooldown against rapid retry spam
         var guest3 = IdentityCrypto.GenerateIdentity();
         uint g3Net = AuthenticateModClient(host, tx, 84, guest3, "SailorThree", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         Assert(g3Net > 1, "guest3 authenticated");
         SendModWireMsg(host, 84, AdminSupportWire.Hello());
         tx.Sent.Clear();
@@ -500,7 +603,7 @@ internal static partial class Program
         // A teleport that starts mid-upload must not break the chunk sequence; a new report then gets an answer.
         var guest4 = IdentityCrypto.GenerateIdentity();
         uint g4Net = AuthenticateModClient(host, tx, 86, guest4, "SailorFour", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         SendModWireMsg(host, 86, AdminSupportWire.Hello());
         var g4 = host.Sessions.ByNetId[g4Net];
         tx.Sent.Clear();
@@ -509,10 +612,14 @@ internal static partial class Program
         Assert(ReportFrames(86).Single(f => f.Type == SupportReportWire.Kind.Ack).Status == SupportReportWire.AckCode.Rejected,
             "report begun during a teleport is answered, not dropped");
         g4.AdminDirectTeleportPending = false;
-        g4.NextAdminSupportControlAt = 0;
         tx.Sent.Clear();
         Guid r7 = Guid.NewGuid();
-        SendFileChannel(86, SupportReportWire.PackBegin(r7, "Teleported mid-upload", "Full", "0.20.2", true, largeZip.Length, largeSha));
+        var nextUpload = SupportReportWire.PackBegin(r7, "Teleported mid-upload", "Full", "0.20.2", true, largeZip.Length, largeSha);
+        SendFileChannel(86, nextUpload); // still inside the previous Begin's control window
+        long teleportWindow = g4.NextAdminSupportControlAt;
+        Assert(System.Threading.SpinWait.SpinUntil(() => host.ClockMs >= teleportWindow, 2000), "teleport control deadline elapsed");
+        SendFileChannel(86, nextUpload); // retry reaches the server before its next idle tick
+        host.Tick(host.ClockMs);
         g4.AdminDirectTeleportPending = true;
         off = 0;
         for (ushort idx = 0; idx < chunks; idx++)
@@ -525,6 +632,26 @@ internal static partial class Program
         Assert(ReportFrames(86).Single(f => f.Type == SupportReportWire.Kind.Ack).Status == SupportReportWire.AckCode.Accepted,
             "teleport during upload keeps the report");
 
+        // A report remains for admins after disconnect. A fresh, basic Help on the new
+        // connection has no durable ticket, even though the same player owns the earlier report.
+        string earlierReport = Directory.GetFiles(ticketDir, "*.json").Single(file =>
+            SimpleJson.GetString(SimpleJson.ParseObject(File.ReadAllText(file)), "reportId", "") == r7.ToString("N"));
+        string earlierBytes = File.ReadAllText(earlierReport);
+        host.OnPeerDisconnected(86, "ordinary reconnect");
+        uint rejoined = AuthenticateModClient(host, tx, 86, guest4, "SailorFour", Array.Empty<ModRegistrationRecord>(), out _,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, offer) =>
+                h.AdminWorkbenchV1=offer.AdminWorkbenchV1);
+        SendModWireMsg(host, 86, AdminSupportWire.Hello());
+        var cooldowns = (System.Collections.Generic.Dictionary<Guid, long>)typeof(WorldServerHost)
+            .GetField("_nextSupportHelpByPlayer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .GetValue(host);
+        cooldowns[guest4.PlayerId] = host.ClockMs; // model expiry without a 20-second sleep
+        SendModWireMsg(host, 86, AdminSupportWire.Pack(AdminSupportWire.Kind.Help, Guid.Empty, ""));
+        Assert(host.Sessions.ByNetId[rejoined].AdminSupportHelp, "the fresh basic help request is open");
+        SendModWireMsg(host, 86, AdminSupportWire.Pack(AdminSupportWire.Kind.CancelHelp, Guid.Empty, ""));
+        Assert(!host.Sessions.ByNetId[rejoined].AdminSupportHelp && File.ReadAllText(earlierReport) == earlierBytes,
+            "cancelling a new basic request must not mark the previous connection's detailed report cancelled");
+
         // The ticket store itself: refused writes, stale cancels, and changes made by the panel process.
         string storeDir = Path.Combine(root, "support-store");
         var store = new SupportTicketStore(storeDir);
@@ -532,10 +659,13 @@ internal static partial class Program
         SupportTicketRecord Ticket() => new SupportTicketRecord { PlayerId = pid.ToString("N"), Description = "store" };
         Assert(store.SaveTicket(Ticket(), largeZip, out string keptId), "store saves a ticket");
         string keptPath = Path.Combine(storeDir, keptId + ".json");
+        string keptBytes = File.ReadAllText(keptPath);
+        store.MarkPlayerCancelled(Guid.NewGuid(), keptId);
+        Assert(File.ReadAllText(keptPath) == keptBytes, "an exact ticket still belongs to the player who submitted it");
         if (OperatingSystem.IsWindows())
         {
             using (new FileStream(keptPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                store.MarkPlayerCancelled(pid);
+                store.MarkPlayerCancelled(pid, keptId);
             Assert(File.Exists(keptPath) && Directory.GetFiles(storeDir, "*.tmp").Length == 0,
                 "a ticket that another process holds open survives a refused update");
         }
@@ -552,7 +682,7 @@ internal static partial class Program
         // Nothing can be written: the player and the log are told the truth, and no earlier ticket is touched.
         var guest5 = IdentityCrypto.GenerateIdentity();
         uint g5Net = AuthenticateModClient(host, tx, 87, guest5, "SailorFive", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         SendModWireMsg(host, 87, AdminSupportWire.Hello());
         Assert(g5Net > 1, "guest5 authenticated");
         string blocked = Path.Combine(root, "support-store-blocked");
@@ -570,7 +700,7 @@ internal static partial class Program
         var txNoStore = new ModApiSmokeTransport();
         using var noStoreHost = new WorldServerHost(Path.Combine(root, noStoreCfg.WorldId), txNoStore, noStoreCfg);
         uint nsNet = AuthenticateModClient(noStoreHost, txNoStore, 85, guest1, "SailorOne", Array.Empty<ModRegistrationRecord>(), out _,
-            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1 = ack.AdminWorkbenchV1);
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge, configureSignedHello: (h, ack) => h.AdminWorkbenchV1=ack.AdminWorkbenchV1);
         Assert(nsNet > 1, "no-store peer authenticated");
         txNoStore.Sent.Clear();
         SendModWireMsg(noStoreHost, 85, AdminSupportWire.Hello());

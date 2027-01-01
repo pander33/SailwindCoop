@@ -90,8 +90,9 @@ namespace SailwindCoop.Runtime
                 if (SendWorkbenchEnvelope(AdminSupportWire.Hello())) { _supportHelloTicket = JoinTicket; _supportHelloAttempts++; }
                 _supportHelloAt = Time.realtimeSinceStartup + 2f;
             }
-            _supportPresentation.Expire(Time.unscaledTime);
-            TickSupportReport();
+            float now = Time.unscaledTime;
+            _supportPresentation.Expire(now);
+            TickSupportReport(now);
         }
 
         internal bool SendSupport(K kind, Guid token = default)
@@ -146,6 +147,7 @@ namespace SailwindCoop.Runtime
             _supportReportNextChunk = 0;
             _supportReportTotalChunks = 0;
             _supportReportJoinTicket = JoinTicket;
+            // Full bounds the local log collection; Thunderstore has no collection and sends immediately.
             _supportReportDeadline = Time.unscaledTime + 30f;
 
 #if !THUNDERSTORE
@@ -173,7 +175,7 @@ namespace SailwindCoop.Runtime
 #endif
         }
 
-        private void TickSupportReport()
+        private void TickSupportReport(float now)
         {
             if (_supportReportPhase == SupportReportPhase.Idle) return;
             if (!SupportAvailable || !HasPublishedWorldSession || !IsConnected ||
@@ -183,7 +185,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            if (Time.unscaledTime >= _supportReportDeadline)
+            if (now >= _supportReportDeadline)
             {
                 ResetSupportReportState();
                 _supportReportSeq++;
@@ -233,12 +235,11 @@ namespace SailwindCoop.Runtime
                     _supportReportTotalChunks = SupportReportWire.ComputeChunkCount(bundle.ZipBytes.Length);
                     _supportReportPhase = SupportReportPhase.SendingChunks;
                     _supportReportStatus = "Sending client logs (0%)...";
-                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
+                    _supportReportDeadline = now + SupportReportStallSec;
                 }
                 else
                 {
-                    _supportReportPhase = SupportReportPhase.WaitingAck;
-                    _supportReportStatus = "Waiting for server confirmation...";
+                    WaitForSupportReportAck(now);
                 }
                 return;
             }
@@ -267,7 +268,7 @@ namespace SailwindCoop.Runtime
                     }
                     _supportReportOffset += count;
                     _supportReportNextChunk++;
-                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
+                    _supportReportDeadline = now + SupportReportStallSec;
                 }
 
                 int pct = _supportReportTotalChunks > 0
@@ -276,16 +277,22 @@ namespace SailwindCoop.Runtime
                 if (_supportReportNextChunk >= _supportReportTotalChunks)
                 {
                     _supportReportBytes = null;
-                    _supportReportPhase = SupportReportPhase.WaitingAck;
-                    _supportReportStatus = "Waiting for server confirmation...";
-                    // The last chunks are still in the reliable queue here.
-                    _supportReportDeadline = Time.unscaledTime + SupportReportStallSec;
+                    WaitForSupportReportAck(now);
                 }
                 else
                 {
                     _supportReportStatus = "Sending client logs (" + pct + "%)...";
                 }
             }
+        }
+
+        // A successfully queued Begin or final chunk starts its own network wait.
+        // Do not charge a slow local archive attempt against a text-only fallback.
+        private void WaitForSupportReportAck(float now)
+        {
+            _supportReportPhase = SupportReportPhase.WaitingAck;
+            _supportReportStatus = "Waiting for server confirmation...";
+            _supportReportDeadline = now + SupportReportStallSec;
         }
 
         private bool SendSupportReportPacket(WorldAdminEnvelopeMsg packet)

@@ -38,6 +38,16 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // One normal Begin/Help per 350 ms admission window, plus at most one coalesced private
+        // reply to throttled Begins in that window. The client can wait on only one report at a time:
+        // keep its latest ID only, never its body. Repeats must not extend the deadline.
+        private sealed class DeferredSupportReply
+        {
+            internal Guid ReportId;
+            internal long DueMs;
+        }
+        private readonly Dictionary<WorldClientSession, DeferredSupportReply> _deferredSupportReplies =
+            new Dictionary<WorldClientSession, DeferredSupportReply>();
         private readonly Dictionary<WorldClientSession, PendingSupportReport> _pendingSupportReports =
             new Dictionary<WorldClientSession, PendingSupportReport>();
         private readonly Dictionary<Guid, long> _nextSupportBeginByPlayer =
@@ -71,6 +81,40 @@ namespace SailwindCoop.WorldServer
         private void RetireSupportReport(WorldClientSession s)
         {
             RemovePendingSupportReport(s);
+            _deferredSupportReplies.Remove(s);
+            s.ActiveSupportTicketId = null;
+            s.LastAcceptedSupportReportId = Guid.Empty;
+            s.LastAcceptedSupportReportAck = null;
+        }
+
+        private bool TryReplyToAcceptedReport(WorldClientSession s, Guid reportId)
+        {
+            if (s.LastAcceptedSupportReportId != reportId) return false;
+            SendSupportReportAck(s, reportId, Ack.Accepted, s.LastAcceptedSupportReportAck);
+            return true;
+        }
+
+        private void DeferSupportReply(WorldClientSession s, Guid reportId)
+        {
+            if (!_deferredSupportReplies.TryGetValue(s, out var reply))
+            {
+                reply = new DeferredSupportReply { DueMs = s.NextAdminSupportControlAt };
+                _deferredSupportReplies.Add(s, reply);
+            }
+            reply.ReportId = reportId;
+        }
+
+        private void TickSupportReportReplies(long now)
+        {
+            if (_deferredSupportReplies.Count == 0) return;
+            foreach (var pair in _deferredSupportReplies.ToArray())
+            {
+                if (now < pair.Value.DueMs) continue;
+                _deferredSupportReplies.Remove(pair.Key);
+                // SendSupportReportAck also rechecks the exact current authenticated session.
+                if (SupportTickets != null && !TryReplyToAcceptedReport(pair.Key, pair.Value.ReportId))
+                    SendSupportReportAck(pair.Key, pair.Value.ReportId, Ack.RateLimited, "Wait before requesting admin help again.");
+            }
         }
 
         private void PruneSupportReports()
@@ -103,11 +147,21 @@ namespace SailwindCoop.WorldServer
 
             if (frame.Type == RK.Begin)
             {
-                if (now < s.NextAdminSupportControlAt) return;
-                s.NextAdminSupportControlAt = now + 350;
+                // A replay of an active Begin cannot replace its buffer or send a terminal refusal:
+                // the one Ack for this ID belongs to the upload already in progress.
+                if (_pendingSupportReports.TryGetValue(s, out var active) && active.ReportId == frame.ReportId) return;
+                if (now < s.NextAdminSupportControlAt)
+                {
+                    DeferSupportReply(s, frame.ReportId);
+                    return;
+                }
+                // This new request is now being processed. No queued reply (including one for a
+                // replay of this same ID) may be delivered after its terminal answer.
+                _deferredSupportReplies.Remove(s);
+                s.NextAdminSupportControlAt = now + SupportControlWindowMs;
+                if (TryReplyToAcceptedReport(s, frame.ReportId)) return;
 
-                // Always answer: the client waits for an Ack. Only a new report is refused here;
-                // dropping a chunk of one already in progress would break its sequence.
+                // Only a new report is refused here; dropping an active chunk would break its sequence.
                 if (s.AdminBodyFlight != null || s.AdminDirectTeleportPending)
                 {
                     SendSupportReportAck(s, frame.ReportId, Ack.Rejected, "Wait until the teleport finishes, then try again.");
@@ -251,6 +305,8 @@ namespace SailwindCoop.WorldServer
                 saved = SupportTickets.SaveTicket(record, logArchiveBytes, out savedId);
             }
 
+            s.ActiveSupportTicketId = saved ? savedId : null;
+
             // A ticket that is not on disk leaves the server log as the only copy of the message.
             string logPreview = description.Replace('\n', ' ');
             if (saved && logPreview.Length > 120) logPreview = logPreview.Substring(0, 120) + "...";
@@ -265,6 +321,8 @@ namespace SailwindCoop.WorldServer
             string ackText = !saved
                 ? "Admins were notified, but your message could not be saved."
                 : (hasLogs ? "Help request and client logs sent to server admins." : "Help request sent to server admins.");
+            s.LastAcceptedSupportReportId = reportId;
+            s.LastAcceptedSupportReportAck = ackText;
             SupportSend(s, K.HelpOpen, helpCaption);
             SendSupportReportAck(s, reportId, Ack.Accepted, ackText);
 

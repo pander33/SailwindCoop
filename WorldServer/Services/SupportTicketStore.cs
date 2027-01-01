@@ -50,7 +50,6 @@ namespace SailwindCoop.WorldServer
         private readonly int _maxTickets;
         private readonly long _maxTotalBytes;
         private readonly object _gate = new object();
-        private readonly Dictionary<Guid, string> _latestTicketByPlayer = new Dictionary<Guid, string>();
         private long _openCheckedUtcTicks;
         private long _openScannedUtcTicks;
         private DateTime _openScannedStamp;
@@ -74,9 +73,6 @@ namespace SailwindCoop.WorldServer
 
             lock (_gate)
             {
-                // Until this ticket is on disk the player has none: a cancel must not reach the previous one.
-                bool hasPlayer = Guid.TryParseExact(ticket.PlayerId, "N", out Guid pid) && pid != Guid.Empty;
-                if (hasPlayer) _latestTicketByPlayer.Remove(pid);
                 string zipPath = "";
                 try
                 {
@@ -108,8 +104,6 @@ namespace SailwindCoop.WorldServer
                     string jsonPath = Path.Combine(_directory, id + ".json");
                     WriteAtomicText(jsonPath, SerializeTicket(ticket));
 
-                    if (hasPlayer) _latestTicketByPlayer[pid] = id;
-
                     PruneLocked();
                     _openCheckedUtcTicks = _openScannedUtcTicks = 0;
                     savedId = id;
@@ -125,19 +119,19 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal void MarkPlayerCancelled(Guid playerId)
+        // id is the store-generated filename returned when this exact request was saved, never a wire value.
+        internal void MarkPlayerCancelled(Guid playerId, string id)
         {
-            if (playerId == Guid.Empty || string.IsNullOrWhiteSpace(_directory)) return;
+            if (playerId == Guid.Empty || string.IsNullOrEmpty(id) || string.IsNullOrWhiteSpace(_directory)) return;
             lock (_gate)
             {
-                if (!_latestTicketByPlayer.TryGetValue(playerId, out string id) || string.IsNullOrEmpty(id))
-                    return;
                 string jsonPath = Path.Combine(_directory, id + ".json");
                 if (!File.Exists(jsonPath)) return;
                 try
                 {
                     var obj = SimpleJson.ParseObject(File.ReadAllText(jsonPath, Encoding.UTF8));
-                    if (obj == null) return;
+                    if (obj == null || !string.Equals(SimpleJson.GetString(obj, "playerId", ""),
+                        playerId.ToString("N"), StringComparison.OrdinalIgnoreCase)) return;
                     if (!string.Equals(SimpleJson.GetString(obj, "status", "open"), "open", StringComparison.OrdinalIgnoreCase))
                         return;
                     obj["playerCancelled"] = true;

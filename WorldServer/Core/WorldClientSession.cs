@@ -41,6 +41,11 @@ namespace SailwindCoop.WorldServer
         internal uint AdminPlayerMoveLandingGeneration;
         internal Vector3 AdminPlayerMoveLandingPos;
         internal long NextAdminSupportConsentAt, NextAdminSupportControlAt;
+        // Only a detailed request saved on this connection has a cancellable panel ticket.
+        internal string ActiveSupportTicketId;
+        // Last terminal acceptance for this connection only. Never retain report text or logs.
+        internal Guid LastAcceptedSupportReportId;
+        internal string LastAcceptedSupportReportAck;
         // Items of this client that differ from the unmodified game; null until its whole report has arrived.
         internal Dictionary<int, ItemTemplate> ItemTemplates, PendingItemTemplates;
         internal int NextItemTemplatePart, ItemTemplateParts;

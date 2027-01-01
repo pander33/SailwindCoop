@@ -292,6 +292,7 @@ internal static partial class Program
         Test("Dice tables apply only the current WorldServer's canonical projection", VerifyWorldServerDiceClient);
         Test("M2 native and F8 menus use only WorldServer snapshots and session diagnostics", VerifyM2MenuSessionInputs);
         Test("Co-op report and water dump use only the correct WorldServer link and current bubble", VerifyWorldServerReport);
+        Test("Support reports: a slow collection does not consume the network reply budget", VerifySupportReplyLifetime);
         Test("Two same-role water exports at the same time never replace each other", VerifyWaterReportsDoNotReplaceEachOther);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
