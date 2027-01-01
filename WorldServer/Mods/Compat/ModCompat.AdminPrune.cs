@@ -178,9 +178,12 @@ namespace SailwindCoop.WorldServer
                 }
 
                 int paintingsRemoved = RemoveMatchingIntKeys(_paintings, itemSet);
+                foreach (int itemId in itemSet)
+                    RemovePendingPainting(itemId);
                 if (paintingsRemoved > 0)
                 {
                     removed += paintingsRemoved;
+                    PruneUnreferencedPaintingImages();
                     SavePaintings();
                 }
 
@@ -266,7 +269,8 @@ namespace SailwindCoop.WorldServer
                         if (hung.Item == id) return true;
                 }
             return _keepsakeIncense.ContainsKey(id) || _alarmClocks.ContainsKey(id) || _soupMugs.ContainsKey(id) ||
-                _paintings.ContainsKey(id) || _compatItemDetails.ContainsKey(itemId) || _hammockSave.ContainsKey(itemId);
+                _paintings.ContainsKey(id) || _pendingPaintingHashById.ContainsKey(id) ||
+                _compatItemDetails.ContainsKey(itemId) || _hammockSave.ContainsKey(itemId);
         }
 
         private static int RemoveMatchingTarps(SortedDictionary<string, AnchoredTarp> store, Guid deletedVesselId)

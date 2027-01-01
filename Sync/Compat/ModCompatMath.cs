@@ -139,6 +139,18 @@ namespace SailwindCoop.Sync
         }
     }
 
+    /// <summary>Pure AutoLevel re-leveling rules for Windicators when a remote instrument changes boat/ground support.</summary>
+    internal static class WindicatorsAutoLevelPolicy
+    {
+        public static bool ShouldRelevelOnSupportChange(bool sold, bool localHeld, bool remoteHeld,
+            bool nailed, bool inInventory, bool hanging, bool attached, bool hadTrackedSupport, bool supportChanged)
+        {
+            if (!sold || localHeld || remoteHeld || nailed || inInventory || hanging || attached)
+                return false;
+            return hadTrackedSupport && supportChanged;
+        }
+    }
+
     /// <summary>Pure simulation and well-sync rules for ISA_RainCollector (kept Unity-free for RuntimeSmoke).</summary>
     internal static class RainCollectorPolicy
     {

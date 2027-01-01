@@ -84,7 +84,7 @@ namespace SailwindCoop.WorldServer
         private const int MaxWhalesGlobal = 512;
         private const int MaxStringChars = 512;
         internal const int MaxStoredPaintingImages = 64;
-        private const int MaxStoredPaintingTotalBytes = 16 * 1024 * 1024;
+        internal const int MaxStoredPaintingTotalBytes = 16 * 1024 * 1024;
         private const int MaxConcurrentInboundPaintings = 8;
 
         private static readonly HashSet<string> WorldCriticalGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

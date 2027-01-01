@@ -211,6 +211,8 @@ namespace SailwindCoop.WorldServer
 
             if ((peerFeatures & ModFeatures.CustomPaintings) != 0 && _paintings.Count > 0)
             {
+                if (PruneTombstonedPaintings())
+                    SavePaintings();
                 foreach (var p in _paintings.Values)
                     AddBaseline(list, ClonePaintingState(p));
             }

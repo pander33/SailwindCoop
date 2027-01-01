@@ -38,6 +38,9 @@ namespace SailwindCoop.Sync
         private static bool _invSwitcherReady;
 
         private static readonly HashSet<object> _remoteUnlocked = new HashSet<object>();
+        private static readonly Dictionary<object, Transform> _trackedSupport = new Dictionary<object, Transform>();
+        private static readonly List<object> _pruneScratch = new List<object>();
+        private static float _nextPruneTime;
 
         public static void Init()
         {
@@ -50,6 +53,8 @@ namespace SailwindCoop.Sync
             _invSwitcherType = null;
             _invToSwitch = _invHangable = null;
             _remoteUnlocked.Clear();
+            _trackedSupport.Clear();
+            _nextPruneTime = 0f;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -123,7 +128,45 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
+            if (_autoLevelLocking != null && _remoteUnlocked.Count > 0)
+            {
+                foreach (object o in _remoteUnlocked)
+                {
+                    if (o is UnityEngine.Object uo && uo == null) continue;
+                    try { _autoLevelLocking.SetValue(o, false); } catch { }
+                }
+            }
             _remoteUnlocked.Clear();
+            _trackedSupport.Clear();
+            _nextPruneTime = 0f;
+        }
+
+        private static void PruneDestroyedTrackers()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextPruneTime)
+                return;
+            _nextPruneTime = now + 5f;
+
+            if (_remoteUnlocked.Count > 0)
+            {
+                _pruneScratch.Clear();
+                foreach (object o in _remoteUnlocked)
+                    if (o is UnityEngine.Object uo && uo == null)
+                        _pruneScratch.Add(o);
+                for (int i = 0; i < _pruneScratch.Count; i++)
+                    _remoteUnlocked.Remove(_pruneScratch[i]);
+            }
+
+            if (_trackedSupport.Count > 0)
+            {
+                _pruneScratch.Clear();
+                foreach (object o in _trackedSupport.Keys)
+                    if (o is UnityEngine.Object uo && uo == null)
+                        _pruneScratch.Add(o);
+                for (int i = 0; i < _pruneScratch.Count; i++)
+                    _trackedSupport.Remove(_pruneScratch[i]);
+            }
         }
 
         /// <summary>Reconcile InvSwitcher.toSwitch on remote puppets after custody/attachment/inventory changes.</summary>
@@ -162,15 +205,30 @@ namespace SailwindCoop.Sync
             try
             {
                 if (__instance == null) return;
+                PruneDestroyedTrackers();
                 var items = ItemSync.Instance;
                 if (items == null || !SyncEnabled || Runtime.CoopBehaviour.Instance?.PlayingCoop != true)
                 {
                     if (_remoteUnlocked.Remove(__instance))
                         _autoLevelLocking.SetValue(__instance, false);
+                    _trackedSupport.Remove(__instance);
                     return;
                 }
                 var shipItem = _autoLevelShipItem.GetValue(__instance) as ShipItem;
-                if (shipItem != null && shipItem.sold && items.IsRemoteInHand(shipItem))
+                if (shipItem == null || !shipItem.sold)
+                {
+                    if (_remoteUnlocked.Remove(__instance))
+                        _autoLevelLocking.SetValue(__instance, false);
+                    _trackedSupport.Remove(__instance);
+                    return;
+                }
+
+                bool remoteHeld = items.IsRemoteInHand(shipItem);
+                Transform support = shipItem.currentActualBoat;
+                bool hadPrev = _trackedSupport.TryGetValue(__instance, out Transform prevSupport);
+                _trackedSupport[__instance] = support;
+
+                if (remoteHeld)
                 {
                     // locked=false lets AutoLevel level the instrument; locking=true suppresses
                     // starting a duplicate LockRoutine() coroutine on every frame.
@@ -182,6 +240,29 @@ namespace SailwindCoop.Sync
                 {
                     // Released by the remote player: clear locking once so AutoLevel runs one LockRoutine().
                     _autoLevelLocking.SetValue(__instance, false);
+                }
+                else
+                {
+                    var hangable = shipItem.GetComponent<HangableItem>();
+                    bool hanging = hangable != null && hangable.IsHanging();
+                    var irb = shipItem.GetItemRigidbody();
+                    bool attached = irb != null && irb.attached;
+                    bool inInventory = shipItem.GetCurrentInventorySlot() > -1 || shipItem.gameObject.layer == 26;
+                    bool supportChanged = !ReferenceEquals(prevSupport, support);
+                    if (WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                            shipItem.sold,
+                            localHeld: shipItem.held != null,
+                            remoteHeld: false,
+                            nailed: shipItem.nailed,
+                            inInventory: inInventory,
+                            hanging: hanging,
+                            attached: attached,
+                            hadTrackedSupport: hadPrev,
+                            supportChanged: supportChanged))
+                    {
+                        // Unlock without clearing locking so an in-flight LockRoutine() is not duplicated.
+                        _autoLevelLocked.SetValue(__instance, false);
+                    }
                 }
             }
             catch { }

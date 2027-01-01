@@ -336,7 +336,7 @@ namespace SailwindCoop.WorldServer
         {
             const string key = ServerModCompatCoordinator.SidecarPaintings;
             var paintings = new List<PaintingStateMsg>();
-            var images = new Dictionary<string, byte[]>(StringComparer.Ordinal); // hash -> the whole image row
+            var images = new Dictionary<string, KeyValuePair<byte[], int>>(StringComparer.Ordinal);
             var used = new List<string>();
             foreach (var db in new[] { w.Fresh, w.Old })
             {
@@ -360,17 +360,36 @@ namespace SailwindCoop.WorldServer
                     {
                         byte[] hash = ReadExact(reader, ReadCount(reader, PaintingStateMsg.HashBytes));
                         byte format = reader.ReadByte();
-                        byte[] image = ReadExact(reader, reader.ReadInt32());
-                        images[Convert.ToBase64String(hash)] = Written(o =>
+                        if (format > (byte)PaintingImageFormat.Png)
+                            throw new InvalidDataException("Invalid painting image format.");
+                        int imageLen = ReadCount(reader, PaintingImageChunkMsg.MaxImageBytes);
+                        if (imageLen < 1)
+                            throw new InvalidDataException("Empty painting image payload.");
+                        byte[] image = ReadExact(reader, imageLen);
+                        images[Convert.ToBase64String(hash)] = new KeyValuePair<byte[], int>(Written(o =>
                         {
                             o.Write(hash.Length); o.Write(hash); o.Write(format); o.Write(image.Length); o.Write(image);
-                        });
+                        }), image.Length);
                     }
                 }
             }
             if (paintings.Count > MaxCompatRows) throw new InvalidDataException("Too many paintings.");
+            if (paintings.Count == 0)
+            {
+                w.Fresh.Sidecars.Remove(key);
+                return;
+            }
             // The server asks the players again for a picture it does not hold.
-            var kept = used.Where(images.ContainsKey).Take(ServerModCompatCoordinator.MaxStoredPaintingImages).ToList();
+            var kept = new List<byte[]>();
+            long keptBytes = 0;
+            foreach (string hash in used)
+            {
+                if (kept.Count >= ServerModCompatCoordinator.MaxStoredPaintingImages) break;
+                if (!images.TryGetValue(hash, out var entry)) continue;
+                if (keptBytes + entry.Value > ServerModCompatCoordinator.MaxStoredPaintingTotalBytes) continue;
+                kept.Add(entry.Key);
+                keptBytes += entry.Value;
+            }
             w.Fresh.Sidecars[key] = Written(o =>
             {
                 o.Write(CompatMagic);
@@ -383,7 +402,7 @@ namespace SailwindCoop.WorldServer
                     o.Write(writer.Data, 0, writer.Length);
                 }
                 o.Write(kept.Count);
-                foreach (string hash in kept) o.Write(images[hash]);
+                foreach (byte[] row in kept) o.Write(row);
             });
         }
 

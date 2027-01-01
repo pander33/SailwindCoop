@@ -140,5 +140,45 @@ internal static partial class Program
         now += 15;
         Sweep();
         Assert(RequestsTo(sender.SessionId) == 1 && RequestsTo(viewer.SessionId) == 1, "Retry rotates to the untried source");
+
+        // Sold/tombstoned paintings are rejected, pruned from baselines and saves, and pending transfers are canceled.
+        var tombDb = new WorldDatabase();
+        tombDb.Items[20] = new ItemRecord { ItemId = 20, PrefabIndex = 100, Placement = ItemPlacementKind.VesselDeck };
+        tombDb.Items[21] = new ItemRecord { ItemId = 21, PrefabIndex = 100, Placement = ItemPlacementKind.Tombstone };
+        var tombCompat = new ServerModCompatCoordinator(tombDb, config, () => now);
+        capture.Sent.Clear();
+        Assert(!tombCompat.HandleModMessage(new PaintingStateMsg { InstanceId = 21, HasPicture = true, ImageHash = hash, Format = PaintingImageFormat.Png },
+            sender, capture, peers), "Reject painting state for tombstoned item");
+        Assert(tombCompat.HandleModMessage(new PaintingStateMsg { InstanceId = 20, HasPicture = true, ImageHash = hash, Format = PaintingImageFormat.Png },
+            sender, capture, peers), "Accept live painting state");
+        Assert(tombCompat.HandleModMessage(new PaintingImageChunkMsg { ImageHash = hash, Format = PaintingImageFormat.Png, TotalBytes = image.Length, Data = image },
+            sender, capture, peers), "Store image for live painting");
+        tombDb.Items[20].Placement = ItemPlacementKind.Tombstone;
+        var baselineAfterTombstone = tombCompat.BuildBaselineMessages(ModFeatures.CustomPaintings, 1u);
+        Assert(!baselineAfterTombstone.Any(b => b.Message is PaintingStateMsg p && p.InstanceId == 20),
+            "Tombstoned painting is pruned from join baseline");
+
+        // Admin prune cancels pending painting uploads so late chunks cannot resurrect pruned entries.
+        var pruneDb = new WorldDatabase();
+        pruneDb.Items[30] = new ItemRecord { ItemId = 30, PrefabIndex = 100, Placement = ItemPlacementKind.VesselDeck };
+        var pruneCompat = new ServerModCompatCoordinator(pruneDb, config, () => now);
+        capture.Sent.Clear();
+        Assert(pruneCompat.HandleModMessage(new PaintingStateMsg { InstanceId = 30, HasPicture = true, ImageHash = hash, Format = PaintingImageFormat.Png },
+            sender, capture, peers), "Queue pending painting before prune");
+        Assert(pruneCompat.HasItemData(30u), "Pending painting upload counts as linked item data");
+        pruneCompat.PruneDeletedEntities(0, new[] { 30u }, Guid.Empty, Guid.Empty);
+        Assert(!pruneCompat.HasItemData(30u), "Pruned pending painting releases linked item data");
+        Assert(!pruneCompat.HandleModMessage(new PaintingImageChunkMsg { ImageHash = hash, Format = PaintingImageFormat.Png, TotalBytes = image.Length, Data = image },
+            sender, capture, peers), "Pruned pending painting rejects late image chunk");
+
+        // Late image chunk whose only pending painting became tombstoned must not be stored or evict live images.
+        var staleChunkDb = new WorldDatabase();
+        staleChunkDb.Items[40] = new ItemRecord { ItemId = 40, PrefabIndex = 100, Placement = ItemPlacementKind.VesselDeck };
+        var staleChunkCompat = new ServerModCompatCoordinator(staleChunkDb, config, () => now);
+        Assert(staleChunkCompat.HandleModMessage(new PaintingStateMsg { InstanceId = 40, HasPicture = true, ImageHash = hash, Format = PaintingImageFormat.Png },
+            sender, capture, peers), "Queue pending painting before tombstone");
+        staleChunkDb.Items[40].Placement = ItemPlacementKind.Tombstone;
+        Assert(!staleChunkCompat.HandleModMessage(new PaintingImageChunkMsg { ImageHash = hash, Format = PaintingImageFormat.Png, TotalBytes = image.Length, Data = image },
+            sender, capture, peers), "Reject late image chunk when all pending entries are tombstoned");
     }
 }

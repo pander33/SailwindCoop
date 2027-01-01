@@ -24,9 +24,96 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private bool IsTombstonedPaintingItem(int instanceId) =>
+            instanceId > 0 && _db != null &&
+            _db.Items.TryGetValue((uint)instanceId, out var row) &&
+            row != null && row.Placement == ItemPlacementKind.Tombstone;
+
+        private bool PruneTombstonedPaintings()
+        {
+            if (_db == null || _db.Items.Count == 0)
+                return false;
+            bool changed = false;
+
+            if (_paintings.Count > 0)
+            {
+                List<int> dead = null;
+                foreach (int id in _paintings.Keys)
+                {
+                    if (!IsTombstonedPaintingItem(id)) continue;
+                    if (dead == null) dead = new List<int>();
+                    dead.Add(id);
+                }
+                if (dead != null)
+                {
+                    changed = true;
+                    for (int i = 0; i < dead.Count; i++)
+                    {
+                        _paintings.Remove(dead[i]);
+                        RemovePendingPainting(dead[i]);
+                    }
+                }
+            }
+
+            if (_pendingPaintingHashById.Count > 0)
+            {
+                List<int> deadPending = null;
+                foreach (int id in _pendingPaintingHashById.Keys)
+                {
+                    if (!IsTombstonedPaintingItem(id)) continue;
+                    if (deadPending == null) deadPending = new List<int>();
+                    deadPending.Add(id);
+                }
+                if (deadPending != null)
+                {
+                    for (int i = 0; i < deadPending.Count; i++)
+                        RemovePendingPainting(deadPending[i]);
+                }
+            }
+
+            if (changed)
+                PruneUnreferencedPaintingImages();
+            return changed;
+        }
+
+        private void PruneUnreferencedPaintingImages()
+        {
+            if (_paintingImages.Count == 0) return;
+            var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in _paintings.Values)
+            {
+                if (p.HasPicture && p.ImageHash != null && p.ImageHash.Length == PaintingImageChunkMsg.HashBytes)
+                    referenced.Add(HashToHex(p.ImageHash));
+            }
+            for (int i = _paintingImageLru.Count - 1; i >= 0; i--)
+            {
+                string hex = _paintingImageLru[i];
+                if (referenced.Contains(hex) || _pendingPaintingsByHash.ContainsKey(hex))
+                    continue;
+                _paintingImageLru.RemoveAt(i);
+                if (_paintingImages.TryGetValue(hex, out StoredPaintingImage removed))
+                {
+                    _paintingImages.Remove(hex);
+                    _paintingImageTotalBytes = Math.Max(0L, _paintingImageTotalBytes - removed.Bytes.Length);
+                }
+            }
+        }
+
+        private bool HasLivePendingEntry(PendingPaintingGroup group, long now)
+        {
+            foreach (var kv in group.Entries)
+            {
+                if (kv.Value.ExpiresAt <= now || IsTombstonedPaintingItem(kv.Key)) continue;
+                if (_paintings.Count >= MaxEntriesPerMap && !_paintings.ContainsKey(kv.Key)) continue;
+                return true;
+            }
+            return false;
+        }
+
         private bool HandlePaintingState(PaintingStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if ((sender.ModFeatures & ModFeatures.CustomPaintings) == 0 || msg.InstanceId <= 0)
+            if ((sender.ModFeatures & ModFeatures.CustomPaintings) == 0 || msg.InstanceId <= 0 ||
+                IsTombstonedPaintingItem(msg.InstanceId))
                 return false;
 
             if (!msg.HasPicture)
@@ -270,13 +357,21 @@ namespace SailwindCoop.WorldServer
             if (!HashesEqual(actualHash, msg.ImageHash))
                 return false;
 
+            if (!HasLivePendingEntry(pending, now))
+            {
+                _pendingPaintingsByHash.Remove(hex);
+                foreach (int id in pending.Entries.Keys)
+                    _pendingPaintingHashById.Remove(id);
+                return false;
+            }
+
             StorePaintingImage(new StoredPaintingImage
             {
                 Hex = hex,
                 Hash = actualHash,
                 Format = transfer.Format,
                 Bytes = transfer.Buffer,
-            });
+            }, save: false);
             PromotePendingPaintings(hex, transport, peers);
             return true;
         }
@@ -292,7 +387,7 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in group.Entries)
             {
                 _pendingPaintingHashById.Remove(kv.Key);
-                if (kv.Value.ExpiresAt <= now) continue;
+                if (kv.Value.ExpiresAt <= now || IsTombstonedPaintingItem(kv.Key)) continue;
                 if (_paintings.Count >= MaxEntriesPerMap && !_paintings.ContainsKey(kv.Key))
                     continue;
                 _paintings[kv.Key] = kv.Value.State;
@@ -302,7 +397,7 @@ namespace SailwindCoop.WorldServer
             if (any) SavePaintings();
         }
 
-        private void StorePaintingImage(StoredPaintingImage image)
+        private void StorePaintingImage(StoredPaintingImage image, bool save = true)
         {
             if (_paintingImages.TryGetValue(image.Hex, out StoredPaintingImage existing))
             {
@@ -313,7 +408,7 @@ namespace SailwindCoop.WorldServer
             _paintingImageTotalBytes += image.Bytes.Length;
             _paintingImageLru.Add(image.Hex);
             EnforcePaintingImageBudget(protectedHex: image.Hex);
-            SavePaintings();
+            if (save) SavePaintings();
         }
 
         private void TouchPaintingImageLru(string hex)
@@ -374,82 +469,103 @@ namespace SailwindCoop.WorldServer
         // Relay helpers
 
 
-        private void SavePaintings() => WriteSidecar(SidecarPaintings, w =>
+        private void SavePaintings()
         {
-            w.Write(_paintings.Count);
-            var writer = new NetDataWriter();
-            foreach (var p in _paintings.Values)
+            PruneTombstonedPaintings();
+            WriteSidecar(SidecarPaintings, w =>
             {
-                writer.Reset();
-                p.Serialize(writer);
-                w.Write(writer.Length);
-                w.Write(writer.Data, 0, writer.Length);
-            }
+                w.Write(_paintings.Count);
+                var writer = new NetDataWriter();
+                foreach (var p in _paintings.Values)
+                {
+                    writer.Reset();
+                    p.Serialize(writer);
+                    w.Write(writer.Length);
+                    w.Write(writer.Data, 0, writer.Length);
+                }
 
-            var referencedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var p in _paintings.Values)
-            {
-                if (p.HasPicture && p.ImageHash != null && p.ImageHash.Length == PaintingImageChunkMsg.HashBytes)
-                    referencedHashes.Add(HashToHex(p.ImageHash));
-            }
-            var toSave = new List<StoredPaintingImage>();
-            foreach (string hex in _paintingImageLru)
-            {
-                if (referencedHashes.Contains(hex) && _paintingImages.TryGetValue(hex, out StoredPaintingImage img))
-                    toSave.Add(img);
-            }
-            w.Write(toSave.Count);
-            for (int i = 0; i < toSave.Count; i++)
-            {
-                StoredPaintingImage img = toSave[i];
-                w.Write(img.Hash.Length);
-                w.Write(img.Hash, 0, img.Hash.Length);
-                w.Write((byte)img.Format);
-                w.Write(img.Bytes.Length);
-                w.Write(img.Bytes, 0, img.Bytes.Length);
-            }
-        });
+                var referencedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in _paintings.Values)
+                {
+                    if (p.HasPicture && p.ImageHash != null && p.ImageHash.Length == PaintingImageChunkMsg.HashBytes)
+                        referencedHashes.Add(HashToHex(p.ImageHash));
+                }
+                var toSave = new List<StoredPaintingImage>();
+                foreach (string hex in _paintingImageLru)
+                {
+                    if (referencedHashes.Contains(hex) && _paintingImages.TryGetValue(hex, out StoredPaintingImage img))
+                        toSave.Add(img);
+                }
+                w.Write(toSave.Count);
+                for (int i = 0; i < toSave.Count; i++)
+                {
+                    StoredPaintingImage img = toSave[i];
+                    w.Write(img.Hash.Length);
+                    w.Write(img.Hash, 0, img.Hash.Length);
+                    w.Write((byte)img.Format);
+                    w.Write(img.Bytes.Length);
+                    w.Write(img.Bytes, 0, img.Bytes.Length);
+                }
+            });
+        }
 
         private void LoadPaintings() => ReadSidecar(SidecarPaintings, r =>
         {
-            int stateCount = ReadBoundedCount(r, MaxEntriesPerMap);
-            for (int i = 0; i < stateCount; i++)
+            try
             {
-                int len = ReadBoundedCount(r, 1024);
-                byte[] bytes = r.ReadBytes(len);
-                var msg = new PaintingStateMsg();
-                msg.Deserialize(new NetDataReader(bytes));
-                if (msg.InstanceId > 0)
-                    _paintings[msg.InstanceId] = msg;
-            }
-            int imageCount = ReadBoundedCount(r, MaxStoredPaintingImages);
-            for (int i = 0; i < imageCount; i++)
-            {
-                int hashLen = ReadBoundedCount(r, PaintingImageChunkMsg.HashBytes);
-                if (hashLen != PaintingImageChunkMsg.HashBytes)
-                    throw new InvalidDataException("Invalid painting hash length.");
-                byte[] hash = r.ReadBytes(hashLen);
-                PaintingImageFormat fmt = (PaintingImageFormat)r.ReadByte();
-                int dataLen = ReadBoundedCount(r, PaintingImageChunkMsg.MaxImageBytes);
-                if (dataLen < 1)
-                    throw new InvalidDataException("Empty painting image payload.");
-                byte[] data = r.ReadBytes(dataLen);
-                byte[] actualHash = ComputeSha256(data);
-                if (!HashesEqual(actualHash, hash))
-                    continue;
-                string hex = HashToHex(hash);
-                if (!_paintingImages.ContainsKey(hex))
+                int stateCount = ReadBoundedCount(r, MaxEntriesPerMap);
+                for (int i = 0; i < stateCount; i++)
                 {
-                    _paintingImages[hex] = new StoredPaintingImage
-                    {
-                        Hex = hex,
-                        Hash = hash,
-                        Format = fmt,
-                        Bytes = data,
-                    };
-                    _paintingImageTotalBytes += data.Length;
-                    _paintingImageLru.Add(hex);
+                    int len = ReadBoundedCount(r, 1024);
+                    byte[] bytes = r.ReadBytes(len);
+                    if (bytes.Length != len)
+                        throw new EndOfStreamException("Truncated painting state entry.");
+                    var msg = new PaintingStateMsg();
+                    msg.Deserialize(new NetDataReader(bytes));
+                    if (msg.InstanceId > 0 && !IsTombstonedPaintingItem(msg.InstanceId))
+                        _paintings[msg.InstanceId] = msg;
                 }
+                int imageCount = ReadBoundedCount(r, MaxStoredPaintingImages);
+                for (int i = 0; i < imageCount; i++)
+                {
+                    int hashLen = ReadBoundedCount(r, PaintingImageChunkMsg.HashBytes);
+                    if (hashLen != PaintingImageChunkMsg.HashBytes)
+                        throw new InvalidDataException("Invalid painting hash length.");
+                    byte[] hash = r.ReadBytes(hashLen);
+                    if (hash.Length != hashLen)
+                        throw new EndOfStreamException("Truncated painting hash.");
+                    byte fmtByte = r.ReadByte();
+                    if (fmtByte > (byte)PaintingImageFormat.Png)
+                        throw new InvalidDataException("Invalid painting image format.");
+                    PaintingImageFormat fmt = (PaintingImageFormat)fmtByte;
+                    int dataLen = ReadBoundedCount(r, PaintingImageChunkMsg.MaxImageBytes);
+                    if (dataLen < 1)
+                        throw new InvalidDataException("Empty painting image payload.");
+                    byte[] data = r.ReadBytes(dataLen);
+                    if (data.Length != dataLen)
+                        throw new EndOfStreamException("Truncated painting image payload.");
+                    byte[] actualHash = ComputeSha256(data);
+                    if (!HashesEqual(actualHash, hash))
+                        continue;
+                    string hex = HashToHex(hash);
+                    if (!_paintingImages.ContainsKey(hex))
+                    {
+                        _paintingImages[hex] = new StoredPaintingImage
+                        {
+                            Hex = hex,
+                            Hash = hash,
+                            Format = fmt,
+                            Bytes = data,
+                        };
+                        _paintingImageTotalBytes += data.Length;
+                        _paintingImageLru.Add(hex);
+                    }
+                }
+            }
+            finally
+            {
+                PruneUnreferencedPaintingImages();
+                EnforcePaintingImageBudget(protectedHex: null);
             }
         });
 

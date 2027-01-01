@@ -25,6 +25,8 @@ namespace SailwindCoop.Sync
 
         private const float AttachScanSeconds = 0.5f;
         private const float RequestTimeoutSeconds = 10f;
+        private const int MaxRequestAttempts = 4;
+        private const int CachePruneIntervalWrites = 16;
         private const int MaxChunksPerTick = 4;
         private const int MaxConcurrentInbound = 8;
         private const int MaxCacheFiles = 128;
@@ -69,6 +71,16 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _picRot;
         private static PropertyInfo _picFilter;
         private static PropertyInfo _picInstanceId;
+        private static PropertyInfo _picIsRandom;
+        private static PropertyInfo _pickerInstance;
+        private static PropertyInfo _pickerIsOpen;
+        private static MethodInfo _pickerClose;
+        private static FieldInfo _pickerTargets;
+        private static FieldInfo _pickerButtonWidths;
+        private static FieldInfo _pickerOwnedMaterials;
+        private static FieldInfo _pickerHovered;
+        private static PropertyInfo _randomInstance;
+        private static MethodInfo _randomReset;
 
         private sealed class CachedImage
         {
@@ -122,6 +134,8 @@ namespace SailwindCoop.Sync
         private static bool _dedicatedHostSeeded;
         private static float _nextAttachScan;
         private static float _nextRetryApply;
+        private static int _retryCursor;
+        private static int _cacheWritesSincePrune;
         private static readonly List<ShipItem> AttachScanScratch = new List<ShipItem>(128);
 
         private static readonly Dictionary<string, CachedImage> ImagesByHash =
@@ -130,6 +144,10 @@ namespace SailwindCoop.Sync
             new Dictionary<string, PathStamp>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<int, TrackedPainting> Paintings = new Dictionary<int, TrackedPainting>();
         private static readonly Dictionary<string, float> PendingRequests =
+            new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, int> RequestAttempts =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, float> RequestRetryAfter =
             new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, InboundTransfer> InboundTransfers =
             new Dictionary<string, InboundTransfer>(StringComparer.OrdinalIgnoreCase);
@@ -178,12 +196,26 @@ namespace SailwindCoop.Sync
             _picRot = AccessTools.Property(_pictureType, "Rotation");
             _picFilter = AccessTools.Property(_pictureType, "Filter");
             _picInstanceId = AccessTools.Property(_pictureType, "InstanceId");
+            _picIsRandom = AccessTools.Property(_pictureType, "IsRandom");
 
             var setFit = AccessTools.Method(_pictureType, "SetFit");
+            var chooseRandom = AccessTools.Method(_pictureType, "ChooseRandom");
             var showRandom = AccessTools.Method(_pictureType, "ShowRandom", new[] { typeof(string) });
             var stopRandom = AccessTools.Method(_pictureType, "StopRandom");
             var reqRandom = AccessTools.Method(randomType, "Request");
             var tickRandom = AccessTools.Method(randomType, "Tick");
+
+            var pickerType = asm.GetType("CustomPaintings.PicturePicker", false);
+            _pickerInstance = pickerType != null ? AccessTools.Property(pickerType, "Instance") : null;
+            _pickerIsOpen = pickerType != null ? AccessTools.Property(pickerType, "IsOpen") : null;
+            _pickerClose = pickerType != null ? AccessTools.Method(pickerType, "Close", Type.EmptyTypes) : null;
+            _pickerTargets = pickerType != null ? AccessTools.Field(pickerType, "targets") : null;
+            _pickerButtonWidths = pickerType != null ? AccessTools.Field(pickerType, "buttonWidths") : null;
+            _pickerOwnedMaterials = pickerType != null ? AccessTools.Field(pickerType, "ownedMaterials") : null;
+            _pickerHovered = pickerType != null ? AccessTools.Field(pickerType, "hovered") : null;
+            var pickerBuild = pickerType != null ? AccessTools.Method(pickerType, "Build", Type.EmptyTypes) : null;
+            _randomInstance = AccessTools.Property(randomType, "Instance");
+            _randomReset = AccessTools.Method(randomType, "Reset", Type.EmptyTypes);
 
             if (_storeProp == null || _recordsField == null || _storeSet == null || _storeRemove == null ||
                 _recInstanceId == null || _recPrefabIndex == null || _recPath == null || _recFitMode == null ||
@@ -197,10 +229,16 @@ namespace SailwindCoop.Sync
             var self = typeof(CustomPaintingsCompat);
             harmony.Patch(reqRandom, prefix: new HarmonyMethod(self, nameof(PreGuestRandom)));
             harmony.Patch(tickRandom, prefix: new HarmonyMethod(self, nameof(PreGuestRandom)));
+            if (chooseRandom != null)
+                harmony.Patch(chooseRandom, prefix: new HarmonyMethod(self, nameof(PreGuestRandom)));
+            if (pickerBuild != null)
+                harmony.Patch(pickerBuild, prefix: new HarmonyMethod(self, nameof(PrePickerBuild)));
             harmony.Patch(_choose, postfix: new HarmonyMethod(self, nameof(AfterLocalChange)));
             harmony.Patch(setFit, postfix: new HarmonyMethod(self, nameof(AfterLocalChange)));
             harmony.Patch(stopRandom, postfix: new HarmonyMethod(self, nameof(AfterLocalChange)));
-            harmony.Patch(showRandom, postfix: new HarmonyMethod(self, nameof(AfterHostRandomPick)));
+            harmony.Patch(showRandom,
+                prefix: new HarmonyMethod(self, nameof(PreGuestRandom)),
+                postfix: new HarmonyMethod(self, nameof(AfterHostRandomPick)));
             harmony.Patch(_chooseOriginal, postfix: new HarmonyMethod(self, nameof(AfterLocalCleared)));
 
             _adapterReady = true;
@@ -218,6 +256,25 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Warn("suppress guest random painting", e); }
             return true;
+        }
+
+        private static void PrePickerBuild(object __instance)
+        {
+            if (__instance == null) return;
+            try
+            {
+                _pickerHovered?.SetValue(__instance, null);
+                (_pickerTargets?.GetValue(__instance) as IList)?.Clear();
+                (_pickerButtonWidths?.GetValue(__instance) as IDictionary)?.Clear();
+                if (_pickerOwnedMaterials?.GetValue(__instance) is IList mats)
+                {
+                    for (int i = 0; i < mats.Count; i++)
+                        if (mats[i] is UnityEngine.Object mat && mat != null)
+                            UnityEngine.Object.Destroy(mat);
+                    mats.Clear();
+                }
+            }
+            catch (Exception e) { Warn("clear stale picture picker state before rebuild", e); }
         }
 
         private static void AfterLocalChange(Component __instance)
@@ -347,6 +404,8 @@ namespace SailwindCoop.Sync
                 }
 
                 string guestHex = HashToHex(msg.ImageHash);
+                RequestAttempts.Remove(guestHex);
+                RequestRetryAfter.Remove(guestHex);
                 var entry = new TrackedPainting
                 {
                     State = msg,
@@ -426,6 +485,8 @@ namespace SailwindCoop.Sync
 
                 InboundTransfers.Remove(hex);
                 PendingRequests.Remove(hex);
+                RequestAttempts.Remove(hex);
+                RequestRetryAfter.Remove(hex);
 
                 byte[] actualHash = ComputeSha256(transfer.Buffer);
                 if (!HashesEqual(actualHash, msg.ImageHash))
@@ -480,6 +541,10 @@ namespace SailwindCoop.Sync
             {
                 _dedicatedHostSeeded = true;
                 ClearUnbaselinedLocalPaintings();
+                // LoadGame resets Custom Paintings' PictureStore; re-populate any cached
+                // baseline records that arrived during WaitingCatchUp for unloaded boats.
+                foreach (var entry in Paintings.Values)
+                    entry.StoreUpdated = false;
                 return;
             }
             if (!SessionGateway.IsBubbleLeader()) return;
@@ -542,7 +607,8 @@ namespace SailwindCoop.Sync
                     int instanceId = saveable != null ? saveable.instanceId : (int)_picInstanceId.GetValue(pic, null);
                     if (instanceId <= 0 || Paintings.ContainsKey(instanceId)) continue;
                     string path = _picPath.GetValue(pic, null) as string;
-                    if (string.IsNullOrEmpty(path)) continue;
+                    bool isRandom = _picIsRandom != null && _picIsRandom.GetValue(pic, null) is bool r && r;
+                    if (string.IsNullOrEmpty(path) && !isRandom) continue;
                     _applyingRemote = true;
                     try { _chooseOriginal.Invoke(pic, null); }
                     finally { _applyingRemote = false; }
@@ -557,11 +623,63 @@ namespace SailwindCoop.Sync
             _dedicatedHostSeeded = false;
             Paintings.Clear();
             PendingRequests.Clear();
+            RequestAttempts.Clear();
+            RequestRetryAfter.Clear();
             InboundTransfers.Clear();
             OutboundTransfers.Clear();
             PendingApplyIds.Clear();
             ExpiredKeys.Clear();
+            ImagesByHash.Clear();
+            PathCache.Clear();
+            _retryCursor = 0;
             _nextRetryApply = 0f;
+            CloseModUiAndResetRandom();
+        }
+
+        private static void CloseModUiAndResetRandom()
+        {
+            if (!_adapterReady) return;
+            try
+            {
+                if (_pickerInstance != null && _pickerClose != null)
+                {
+                    object picker = _pickerInstance.GetValue(null, null);
+                    if (picker != null)
+                    {
+                        bool isOpen = _pickerIsOpen == null || (_pickerIsOpen.GetValue(picker, null) is bool b && b);
+                        if (isOpen)
+                            _pickerClose.Invoke(picker, null);
+                        // PicturePicker.Close() schedules ReturnControl() which re-locks the cursor
+                        // 2 frames later; stop any pending ReturnControl() unconditionally (including
+                        // one started right before a scene reload) and restore control safely here.
+                        if (picker is MonoBehaviour mb && mb != null)
+                            mb.StopAllCoroutines();
+                        if (isOpen)
+                        {
+                            GameState.wasInSettingsMenu = false;
+                            var coop = CoopBehaviour.Instance;
+                            if (GameState.playing && !GameState.currentlyLoading && coop?.LeavingWorld != true)
+                            {
+                                if (coop?.ModalOverlayOpen != true && coop?.GameMenu?.WorldMenuOpen != true)
+                                    MouseLook.ToggleMouseLookAndCursor(true);
+                                coop?.HostPause?.RestoreControlWhenReady();
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { Warn("close picture picker on reset", e); }
+
+            try
+            {
+                if (_randomInstance != null && _randomReset != null)
+                {
+                    object rand = _randomInstance.GetValue(null, null);
+                    if (rand != null)
+                        _randomReset.Invoke(rand, null);
+                }
+            }
+            catch (Exception e) { Warn("reset random pictures", e); }
         }
 
         private static void TickTransfers()
@@ -574,7 +692,8 @@ namespace SailwindCoop.Sync
             while (idx < OutboundTransfers.Count && sent < MaxChunksPerTick)
             {
                 var xfer = OutboundTransfers[idx];
-                if (!SessionGateway.IsDedicatedPlaying)
+                if (!SessionGateway.IsDedicatedPlaying || xfer.Target == null ||
+                    xfer.Target.ConnectionState != ConnectionState.Connected)
                 {
                     OutboundTransfers.RemoveAt(idx);
                     continue;
@@ -615,10 +734,15 @@ namespace SailwindCoop.Sync
             PendingApplyIds.Clear();
             foreach (var kv in Paintings)
                 if (!kv.Value.Applied) PendingApplyIds.Add(kv.Key);
+            if (PendingApplyIds.Count == 0) return;
 
-            for (int i = 0; i < PendingApplyIds.Count; i++)
+            int count = PendingApplyIds.Count;
+            int start = _retryCursor % count;
+            _retryCursor = (start + 1) % count;
+
+            for (int step = 0; step < count; step++)
             {
-                int id = PendingApplyIds[i];
+                int id = PendingApplyIds[(start + step) % count];
                 if (!Paintings.TryGetValue(id, out TrackedPainting entry) || entry.Applied) continue;
                 if (!entry.State.HasPicture)
                     ApplyState(entry, null);
@@ -651,8 +775,11 @@ namespace SailwindCoop.Sync
             ShipItem item = ItemSync.Instance?.FindByInstanceId(msg.InstanceId);
             if (item == null)
             {
-                // Persist into PictureStore for unloaded/cached boat paintings so OnLoad restores it later.
-                if (!tracked.StoreUpdated)
+                // Persist into PictureStore for unloaded/cached boat paintings once the world
+                // scene is live (LoadGame resets PictureStore before HasPublishedWorldSession).
+                bool sceneLive = !SessionGateway.IsDedicatedActive ||
+                    CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession == true;
+                if (sceneLive && !tracked.StoreUpdated)
                 {
                     UpdateStoreOnly(msg, cachedPath);
                     tracked.StoreUpdated = true;
@@ -736,6 +863,10 @@ namespace SailwindCoop.Sync
             float now = Time.unscaledTime;
             if (InboundTransfers.ContainsKey(hex)) return;
             PruneExpiredRequests(now);
+            if (RequestAttempts.TryGetValue(hex, out int attempts) && attempts >= MaxRequestAttempts)
+                return;
+            if (RequestRetryAfter.TryGetValue(hex, out float retryAfter) && now < retryAfter)
+                return;
             if (PendingRequests.ContainsKey(hex) || Math.Max(PendingRequests.Count, InboundTransfers.Count) >= MaxConcurrentInbound)
                 return;
             PendingRequests[hex] = now;
@@ -751,7 +882,13 @@ namespace SailwindCoop.Sync
                 if (now - kv.Value >= RequestTimeoutSeconds)
                     ExpiredKeys.Add(kv.Key);
             for (int i = 0; i < ExpiredKeys.Count; i++)
-                PendingRequests.Remove(ExpiredKeys[i]);
+            {
+                string key = ExpiredKeys[i];
+                PendingRequests.Remove(key);
+                int tries = RequestAttempts.TryGetValue(key, out int prev) ? prev + 1 : 1;
+                RequestAttempts[key] = tries;
+                RequestRetryAfter[key] = now + RequestTimeoutSeconds * Math.Min(8, 1 << Math.Min(tries, 3));
+            }
         }
 
         private static void EnqueueOutboundImage(NetPeer peer, CachedImage image)
@@ -1001,6 +1138,11 @@ namespace SailwindCoop.Sync
                 Bytes = bytes,
             };
             ImagesByHash[hex] = image;
+            if (++_cacheWritesSincePrune >= CachePruneIntervalWrites)
+            {
+                _cacheWritesSincePrune = 0;
+                PruneDiskCache();
+            }
             return image;
         }
 
@@ -1013,6 +1155,15 @@ namespace SailwindCoop.Sync
             {
                 foreach (var staleTmp in new DirectoryInfo(CacheDir).GetFiles("*.tmp"))
                     try { staleTmp.Delete(); } catch { }
+            }
+            catch { }
+            PruneDiskCache();
+        }
+
+        private static void PruneDiskCache()
+        {
+            try
+            {
                 var files = new DirectoryInfo(CacheDir).GetFiles();
                 long totalBytes = 0;
                 for (int i = 0; i < files.Length; i++) totalBytes += files[i].Length;

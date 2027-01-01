@@ -413,8 +413,12 @@ namespace SailwindCoop.Sync
                     return false;
                 if (!ReferenceEquals(_holder.GetValue(attachable, null), holder))
                     _holder.SetValue(attachable, holder, null);
-                if (item is ShipItem bound && Project(bound, hook, attachable))
-                    ItemSync.AlignHookProxy(bound);
+                if (item is ShipItem bound)
+                {
+                    if (Project(bound, hook, attachable))
+                        ItemSync.AlignHookProxy(bound);
+                    WindicatorsCompat.SyncVisual(bound, remoteHeld: false, inInventory: false, attached: true);
+                }
                 return true;
             }
             catch (Exception e)
@@ -470,6 +474,10 @@ namespace SailwindCoop.Sync
                 // nothing makes HHM's next AttachedItems.Add fail with a duplicate key.
                 dictionary.Remove(item);
                 ForgetHolder(item, holder);
+                if (item is ShipItem detachedStale)
+                    WindicatorsCompat.SyncVisual(detachedStale,
+                        remoteHeld: ItemSync.Instance?.IsRemoteInHand(detachedStale) == true,
+                        inInventory: false, attached: false);
                 return;
             }
 
@@ -478,6 +486,10 @@ namespace SailwindCoop.Sync
             try { _detachItem.Invoke(holder, null); }
             catch (Exception e) { Plugin.Logger.LogWarning($"[HHMCompat] Could not take {item.name} off its hook: {e.Message}"); }
             finally { _applying = wasApplying; }
+            if (item is ShipItem detached)
+                WindicatorsCompat.SyncVisual(detached,
+                    remoteHeld: ItemSync.Instance?.IsRemoteInHand(detached) == true,
+                    inInventory: false, attached: false);
         }
 
         private static void DetachEverything()

@@ -616,6 +616,31 @@ internal static class ModCompatTests
                 "non-wall, non-hangable attached item should not force InvSwitcher visual");
             assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, false, true, true) == false,
                 "loose dropped item should fold InvSwitcher visual");
+
+            assert(WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "loose sold Windicators instrument should re-level when boat/ground support changes");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: true,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "nailed Windicators instrument must keep its nailed orientation");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: true, hadTrackedSupport: true, supportChanged: true),
+                "attached/wall/hook/crate Windicators instrument must not unlock AutoLevel");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: true, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: true),
+                "locally held instrument is already unlocked by AutoLevel itself");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: false, supportChanged: true),
+                "first observation must record baseline support without unlocking");
+            assert(!WindicatorsAutoLevelPolicy.ShouldRelevelOnSupportChange(
+                    sold: true, localHeld: false, remoteHeld: false, nailed: false,
+                    inInventory: false, hanging: false, attached: false, hadTrackedSupport: true, supportChanged: false),
+                "unchanged support must not re-unlock AutoLevel");
         });
 
         test("ISA_RainCollector: one machine collects in co-op, and a well refill is noticed", () =>
@@ -722,6 +747,29 @@ internal static class ModCompatTests
                     assert(Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
                         "ItemSync." + hookMethod + " does not reconcile Windicators InvSwitcher visuals");
                 }
+
+                var windi = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.WindicatorsCompat");
+                var windiPre = windi.Methods.FirstOrDefault(m => m.Name == "PreAutoLevelLateUpdate");
+                var windiReset = windi.Methods.FirstOrDefault(m => m.Name == "Reset");
+                assert(Calls(windiPre, "SailwindCoop.Sync.WindicatorsAutoLevelPolicy", "ShouldRelevelOnSupportChange") &&
+                    Calls(windiPre, "SailwindCoop.Sync.WindicatorsCompat", "PruneDestroyedTrackers"),
+                    "WindicatorsCompat.PreAutoLevelLateUpdate must re-level on support changes and prune destroyed trackers");
+                assert(Calls(windiReset, null, "SetValue"),
+                    "WindicatorsCompat.Reset must clear AutoLevel locking on live remote-held items");
+                assert(Calls(items.Methods.FirstOrDefault(m => m.Name == "ProjectNativeWallTransition"),
+                    "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
+                    "ItemSync.ProjectNativeWallTransition must reconcile Windicators InvSwitcher visuals");
+
+                var cp = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
+                var cpInstall = cp.Methods.FirstOrDefault(m => m.Name == "Install");
+                var cpReset = cp.Methods.FirstOrDefault(m => m.Name == "Reset");
+                var cpClose = cp.Methods.FirstOrDefault(m => m.Name == "CloseModUiAndResetRandom");
+                assert(cpInstall != null && cpInstall.Body.Instructions.Any(i => i.Operand as string == "ChooseRandom") &&
+                    cpInstall.Body.Instructions.Any(i => i.Operand as string == "PrePickerBuild"),
+                    "CustomPaintingsCompat.Install must guard PaintingPicture.ChooseRandom and clear stale PicturePicker state in Build");
+                assert(Calls(cpReset, "SailwindCoop.Sync.CustomPaintingsCompat", "CloseModUiAndResetRandom") &&
+                    Calls(cpClose, null, "StopAllCoroutines"),
+                    "CustomPaintingsCompat.Reset must close PicturePicker without ReturnControl cursor lock and reset RandomPictures");
 
                 var rain = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.RainCollectorCompat");
                 var rainStep = rain.Methods.FirstOrDefault(m => m.Name == "PostBarrelRainCollection");

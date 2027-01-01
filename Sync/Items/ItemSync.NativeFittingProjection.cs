@@ -155,6 +155,10 @@ namespace SailwindCoop.Sync
                 else if (local || item.held != null) return false;
                 SetProxyAttached(item, false);
                 SetHolder(entry, seed.Holder);
+                WindicatorsCompat.SyncVisual(item,
+                    remoteHeld: seed.Holder != 0 && seed.Holder != SessionGateway.LocalNetId(),
+                    inInventory: false,
+                    attached: false);
             }
             else
             {
@@ -186,6 +190,7 @@ namespace SailwindCoop.Sync
                 proxy.ToggleCollider(true);
                 InvalidatePuppetState(item);
                 SetHolder(entry, 0);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: true);
             }
             entry.InventorySlot = -1;
             return true;
