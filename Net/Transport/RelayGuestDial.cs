@@ -22,6 +22,7 @@ namespace SailwindCoop.Net
         private EmbeddedRelayClient.Binding _binding;
         private uint _handle;
         private long _stamp;
+        private RelayLinkInfo? _unclaimed;
         private int _finalBatches;
         private Stopwatch _finalDelivery;
         private bool _ending, _departing, _closed;
@@ -51,8 +52,14 @@ namespace SailwindCoop.Net
                 candidate = new RelayGuestDial(sockets, session, attempt, account);
                 candidate._handle = sockets.Dial(attempt.Target.Account, attempt.Target.VirtualPort);
                 if (candidate._handle == 0) return null;
+                // Keep the original unclaimed dial observation only until its stamp is installed.
+                // A failed stamp may still have installed our value, or the handle may be gone.
+                if (!sockets.TryInfo(candidate._handle, out var info) || info.Listen != 0 || info.Stamp > 0)
+                    return null;
+                candidate._unclaimed = info;
                 candidate._stamp = RelaySockets.NextStamp();
                 if (!sockets.TryStamp(candidate._handle, candidate._stamp)) return null;
+                candidate._unclaimed = null;
                 opened = true;
                 return candidate;
             }
@@ -72,7 +79,7 @@ namespace SailwindCoop.Net
             if (_closed || !_sockets.Alive) return false;
             ulong account = _sockets.Account;
             if (account != 0 && account != _account) return false; // A sign-out alone does not end the connection.
-            if (!_sockets.TryInfo(_handle, out var info) || info.Stamp != _stamp)
+            if (!_sockets.TryInfo(_handle, out var info) || !RelaySockets.MatchesStamp(info, 0, _stamp))
             {
                 _handle = 0; // It no longer names our connection, so there is nothing to close.
                 return false;
@@ -99,7 +106,9 @@ namespace SailwindCoop.Net
 
         private EmbeddedRelaySendResult Send(byte[] datagram, int length)
         {
-            if (_closed || !_sockets.Alive) return EmbeddedRelaySendResult.ConnectionLost;
+            if (_closed || !_sockets.Alive || (_departing &&
+                (!_sockets.TryInfo(_handle, out var info) || !RelaySockets.MatchesStamp(info, 0, _stamp))))
+                return EmbeddedRelaySendResult.ConnectionLost;
             // Poll observes the end of the connection after the last received data.
             return !_ending && _sockets.Send(_handle, datagram, length, _departing) == EmbeddedRelaySendResult.Sent
                 ? EmbeddedRelaySendResult.Sent : EmbeddedRelaySendResult.Dropped;
@@ -110,7 +119,9 @@ namespace SailwindCoop.Net
             if (_closed) return;
             _closed = true;
             if (_departing && _binding != null) RelaySockets.NoteLastData();
-            try { if (_handle != 0) _sockets.Close(_handle); }
+            uint handle = _handle;
+            _handle = 0;
+            try { RelaySockets.CloseOwned(_sockets, handle, 0, _stamp, _unclaimed); }
             catch (Exception) { }
             finally { _sockets.Dispose(); }
         }

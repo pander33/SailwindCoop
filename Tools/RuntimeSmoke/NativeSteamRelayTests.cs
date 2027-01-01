@@ -109,6 +109,92 @@ internal static class NativeSteamRelayTests
             Check(fast.State == "Connected", "newest join wins");
         });
 
+        Preview("M6 native Relay Stop cannot close a recycled dial handle before its next poll", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner(); rig.Steam.HoldConnect = true;
+            using var client = new Client(rig, Ann);
+            Check(client.Start(), "first native dial");
+            End old = client.End;
+            old.Break(dead: true);
+            End successor = rig.Steam.ReuseForeign(old.Id, old.Node, old.Account, old.Remote, 0, old.Stamp + 1000);
+            client.Stop();
+            Check(client.Node.Disposed && successor.Closes == 0 && successor.State == "Connected",
+                "Stop must not close a reused ID even when the local and remote accounts still match");
+            successor.Break(dead: true);
+            Check(client.Start(), "a fresh dial works after the stale cleanup");
+            client.Stop();
+            Check(client.End.Closes == 1, "normal Stop still closes exactly its own dial");
+        });
+        foreach (bool direct in new[] { false, true })
+        Preview("M6 native Relay " + (direct ? "Dispose" : "CloseGuests") + " leaves another listener's recycled handle untouched", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner(); rig.Steam.HoldConnect = true;
+            End stale = rig.Dial(Ann); End normal = rig.Dial(Bob);
+            rig.Tick();
+            Check(stale.Peer.Stamp > 0 && normal.Peer.Stamp > 0, "both guest connection stamps installed");
+            End previous = stale.Peer;
+            stale.Break(dead: true);
+            var successor = rig.Steam.ReuseForeign(previous.Id, null, Host, Ann, 0xBEEF, previous.Stamp + 1000);
+            if (direct) rig.DisposeListenerOnly();
+            else rig.Stop();
+            Check(successor.Closes == 0 && successor.State == "Connected", "old cleanup closed the foreign listener's handle");
+            Check(normal.Peer.Closes == 1, "the still-owned connection is closed once");
+            successor.Break(dead: true);
+        });
+
+        Preview("M6 native Relay still closes an unchanged unclaimed connection after a failed stamp", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            using var client = new Client(rig, Ann);
+            rig.Steam.RefuseStamp = true;
+            Check(!client.Start() && client.End.Closes == 1, "a dial that could not be stamped is still closed");
+            End refused = rig.Dial(Bob);
+            rig.Tick();
+            Check(refused.Peer.Closes == 1 && refused.State == "Ended", "a guest that could not be stamped is still closed");
+        });
+        Preview("M6 native Relay failed stamping never closes a newly unclaimed address", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            using var client = new Client(rig, Ann);
+            rig.Steam.RefuseStamp = true;
+            End successor = null;
+            rig.Steam.BeforeFailedStamp = old =>
+            {
+                old.Break(dead: true);
+                successor = rig.Steam.ReuseForeign(old.Id, old.Node, old.Account, Bob, 0, old.Stamp);
+            };
+            Check(!client.Start() && successor != null && successor.Closes == 0 && successor.State == "Connected",
+                "a failed outgoing stamp must not close a different remote account even without a new stamp");
+            successor.Break(dead: true);
+
+            rig.Steam.BeforeFailedStamp = old =>
+            {
+                old.Break(dead: true);
+                successor = rig.Steam.ReuseForeign(old.Id, null, Host, old.Remote, 0xBEEF, old.Stamp);
+            };
+            rig.Dial(Bob); rig.Tick();
+            Check(successor.Listen == 0xBEEF && successor.Closes == 0 && successor.State == "Connected",
+                "a failed listener stamp must not close a different native listener");
+            successor.Break(dead: true);
+            rig.Steam.BeforeFailedStamp = null;
+        });
+
+        Preview("M6 native Relay ignores an already stamped successor without claiming or closing it", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener(); rig.PublishOwner();
+            var successor = rig.Dial(Ann);
+            successor.Peer.Stamp = long.MaxValue;
+            rig.Tick();
+            Check(successor.Peer.Closes == 0 && successor.Peer.Stamp == long.MaxValue && !successor.Peer.Accepted,
+                "a foreign positive stamp is not our refused unclaimed guest");
+            successor.Break(dead: true);
+        });
+
         Preview("M6 native Relay applies a lost friendship before the route and before WorldServer admission", asm =>
         {
             using var rig = new Rig(asm);
@@ -541,7 +627,8 @@ internal static class NativeSteamRelayTests
         internal readonly HashSet<ulong> Friends = new HashSet<ulong> { Ann, Bob };
         internal readonly Dictionary<uint, End> Ends = new Dictionary<uint, End>();
         internal readonly List<string> Faults = new List<string>();
-        internal bool Alive = true, SignedIn = true, HoldConnect, RefuseListen, DieInListen, RefuseDial;
+        internal bool Alive = true, SignedIn = true, HoldConnect, RefuseListen, DieInListen, RefuseDial, RefuseStamp;
+        internal Action<End> BeforeFailedStamp;
         internal string SendResult = "Sent";
         internal bool LoseUnreliable;
         internal Node Listening;
@@ -571,6 +658,15 @@ internal static class NativeSteamRelayTests
             return near;
         }
 
+        // A handle may have been recycled before the retired carrier polls its native status.
+        internal End ReuseForeign(uint id, Node node, ulong account, ulong remote, uint listen, long stamp)
+        {
+            var end = new End { Steam = this, Id = id, Node = node, Listen = listen, Account = account,
+                Remote = remote, State = "Connected", Stamp = stamp };
+            end.Peer = end;
+            lock (Gate) { Check(!Ends.ContainsKey(id), "old handle has been released"); Ends[id] = end; }
+            return end;
+        }
         internal End Foreign()
         {
             var end = new End { Steam = this, Listen = 0xBEEF, State = "Connected", Remote = Bob };
@@ -663,6 +759,7 @@ internal static class NativeSteamRelayTests
                     return known;
                 case "TryStamp":
                     var stamped = Mine(a[0], name);
+                    if (_steam.RefuseStamp) { _steam.BeforeFailedStamp?.Invoke(stamped); return false; }
                     if (stamped == null) return false;
                     stamped.Stamp = (long)a[1];
                     return true;
@@ -979,6 +1076,13 @@ internal static class NativeSteamRelayTests
             foreach (var guest in Guests) guest.Tick();
         }
 
+        internal void DisposeListenerOnly()
+        {
+            var field = _type.GetField("_nativeRelayListener", All);
+            var listener = (IDisposable)field.GetValue(_host);
+            field.SetValue(_host, null);
+            listener.Dispose();
+        }
         internal void PollListener()
         {
             object listener = _type.GetField("_nativeRelayListener", All).GetValue(_host);

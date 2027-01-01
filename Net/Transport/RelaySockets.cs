@@ -50,6 +50,28 @@ namespace SailwindCoop.Net
         // only a safety limit.
         internal const int MaxFinalBatches = 256;
 
+        // A numeric SDK handle can be recycled before its old owner sees the status hint.
+        internal static bool MatchesStamp(RelayLinkInfo info, uint listen, long stamp) =>
+            stamp > 0 && info.Stamp == stamp && info.Listen == listen;
+
+        private static bool SameUnclaimed(RelayLinkInfo current, RelayLinkInfo observed) =>
+            observed.Stamp <= 0 && current.Stamp == observed.Stamp && current.Listen == observed.Listen &&
+            current.Account == observed.Account;
+
+        internal static bool StillUnclaimed(IRelaySockets sockets, uint handle, RelayLinkInfo observed) =>
+            sockets.Alive && handle != 0 && sockets.TryInfo(handle, out var current) && SameUnclaimed(current, observed);
+
+        // The native API closes a bare handle, not a stamp. Read the actual ownership immediately
+        // before closing, including on teardown before Poll has observed the end. On a failed
+        // stamp attempt the original unclaimed observation is the only alternate proof.
+        internal static void CloseOwned(IRelaySockets sockets, uint handle, uint listen, long stamp,
+            RelayLinkInfo? unclaimed = null)
+        {
+            if (handle == 0 || !sockets.Alive || !sockets.TryInfo(handle, out var current)) return;
+            if (MatchesStamp(current, listen, stamp) || (unclaimed.HasValue && unclaimed.Value.Listen == listen &&
+                SameUnclaimed(current, unclaimed.Value))) sockets.Close(handle);
+        }
+
         private static long _stamp;
         // Never reused in this process, so a recycled native number cannot match an older owner.
         internal static long NextStamp() => Interlocked.Increment(ref _stamp);
