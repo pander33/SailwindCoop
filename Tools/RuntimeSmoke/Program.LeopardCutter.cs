@@ -28,5 +28,9 @@ internal static partial class Program
             "promotion must wait for confirmed cutter projection and never publish an absent active body");
         Assert(Calls("PreTrapdoorActivate", "SimulatesLeopard") && Calls("PreCarriageActivate", "SimulatesLeopard") && Calls("PreCannonActivate", "SimulatesLeopard") && Calls("PreCarriageMove", "SimulatesLeopard") && Calls("PreCannonFire", "SimulatesLeopard") && Calls("PostCarriageMove", "SimulatesLeopard") && Calls("PostCannonFire", "SimulatesLeopard"),
             "local mutations and state publication must require granted hull simulation");
+        Assert(Calls("HandleOnHost", "HandleGunportToggleRequest") && Calls("HandleGunportToggleRequest", "OnActivate") && Calls("HandleGunportToggleRequest", "ToggleCloneGunportGroup") && Calls("HandleGunportToggleRequest", "Send"),
+            "forwarded guest requests must publish actual gunport state for canonical and clone paths even when projection callbacks are suppressed");
+        Assert(Calls("BroadcastCutterToggle", "TryClear") && Calls("BroadcastCutterToggle", "Reset"),
+            "successful authoritative local cutter transitions supersede completed inherited cuts before initial snapshot");
     }
 }

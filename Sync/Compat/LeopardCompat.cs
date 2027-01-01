@@ -1805,6 +1805,9 @@ namespace SailwindCoop.Sync
 
         private static bool BroadcastCutterToggle(ShipContext ctx, bool nowActive)
         {
+            // The caller has completed an authoritative local transition (or initial cut).
+            // It supersedes any already projected inherited cut, even if capture must retry.
+            if (ctx.CutterProjection.TryClear()) ctx.CutterOrder.Reset();
             ctx.CutterHasSentPose = false;
             ctx.CutterSendAccum = 0f;
             if (!TryCaptureCutterPose(ctx, nowActive, out var real, out var rot))
@@ -2014,34 +2017,8 @@ namespace SailwindCoop.Sync
                     InvokeBell(ctx);
                     break;
                 case LeopardEventKind.GunportToggle:
-                {
-                    if (ctx.IsClone)
-                    {
-                        ToggleCloneGunportGroup(ctx, msg.Index, allowAudio: true);
-                        var first = FirstLiveTrapdoor(GunportList(ctx, msg.Index));
-                        if (first != null)
-                        {
-                            Send(new LeopardStateMsg
-                            {
-                                Kind = LeopardEventKind.GunportState,
-                                Index = msg.Index,
-                                Flag = first.IsOpen(),
-                                BoatIndex = WireBoat(ctx.BoatIndex),
-                            });
-                        }
-                    }
-                    else
-                    {
-                        var first = FirstLiveTrapdoor(GunportList(ctx, msg.Index));
-                        if (first != null)
-                        {
-                            _applying = true;
-                            try { first.OnActivate(); }
-                            finally { _applying = false; }
-                        }
-                    }
+                    HandleGunportToggleRequest(ctx, msg.Index);
                     break;
-                }
                 case LeopardEventKind.CarriageReq:
                     if (ctx.Carriages != null && msg.Index < ctx.Carriages.Length && ctx.Carriages[msg.Index] != null)
                     {
@@ -2122,6 +2099,33 @@ namespace SailwindCoop.Sync
                     }
                     break;
             }
+        }
+
+        private static void HandleGunportToggleRequest(ShipContext ctx, byte group)
+        {
+            if (!SimulatesLeopard(ctx) || group > 2) return;
+            if (ctx.IsClone)
+                ToggleCloneGunportGroup(ctx, group, allowAudio: true);
+            else
+            {
+                var native = FirstLiveTrapdoor(GunportList(ctx, group));
+                if (native == null) return;
+                _applying = true;
+                try { native.OnActivate(); }
+                finally { _applying = false; }
+            }
+            // Forwarded actions are authoritative requests, not server projections.
+            // The native postfix is deliberately suppressed, so publish the actual result once.
+            if (!SimulatesLeopard(ctx)) return;
+            var first = FirstLiveTrapdoor(GunportList(ctx, group));
+            if (first == null) return;
+            Send(new LeopardStateMsg
+            {
+                Kind = LeopardEventKind.GunportState,
+                Index = group,
+                Flag = first.IsOpen(),
+                BoatIndex = WireBoat(ctx.BoatIndex),
+            });
         }
 
         private static void HandleOnClient(LeopardStateMsg msg)
