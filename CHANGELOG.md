@@ -5,6 +5,8 @@ All notable user-facing changes are documented in this file.
 ## [0.21.0] - 2027-01-01
 
 - **Everyone must update:** update the Dedicated server, host, and all clients together.
+- **Automatic server backups:** rotation keeps the configured number of verified recovery points before pruning older archives. An incomplete or corrupted archive no longer displaces a recoverable backup.
+- **Hull repair:** pending caulking requests now follow their exact vessel and authority generation; switching simulator or refitting no longer blocks a subsequent valid repair.
 - **Caulking and wind:** interrupted caulking requests no longer leave the current ship simulator waiting indefinitely; the client explains why a repair cannot be applied, including when a hull is already caulked. Wind no longer interpolates toward the previous bubble leader after a change of simulator. Weather and wind can still change between bubbles.
 - **Mod API and SDK:** improved persistent vessel state, client callback cleanup, server plugin dependency lifetimes, and SDK package verification for mod authors. Stopped plugins cannot leave scheduled work behind, and stale callbacks or permissions cannot carry over to another vessel or multiplayer session.
 - **Multiplayer reliability:** vessel handover cleanup now stays with its own session. Help requests handle retries and cancellations without duplicating or removing another report, and text-only fallback gets a fresh reply window.
