@@ -201,12 +201,12 @@ namespace SailwindCoop.WorldServer
             // First mark the whole required-dependency closure, without calling any
             // plugin or logging hook. One consumer's OnStop can re-enter another
             // branch of the cascade before that branch would ordinarily stop.
-            var faults = new List<(RegisteredV4Plugin Plugin, string Missing)>();
+            var faults = new List<KeyValuePair<RegisteredV4Plugin, string>>();
             var cleanup = new List<RegisteredV4Plugin>();
             void Mark(RegisteredV4Plugin current, string missing)
             {
                 if (!BeginTeardownV4Plugin(current)) return;
-                if (missing != null) faults.Add((current, missing));
+                if (missing != null) faults.Add(new KeyValuePair<RegisteredV4Plugin, string>(current, missing));
                 for (int i = _v4Plugins.Count - 1; i >= 0; i--)
                 {
                     RegisteredV4Plugin dependent = _v4Plugins[i];
@@ -223,7 +223,7 @@ namespace SailwindCoop.WorldServer
             }
             Mark(entry, null);
             foreach (var fault in faults)
-                fault.Plugin.FaultGuard.ForceSuspend("required dependency", new InvalidOperationException("Required plugin unavailable: " + fault.Missing), EmitLog);
+                fault.Key.FaultGuard.ForceSuspend("required dependency", new InvalidOperationException("Required plugin unavailable: " + fault.Value), EmitLog);
             // Finish in the original reverse/postorder: providers are still available
             // from DI throughout each consumer's cleanup, even though callbacks are fenced.
             foreach (var plugin in cleanup)
