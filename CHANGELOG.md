@@ -5,6 +5,8 @@ All notable user-facing changes are documented in this file.
 ## [0.21.0] - 2027-01-01
 
 - **Everyone must update:** update the Dedicated server, host, and all clients together.
+- **Steam Relay:** connection cleanup and rejection now track the exact native connection instance, so delayed callbacks cannot close a replacement connection.
+- **Server plugins:** fixed registration ownership and shutdown ordering for network handlers, market modifiers, panel callbacks, and required dependencies. Removed or stopping registrations no longer receive new callbacks during cleanup.
 - **Automatic server backups:** rotation keeps the configured number of verified recovery points before pruning older archives. An incomplete or corrupted archive no longer displaces a recoverable backup.
 - **Hull repair:** pending caulking requests now follow their exact vessel and authority generation; switching simulator or refitting no longer blocks a subsequent valid repair.
 - **Caulking and wind:** interrupted caulking requests no longer leave the current ship simulator waiting indefinitely; the client explains why a repair cannot be applied, including when a hull is already caulked. Wind no longer interpolates toward the previous bubble leader after a change of simulator. Weather and wind can still change between bubbles.
