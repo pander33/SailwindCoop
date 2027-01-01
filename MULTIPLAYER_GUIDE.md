@@ -691,7 +691,7 @@ differ between players.
 
 Known behaviour with other mods:
 
-- **Shipyard Expansion**: sail angle, jib flip and sail texture are sent with a refit, and a
+- **Shipyard Expansion** (unstable, co-op support is not finished): sail angle, jib flip and sail texture are sent with a refit, and a
   player's refit updates them in the server's save.
 - **Anchor Improvements**: version 1.1.7 on Thunderstore fails to load on game 0.38 and newer, with
   or without co-op (reported by its users). With version 2.0.0 (its GitHub source), an anchor thrown
