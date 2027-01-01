@@ -382,7 +382,7 @@ namespace SailwindCoop.Sync
                 clonedSaveable.extraSetting = false;
                 ResetSaveableFlags(clonedSaveable);
 
-                // 2. Clone walkCol and remap BoatRefs / BoatEmbarkCollider / BoatPartOption / Mast links.
+                // 2. Clone the walk deck and reconnect the hull before either copy wakes.
                 BoatRefs clonedRefs = clonedBody.GetComponent<BoatRefs>();
                 Transform walkColParent = null;
                 Transform clonedWalkCol = null;
@@ -416,82 +416,10 @@ namespace SailwindCoop.Sync
                     // the local player stands on the template, the player's controller. Copies would
                     // drive the template's items and overwrite Refs.charController / Refs.observerMirror on Awake.
                     strippedRuntime += StripRuntimeOnlyObjects(clonedWalkCol);
-                    clonedRefs.walkCol = clonedWalkCol;
-
-                    BoatEmbarkCollider[] embarkCols = clonedBody.GetComponentsInChildren<BoatEmbarkCollider>(true);
-                    if (embarkCols != null)
-                    {
-                        for (int i = 0; i < embarkCols.Length; i++)
-                        {
-                            BoatEmbarkCollider ec = embarkCols[i];
-                            if (ec != null && ec.walkCollider != null &&
-                                walkMap.TryGetValue(ec.walkCollider, out Transform mapped) && mapped != null)
-                                ec.walkCollider = mapped;
-                        }
-                    }
-
-                    BoatPartOption[] partOpts = clonedBody.GetComponentsInChildren<BoatPartOption>(true);
-                    if (partOpts != null)
-                    {
-                        for (int i = 0; i < partOpts.Length; i++)
-                        {
-                            BoatPartOption po = partOpts[i];
-                            if (po != null && po.walkColObject != null &&
-                                walkMap.TryGetValue(po.walkColObject.transform, out Transform mappedWalkObj) && mappedWalkObj != null)
-                            {
-                                po.walkColObject = mappedWalkObj.gameObject;
-                            }
-                        }
-                    }
-
-                    Mast[] clonedMasts = clonedBody.GetComponentsInChildren<Mast>(true);
-                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(clonedMasts);
-                    Rigidbody clonedRb = clonedBody.GetComponent<Rigidbody>();
-                    if (clonedMasts != null)
-                    {
-                        for (int i = 0; i < clonedMasts.Length; i++)
-                        {
-                            Mast m = clonedMasts[i];
-                            if (m == null) continue;
-                            m.shipRigidbody = clonedRb;
-                            if (m.walkColMast != null &&
-                                walkMap.TryGetValue(m.walkColMast, out Transform mappedMast) && mappedMast != null)
-                                m.walkColMast = mappedMast;
-                            DestroyCopiedSails(m, clonedBody.transform, protectedHullAtts);
-                            if (suppressDefaultSails)
-                            {
-                                m.startSailPrefab = null;
-                                m.startSailPrefabs = Array.Empty<GameObject>();
-                            }
-                        }
-                    }
-
-                    // Clear pre-copied template Mast references so BoatRefs.RegisterMast populates fresh array on Awake.
-                    clonedRefs.masts = Array.Empty<Mast>();
-                    StripOrphanedSailControllers(clonedBody.transform, protectedHullAtts);
+                    RemapWalkLinks(clonedRefs, clonedWalkCol, walkMap);
                 }
-                else
-                {
-                    Mast[] clonedMasts = clonedBody.GetComponentsInChildren<Mast>(true);
-                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(clonedMasts);
-                    if (clonedMasts != null)
-                    {
-                        for (int i = 0; i < clonedMasts.Length; i++)
-                        {
-                            Mast m = clonedMasts[i];
-                            if (m == null) continue;
-                            DestroyCopiedSails(m, clonedBody.transform, protectedHullAtts);
-                            if (suppressDefaultSails)
-                            {
-                                m.startSailPrefab = null;
-                                m.startSailPrefabs = Array.Empty<GameObject>();
-                            }
-                        }
-                    }
-                    if (clonedRefs != null)
-                        clonedRefs.masts = Array.Empty<Mast>();
-                    StripOrphanedSailControllers(clonedBody.transform, protectedHullAtts);
-                }
+                NormalizeCabinDoors(templateBody, clonedBody.transform, clonedWalkCol, bodyTransformMap);
+                PrepareCopiedMasts(clonedBody, clonedRefs, suppressDefaultSails);
 
                 // 3. Reset MooringSet & PickupableBoatMooringRopes cleanly to coil poses (template might be moored!).
                 var ropeRemap = new Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope>();
@@ -794,6 +722,73 @@ namespace SailwindCoop.Sync
 
         private static void StripOrphanedSailControllers(Transform cloneRoot, HashSet<Transform> protectedTransforms)
             => BoatCloneRigBuilder.StripOrphanedSailControllers(cloneRoot, protectedTransforms);
+
+        // Instantiate remaps references inside the hull, but the walk deck was copied separately.
+        // Keep hull-local and external references intact, including mixed childOptions arrays.
+        private static void RemapWalkLinks(BoatRefs hull, Transform deck, Dictionary<Transform, Transform> walkMap)
+        {
+            Transform Remap(Transform source) =>
+                source != null && walkMap.TryGetValue(source, out var copy) && copy != null ? copy : source;
+            GameObject RemapObject(GameObject source) => source != null ? Remap(source.transform).gameObject : null;
+
+            hull.walkCol = deck;
+            foreach (var embark in hull.GetComponentsInChildren<BoatEmbarkCollider>(true))
+                embark.walkCollider = Remap(embark.walkCollider);
+            foreach (var option in hull.GetComponentsInChildren<BoatPartOption>(true))
+            {
+                option.walkColObject = RemapObject(option.walkColObject);
+                if (option.childOptions == null) continue;
+                for (int j = 0; j < option.childOptions.Length; j++)
+                    option.childOptions[j] = RemapObject(option.childOptions[j]);
+            }
+            foreach (var mast in hull.GetComponentsInChildren<Mast>(true))
+                mast.walkColMast = Remap(mast.walkColMast);
+            foreach (var ladder in hull.GetComponentsInChildren<GPButtonRatlines>(true))
+                ladder.hardTeleportPos = Remap(ladder.hardTeleportPos);
+            foreach (var door in hull.GetComponentsInChildren<GPButtonHouseDoor>(true))
+                door.walkCol = Remap(door.walkCol);
+        }
+
+        private static void NormalizeCabinDoors(GameObject template, Transform body, Transform deck,
+            Dictionary<Transform, Transform> bodyMap)
+        {
+            foreach (var source in template.GetComponentsInChildren<GPButtonHouseDoor>(true))
+            {
+                if (!bodyMap.TryGetValue(source.transform, out var copy) || copy == null) continue;
+                // Awake captures localRotation as closed. A live template can be open or mid-swing.
+                copy.localRotation = CabinDoorMotion.ClosedRotation(source);
+            }
+            // Validate every copy, even when the template or walk-deck mapping was incomplete.
+            // Native motion and OnDisable will write through any surviving walkCol reference.
+            foreach (var door in body.GetComponentsInChildren<GPButtonHouseDoor>(true))
+            {
+                var collider = door.walkCol;
+                if (collider == null) continue;
+                if (collider.IsChildOf(body) || (deck != null && collider.IsChildOf(deck)))
+                    collider.localRotation = door.transform.localRotation;
+                else
+                    door.walkCol = null;
+            }
+        }
+
+        private static void PrepareCopiedMasts(GameObject body, BoatRefs refs, bool suppressDefaultSails)
+        {
+            var masts = body.GetComponentsInChildren<Mast>(true);
+            var attachments = CollectMastAttachments(masts);
+            var rb = body.GetComponent<Rigidbody>();
+            foreach (var mast in masts)
+            {
+                if (mast == null) continue;
+                mast.shipRigidbody = rb;
+                DestroyCopiedSails(mast, body.transform, attachments);
+                if (!suppressDefaultSails) continue;
+                mast.startSailPrefab = null;
+                mast.startSailPrefabs = Array.Empty<GameObject>();
+            }
+            // BoatRefs.RegisterMast populates a fresh array on Awake.
+            if (refs != null) refs.masts = Array.Empty<Mast>();
+            StripOrphanedSailControllers(body.transform, attachments);
+        }
 
         private static void MapHierarchyRecursive(Transform src, Transform dst, Dictionary<Transform, Transform> map)
         {

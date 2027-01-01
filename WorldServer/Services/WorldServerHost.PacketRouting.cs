@@ -1109,6 +1109,7 @@ namespace SailwindCoop.WorldServer
             SendMissionPortPolicyAtJoin(session);
             SendCrewMissionsToSession(session, projectReputation: true);
             SendPreparedMissionHistory(session);
+            ReplayCabinDoors(session);
             ReplayBubbleWorldState(session, logicNowMs);
             if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble))
             {

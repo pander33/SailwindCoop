@@ -2259,6 +2259,7 @@ namespace SailwindCoop.WorldServer
                 throw new System.IO.InvalidDataException("Storing this hull would strand a typed native socket.");
             if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
             vr.IsStored = true;
+            vr.StoreCabinDoors();
             vr.StoredAtUtcMs = storedAtUtcMs;
             vr.SimState = VesselSimState.Parked;
             vr.AssignedBubbleId = 0;

@@ -208,16 +208,46 @@ namespace SailwindCoop.Net
         }
     }
 
-    /// <summary>ReliableOrdered. Absolute open/closed target of one island house door. A client sends
-    /// it to the host after a real click; the host sends it to every client. Door = scene index of
-    /// the door's SaveableObject (high byte) and its ordinal among that object's doors (low byte).</summary>
+    /// <summary>ReliableOrdered absolute target. Islands keep their original scene:ordinal key.
+    /// A cabin appends the slot, vessel identity and observed manifest generation.</summary>
     public sealed class HouseDoorMsg : INetMessage
     {
         public ushort Door;
         public bool Open;
+        public ushort BoatIndex;
+        public System.Guid VesselId;
+        public uint Generation;
         public MsgType Type => MsgType.HouseDoor;
-        public void Serialize(NetDataWriter writer) { writer.Put(Door); writer.Put(Open); }
-        public void Deserialize(NetDataReader reader) { Door = reader.GetUShort(); Open = reader.GetBool(); }
+        public void Serialize(NetDataWriter writer)
+        {
+            writer.Put(Door);
+            writer.Put(Open);
+            if (BoatIndex == 0 && VesselId == System.Guid.Empty && Generation == 0) return;
+            ValidateCabin();
+            writer.Put(BoatIndex);
+            BubbleWire.PutGuid(writer, VesselId);
+            writer.Put(Generation);
+        }
+        public void Deserialize(NetDataReader reader)
+        {
+            Door = reader.GetUShort();
+            Open = reader.GetBool();
+            BoatIndex = 0;
+            VesselId = System.Guid.Empty;
+            Generation = 0;
+            // Four bytes including MsgType are a complete island frame. Any extension is a full cabin address.
+            if (reader.AvailableBytes == 0) return;
+            if (reader.AvailableBytes != 22) throw new System.IO.InvalidDataException("Invalid cabin door address length");
+            BoatIndex = reader.GetUShort();
+            VesselId = BubbleWire.ReadGuid(reader);
+            Generation = reader.GetUInt();
+            ValidateCabin();
+        }
+        private void ValidateCabin()
+        {
+            if (BoatIndex == 0 || BoatIndex == ushort.MaxValue || VesselId == System.Guid.Empty || Door > byte.MaxValue)
+                throw new System.IO.InvalidDataException("Invalid cabin door address");
+        }
     }
 
     /// <summary>Authenticated client -> host, ReliableOrdered. Absolute phase of one actor/request

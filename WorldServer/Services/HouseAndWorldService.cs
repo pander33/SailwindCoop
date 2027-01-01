@@ -27,6 +27,20 @@ namespace SailwindCoop.WorldServer
         private void HandleHouseDoor(WorldClientSession session, HouseDoorMsg houseDoor)
         {
             if (session.Stage != PeerJoinStage.Playing) return;
+            if (houseDoor.BoatIndex != 0)
+            {
+                if (!_host.Database.TryGetVesselByBoatIndex(houseDoor.BoatIndex, out var vessel) ||
+                    vessel.IsStored || vessel.VesselId != houseDoor.VesselId ||
+                    houseDoor.Generation < vessel.CabinDoorMinGeneration || houseDoor.Generation > vessel.Generation) return;
+                if (houseDoor.Open)
+                    (vessel.CabinDoors ??= new HashSet<ushort>()).Add(houseDoor.Door);
+                else if (vessel.CabinDoors != null && vessel.CabinDoors.Remove(houseDoor.Door) && vessel.CabinDoors.Count == 0)
+                    vessel.CabinDoors = null;
+                // A ship can enter another bubble without its viewers changing bubbles. Include
+                // the sender so simultaneous clicks converge in server order on every client.
+                _host.Sessions.BroadcastToPlaying(PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
+                return;
+            }
             _host.HouseDoorStatesInternal[houseDoor.Door] = houseDoor.Open;
             _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
         }

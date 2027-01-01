@@ -4462,6 +4462,7 @@ internal static partial class Program
             { "SaveableObject", new[] { "extraCleanables" } },
             { "WorldItemSpawner", new[] { "item", "itemSpawnerIndex" } },
             { "GPButtonTrapdoor", new[] { "inMotion" } },
+            { "GPButtonHouseDoor", new[] { "closedRot", "openRot", "open", "inMotion" } },
             { "CookableFoodKettle", new[] { "kettle", "boilAudio" } },
             { "ShipItemStove", new[] { "fuelTrigger", "currentHeat", "slots" } },
             { "IslandMarketWarehouseArea", new[] { "goodsInArea" } },

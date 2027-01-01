@@ -195,6 +195,15 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void RegisterLiveIdentity(VesselManifestDto manifest)
+        {
+            ushort slot = manifest.BoatIndex;
+            if (!manifest.IsDynamicClone && _vesselIdsByBoat.TryGetValue(slot, out var previous) &&
+                previous != manifest.VesselId && GameState.playing && !GameState.currentlyLoading)
+                HouseDoorSync.ResetVanillaCabin(slot, DynamicBoatCloneManager.RegisteredObject(slot), manifest.VesselId);
+            _vesselIdsByBoat[slot] = manifest.VesselId;
+        }
+
         public void RegisterPrewarmVessels(VesselManifestDto[] vessels)
         {
             if (vessels == null) return;
@@ -204,7 +213,7 @@ namespace SailwindCoop.Sync
                 if (v != null && v.VesselId != Guid.Empty)
                 {
                     DynamicBoatCloneManager.ExpectClone(v.BoatIndex, v.IsDynamicClone);
-                    _vesselIdsByBoat[v.BoatIndex] = v.VesselId;
+                    RegisterLiveIdentity(v);
                     _knownVesselStates[v.BoatIndex] = v;
                     if (!_simulatedBoats.Contains(v.BoatIndex) && !_slavedBoats.Contains(v.BoatIndex))
                         _freshColdWakeupBoats.Add(v.BoatIndex);
@@ -238,7 +247,7 @@ namespace SailwindCoop.Sync
         {
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
             DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
-            _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
+            RegisterLiveIdentity(manifest);
             _knownVesselStates[manifest.BoatIndex] = manifest;
             _pendingColdWakeupDeadlines.Remove(manifest.BoatIndex);
             _coldWakeupMooringsHandled.Remove(manifest.BoatIndex);
@@ -291,7 +300,7 @@ namespace SailwindCoop.Sync
             _pendingRelocatedPierMoorings.Remove(manifest.BoatIndex);
             _coldWakeupMooringsHandled.Remove(manifest.BoatIndex);
             DynamicBoatCloneManager.ExpectClone(manifest.BoatIndex, manifest.IsDynamicClone);
-            _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
+            RegisterLiveIdentity(manifest);
             _knownVesselStates[manifest.BoatIndex] = manifest;
             if (!manifest.IsDynamicClone)
             {

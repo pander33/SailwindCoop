@@ -172,6 +172,7 @@ namespace SailwindCoop.Sync
                             HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard, notifyNetwork: false);
                             continue;
                         }
+                        HouseDoorSync.ResetVanillaCabin((ushort)sceneIdx, so, vr.VesselId);
                         UnhideStoredVanillaVessel((ushort)sceneIdx, so);
                         ApplyVesselAppearanceAndDamage(
                             so,
@@ -494,6 +495,7 @@ namespace SailwindCoop.Sync
                     HideStoredVanillaVessel(idx, so, pb, Runtime.CoopBehaviour.Instance?.Shipyard, notifyNetwork: false);
                     continue;
                 }
+                HouseDoorSync.ResetVanillaCabin(idx, so, vr.VesselId);
                 UnhideStoredVanillaVessel(idx, so);
                 ApplyVesselAppearanceAndDamage(
                     so,
@@ -553,6 +555,7 @@ namespace SailwindCoop.Sync
             EnsureReflection();
             bool wasOwned = so.extraSetting;
 
+            HouseDoorSync.ResetVanillaCabin(boatIndex, so);
             EvacuateAndDisembarkVessel(boatIndex, so.transform, null, notifyNetwork: notifyNetwork);
             MooringSync.ReleaseIncomingMoorings(boatIndex, so.transform);
             BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
@@ -959,6 +962,7 @@ namespace SailwindCoop.Sync
         {
             _ = cc;
             LeopardCompat.OnCloneRemoved(entry.SceneIndex);
+            HouseDoorSync.Instance?.RemoveVessel((ushort)entry.SceneIndex, entry.VesselId);
             EvacuateAndDisembarkVessel(
                 (ushort)entry.SceneIndex,
                 entry.Body != null ? entry.Body.transform : null,

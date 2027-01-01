@@ -17,6 +17,8 @@ namespace SailwindCoop.Runtime
         private void ResetScopedRefresh()
         {
             _scopedRefreshGate.Reset();
+            _refreshDoors.Clear();
+            _refreshDoorCount = 0;
             _scopedRefreshFence = null;
             _scopedRefreshSnapshot = null;
         }

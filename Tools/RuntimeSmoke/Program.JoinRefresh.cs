@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using Mono.Cecil;
 using SailwindCoop.Runtime;
 
@@ -8,7 +9,7 @@ internal static partial class Program
 {
     private static void RunJoinRefreshClientTests()
     {
-        Test("HostThisGame T22: reliable water and controls cross real receive and replay paths", TestRefreshDispatcher);
+        Test("HostThisGame T22: reliable water, controls and large cabin baselines survive bulk lag", TestRefreshDispatcher);
         Test("HostThisGame T22: reconnect retires old grant after removal or 500m move", TestRefreshReconnect);
         Test("HostThisGame T22: only temporary berth conflicts are reversible", () => WithRuntimeAssembly(asm =>
         {
@@ -410,6 +411,31 @@ internal static partial class Program
         Envelope("BubbleControlEnvelopeMsg", 0x6851, 0);
         Envelope("VesselHandoverSnapshotMsg", 0, 0);
         Assert(after.Count == 8, "chart, lease controls, offer and handover must reach the same mailbox");
+        var doorType = asm.GetType("SailwindCoop.Net.HouseDoorMsg", true);
+        var doorTag = doorType.GetProperty("Type").GetValue(Value("HouseDoorMsg"));
+        var dispatch = session.GetMethod("HandleScopedPacket", f);
+        var hulls = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+        void Cabin(int hull, int ordinal, bool open)
+        {
+            var door = Value("HouseDoorMsg");
+            doorType.GetField("BoatIndex").SetValue(door, (ushort)(10000 + hull));
+            doorType.GetField("VesselId").SetValue(door, hulls[hull]);
+            doorType.GetField("Door").SetValue(door, (ushort)ordinal);
+            doorType.GetField("Open").SetValue(door, open);
+            Assert((bool)dispatch.Invoke(client, new object[] { doorTag, door, peer, (byte)0,
+                LiteNetLib.DeliveryMethod.ReliableOrdered, 26 }), "buffer cabin while bulk is in flight");
+        }
+        var delivered = new List<object>();
+        var callback = session.GetField("OnGameMessage");
+        var args = callback.FieldType.GetMethod("Invoke").GetParameters().Select(p => Expression.Parameter(p.ParameterType)).ToArray();
+        callback.SetValue(client, Expression.Lambda(callback.FieldType,
+            Expression.Call(Expression.Constant(delivered), typeof(List<object>).GetMethod("Add"), args[1]), args).Compile());
+        int bytes = (int)Field("_scopedBufferedBytes");
+        for (int hull = 0; hull < hulls.Length; hull++)
+            for (int ordinal = 0; ordinal < 256; ordinal++) Cabin(hull, ordinal, true);
+        for (int i = 0; i < 5000; i++) Cabin(0, 4, i % 2 == 0);
+        Assert(delivered.Count == 0 && after.Count == 8 && (int)Field("_scopedBufferedBytes") == bytes,
+            "5120 distinct targets and a click burst wait outside the linear mailbox");
         Assert((bool)Gate("OnSnapshotBegin", new object[] { null }) &&
                (bool)Gate("OnSnapshotComplete", new object[] { null }) &&
                (bool)Gate("OnBarrier", (byte)2, 15u, (byte)2, 6u, null) &&
@@ -419,6 +445,54 @@ internal static partial class Program
         State("Playing");
         Assert((bool)session.GetMethod("ReplayScoped", f).Invoke(client, new[] { ticket, after, deferred }) &&
                after.Count == 0 && deferred.Count == 8, "no early projection or double handling");
+        Assert(delivered.Count == 5120 && delivered.Count(d => !(bool)doorType.GetField("Open").GetValue(d)) == 1 &&
+            delivered.Any(d => (Guid)doorType.GetField("VesselId").GetValue(d) == hulls[0] &&
+                (ushort)doorType.GetField("Door").GetValue(d) == 4 && !(bool)doorType.GetField("Open").GetValue(d)) &&
+            ((System.Collections.IDictionary)Field("_refreshDoors")).Count == 0 &&
+            (int)Field("_refreshDoorCount") == 0,
+            "Every door replays once after bulk without copying into the linear queue, with the final close winning only on its own hull");
+
+        // Verify the distinct refresh door address budget bounds unbounded GUID/slot floods while
+        // keeping in-place replacement of existing addresses free.
+        var capClient = Activator.CreateInstance(session, Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext", true)), null, null, null);
+        session.GetProperty("SupportsScopedAuthorityV1", f).SetValue(capClient, true);
+        session.GetProperty("InPlaceReconnectMode", f).SetValue(capClient, true);
+        session.GetProperty("State", f).SetValue(capClient, Enum.Parse(session.GetProperty("State").PropertyType, "WaitingLiveGrant"));
+        session.GetField("_serverPeer", f).SetValue(capClient, peer);
+        var capAttempt = session.GetField("_joinAttempt", f).GetValue(capClient);
+        capAttempt.GetType().GetField("_now", f).SetValue(capAttempt, new Func<double>(() => 0d));
+        capAttempt.GetType().GetMethod("Begin", f).Invoke(capAttempt, null);
+        var capGate = session.GetField("_scopedRefreshGate", f).GetValue(capClient);
+        capGate.GetType().GetMethod("ArmInitial", f).Invoke(capGate, new object[] { 15u, 1u, 2u, 3u, null });
+        Assert((bool)capGate.GetType().GetMethod("OnRefreshFence", f).Invoke(capGate,
+                new object[] { 15u, 4u, 5u, 6u, new Func<bool>(() => true), null }) &&
+            (bool)capGate.GetType().GetMethod("OnBarrier", f).Invoke(capGate,
+                new object[] { (byte)0, 15u, (byte)0, 4u, null }),
+            "cap test refresh gate must reach post-barrier interactive buffering");
+        int doorCap = (int)session.GetField("MaxRefreshDoorTargets",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        Assert(doorCap >= 5120 && doorCap <= 65536, "refresh door target cap must allow large worlds while bounding memory");
+        var firstGuid = Guid.NewGuid();
+        void CapDoor(Guid id, ushort ord, bool open)
+        {
+            var d = Value("HouseDoorMsg");
+            doorType.GetField("BoatIndex").SetValue(d, (ushort)10040);
+            doorType.GetField("VesselId").SetValue(d, id);
+            doorType.GetField("Door").SetValue(d, ord);
+            doorType.GetField("Open").SetValue(d, open);
+            dispatch.Invoke(capClient, new object[] { doorTag, d, peer, (byte)0, LiteNetLib.DeliveryMethod.ReliableOrdered, 26 });
+        }
+        CapDoor(firstGuid, 0, true);
+        session.GetField("_refreshDoorCount", f).SetValue(capClient, doorCap);
+        CapDoor(firstGuid, 0, false);
+        Assert(session.GetProperty("State", f).GetValue(capClient).ToString() == "WaitingLiveGrant" &&
+            (int)session.GetField("_refreshDoorCount", f).GetValue(capClient) == doorCap,
+            "replacing an existing refresh door address at the cap must stay free");
+        CapDoor(Guid.NewGuid(), 0, true);
+        Assert(session.GetProperty("State", f).GetValue(capClient).ToString() != "WaitingLiveGrant" &&
+            ((System.Collections.IDictionary)session.GetField("_refreshDoors", f).GetValue(capClient)).Count == 0 &&
+            (int)session.GetField("_refreshDoorCount", f).GetValue(capClient) == 0,
+            "exceeding the distinct refresh door address cap must abort JoinRefresh and clear the buffer");
         // Control envelopes exercise routing only. The water packets carry valid endpoint revisions.
         authority.GetType().GetMethod("ApplyBubbleAssign").Invoke(authority,
             new object[] { 2u, 3u, 4u, 4u, Array.Empty<ushort>(), Array.Empty<ushort>(), true });

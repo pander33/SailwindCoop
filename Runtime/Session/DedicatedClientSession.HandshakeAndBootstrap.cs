@@ -1088,6 +1088,10 @@ namespace SailwindCoop.Runtime
                 // Install once before catch-up, including embedded hosts that skip disk staging.
                 if (Bootstrap.LastBootstrap != null)
                 {
+                    // Retained Unity objects outlive the session's door targets. Do this before
+                    // either catch-up path, including a subsequent scoped JoinRefresh.
+                    if (SkipDiskStageForLocalHost || InPlaceReconnectMode)
+                        CoopBehaviour.Instance?.HouseDoors?.ResetRetainedCabins();
                     ItemDedicatedBridge.SeedFromBootstrap(ItemLedger, Bootstrap.LastBootstrap);
                     CoopBehaviour.Instance?.Items?.SeedServerBeltIds(Bootstrap.LastBootstrap.Items, PlayerId);
                 }

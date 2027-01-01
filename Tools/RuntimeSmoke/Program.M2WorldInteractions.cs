@@ -23,6 +23,74 @@ internal static partial class Program
         }
 
         var doors = types.Single(t => t.Name == "HouseDoorSync");
+        var clones = types.Single(t => t.Name == "DynamicBoatCloneManager");
+        var remap = clones.Methods.Single(m => m.Name == "RemapWalkLinks");
+        var normalize = clones.Methods.Single(m => m.Name == "NormalizeCabinDoors");
+        static string[] Calls(MethodDefinition method) => method.Body.Instructions
+            .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
+        static bool IncludesInactiveDoors(MethodDefinition method) => method.Body.Instructions.Any(i =>
+            i.Operand is GenericInstanceMethod g && g.Name == "GetComponentsInChildren" &&
+            g.GenericArguments[0].Name == "GPButtonHouseDoor" && i.Previous.OpCode.Code == Code.Ldc_I4_1);
+        foreach (var name in new[] { "EnsurePrototypeCaptured", "CloneTemplateCore" })
+        {
+            var body = clones.Methods.Single(m => m.Name == name).Body.Instructions;
+            var calls = body.Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
+            Assert(calls.IndexOf("StripCopiedTrapdoorColliders") >= 0 &&
+                calls.IndexOf(remap.Name) > calls.IndexOf("StripCopiedTrapdoorColliders") &&
+                calls.IndexOf(normalize.Name) > calls.IndexOf(remap.Name) &&
+                calls.IndexOf(normalize.Name) < calls.IndexOf("PrepareCopiedMasts"),
+                name + " must reconnect the walk deck while the hull is still staged");
+            int Offset(string call) => body.Single(i => i.Operand is MethodReference m && m.Name == call).Offset;
+            int deck = Offset(remap.Name), cabin = Offset(normalize.Name);
+            Assert(body.Any(i => i.Offset < deck && i.OpCode.FlowControl == FlowControl.Cond_Branch &&
+                i.Operand is Instruction target && target.Offset > deck && target.Offset < cabin),
+                name + " must normalize doors even when the walk deck branch is skipped");
+        }
+        bool Writes(string type, string field) => remap.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld &&
+            i.Operand is FieldReference f && f.DeclaringType.Name == type && f.Name == field);
+        Assert(Writes("GPButtonHouseDoor", "walkCol") && Writes("GPButtonRatlines", "hardTeleportPos") &&
+            Writes("BoatPartOption", "walkColObject") && Writes("BoatEmbarkCollider", "walkCollider") &&
+            Writes("Mast", "walkColMast") && remap.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                f.Name == "childOptions") && remap.Body.Instructions.Any(i => i.OpCode.Code == Code.Stelem_Ref) &&
+            IncludesInactiveDoors(normalize) && Calls(normalize).Contains("ClosedRotation") &&
+            Calls(normalize).Count(n => n == "IsChildOf") == 2 && Calls(normalize).Count(n => n == "set_localRotation") == 2,
+            "Hull buttons, mixed child options, and both closed poses must be remapped before Awake");
+        Assert(normalize.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.DeclaringType.Name == "GPButtonHouseDoor" && f.Name == "walkCol" &&
+                i.Previous.OpCode.Code == Code.Ldnull) &&
+            Calls(normalize).Count(n => n == "GetComponentsInChildren") == 2,
+            "The copied hierarchy must clear external walkCol links independently of source mapping");
+        var bind = doors.NestedTypes.Single(t => t.Name == "Cabin").Methods.Single(m => m.Name == "Bind");
+        Assert(IncludesInactiveDoors(bind) && Calls(bind).Contains("Exists") && Calls(bind).Contains("IndexOf") &&
+            Calls(bind).Contains("NeedsRescan") && !Calls(bind).Contains("FindObjectsOfTypeAll") &&
+            bind.Parameters.Last().Name == "activated" &&
+            clones.Methods.Single(m => m.Name == "DestroyCloneEntry").Body.Instructions.Any(i =>
+                i.Operand is MethodReference m && m.DeclaringType.Name == doors.Name && m.Name == "RemoveVessel"),
+            "Cabin bindings include inactive doors, recheck destroyed or unfamiliar buttons and retire on removal");
+        var coopMethods = types.Single(t => t.Name == "CoopBehaviour").Methods;
+        Assert(coopMethods.Any(m => m.HasBody && Calls(m).Contains("ReleaseControls") &&
+                Calls(m).Contains("InvalidateVessel") && Calls(m).Contains("InvalidateHull")),
+            "Structural refits invalidate the cabin binding together with the other hull controls");
+        var motion = types.Single(t => t.Name == "CabinDoorMotion");
+        var reset = Calls(motion.Methods.Single(m => m.Name == "ResetClosed"));
+        var resetStock = doors.Methods.Single(m => m.Name == "ResetVanillaCabin");
+        var core = Calls(clones.Methods.Single(m => m.Name == "ResetVanillaVesselCore"));
+        Assert(reset.Contains("StopAllCoroutines") && reset.Count(n => n == "SetValue") == 2 &&
+            reset.Contains("ClosedRotation") && reset.Count(n => n == "set_localRotation") == 2 &&
+            Calls(motion.Methods.Single(m => m.Name == "ClosedRotation")).Contains("Dot") &&
+            IncludesInactiveDoors(resetStock) && Calls(resetStock).Contains("ResetClosed") &&
+            Array.IndexOf(core, resetStock.Name) >= 0 && Array.IndexOf(core, resetStock.Name) < Array.IndexOf(core, "UnownSceneVessel") &&
+            Calls(clones.Methods.Single(m => m.Name == "HideStoredVanillaVessel")).Contains("ResetVanillaVesselCore"),
+            "Stock storage and sale stop motion, clear both flags and restore valid closed visual and collider poses before unown");
+        foreach (string route in new[] { "ReconcileVanillaVesselsInPlace", "ApplyJoinRefreshRebuildSet", "ApplyManifestToVanillaVesselIfLoaded" })
+            Assert(Calls(clones.Methods.Single(m => m.Name == route)).Contains(resetStock.Name), route + " resets reused stock doors");
+        var bootstrap = Calls(types.Single(t => t.Name == "DedicatedClientSession").Methods.Single(m => m.Name == "HandleJoinBootstrapEnd"));
+        var retained = Calls(doors.Methods.Single(m => m.Name == "ResetRetainedCabins"));
+        int baseline = Array.IndexOf(bootstrap, "ResetRetainedCabins");
+        Assert(baseline >= 0 && bootstrap.Take(baseline).Contains("get_SkipDiskStageForLocalHost") &&
+            bootstrap.Take(baseline).Contains("get_InPlaceReconnectMode") && baseline < Array.IndexOf(bootstrap, "TryCompleteCatchUp") &&
+            retained.Contains("FindObjectsOfTypeAll") && retained.Contains("IsCabin") && retained.Contains("ResetClosed") &&
+            !retained.Contains("Clear"), "Retained Embedded and reconnect scenes close cabins before catch-up without dropping queued targets");
         var dispatch = types.Single(t => t.Name == "CoopBehaviour").Methods.Single(m => m.Name == "OnGameMessage");
         Assert(!doors.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
             !doors.Methods.Any(m => m.Name == "SendBaseline" || m.Name == "Resync" || m.Name == "get_ClassicHost" ||
@@ -131,6 +199,122 @@ internal static partial class Program
                 Apply(current);
                 Assert(targets.Count == 1 && (bool)targets[(ushort)9] && !Denied(true),
                     "current catch-up baseline remains authoritative and assigned bubble deck is eligible");
+                var cabins = (IDictionary)doorType.GetField("_cabins", hidden).GetValue(door);
+                var slot = msgType.GetField("BoatIndex");
+                var vessel = msgType.GetField("VesselId");
+                var oldId = Guid.NewGuid();
+                var newId = Guid.NewGuid();
+                slot.SetValue(msg, (ushort)10040);
+                vessel.SetValue(msg, oldId);
+                Apply(stale);
+                Assert(cabins.Count == 0, "A detached server cannot seed a cabin before its hull exists");
+                Apply(current);
+                Assert(cabins.Count == 1 && (bool)targets[(ushort)9], "The unloaded clone is separate from the island");
+                var oldCabin = cabins[(ushort)10040];
+                var cabinType = oldCabin.GetType();
+                var rescan = cabinType.GetMethod("NeedsRescan", hidden);
+                bool Retry(int count, float now) => (bool)rescan.Invoke(oldCabin, new object[] { count, now });
+                cabinType.GetField("_nextScan", hidden).SetValue(oldCabin, 2f);
+                Assert(!Retry(9, 1f) && Retry(9, 2f) && !Retry(10, 4f),
+                    "Pending ordinal 9 retries at the hull deadline until the replacement appears without local input");
+                cabinType.GetField("_expectedCount", hidden).SetValue(oldCabin, 11);
+                Assert(!Retry(10, 1f) && Retry(10, 2f) && !Retry(11, 4f),
+                    "A destroyed button can shift an otherwise in-range ordinal until the full binding recovers");
+                // Same-hull refit invalidation must keep the prior layout expectation and schedule a stabilization check.
+                cabinType.GetMethod("Invalidate", hidden).Invoke(oldCabin, new object[] { true });
+                Assert((int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 11 &&
+                    Retry(11, 0f), "Same-hull invalidation preserves expected count and forces immediate rebind");
+                cabinType.GetField("_rescanPending", hidden).SetValue(oldCabin, false);
+                cabinType.GetField("_nextScan", hidden).SetValue(oldCabin, 5f);
+                Assert(!Retry(11, 4f) && Retry(11, 5f),
+                    "Same-hull invalidation keeps one bounded stabilization rescan after rebinding");
+                // Surviving buttons must stay at their original ordinals while a replacement is temporarily absent.
+                var gpDoorType = cabinType.GetField("_buttons", hidden).FieldType.GetElementType();
+                var prevButtons = Array.CreateInstance(gpDoorType, 5);
+                for (int i = 0; i < 5; i++)
+                    prevButtons.SetValue(FormatterServices.GetUninitializedObject(gpDoorType), i);
+                var replacement = FormatterServices.GetUninitializedObject(gpDoorType);
+                var surviving = (IList)Activator.CreateInstance(typeof(System.Collections.Generic.List<>).MakeGenericType(gpDoorType));
+                surviving.Add(replacement);
+                surviving.Add(prevButtons.GetValue(2));
+                surviving.Add(prevButtons.GetValue(3));
+                surviving.Add(prevButtons.GetValue(4));
+                var preserve = cabinType.GetMethod("PreserveSurvivingPositions", BindingFlags.Static | BindingFlags.NonPublic);
+                var sparse = (Array)preserve.Invoke(null, new object[] { prevButtons, surviving });
+                Assert(sparse != null && sparse.Length == 5 &&
+                    ReferenceEquals(sparse.GetValue(0), null) && ReferenceEquals(sparse.GetValue(1), null) &&
+                    ReferenceEquals(sparse.GetValue(2), prevButtons.GetValue(2)) &&
+                    ReferenceEquals(sparse.GetValue(3), prevButtons.GetValue(3)) &&
+                    ReferenceEquals(sparse.GetValue(4), prevButtons.GetValue(4)),
+                    "Surviving cabin doors keep their stable ordinals while missing doors wait for replacement");
+                // Transient 2 -> 3 -> 2 overlap (deferred Destroy of A while A' already exists) must not
+                // permanently inflate _expectedCount or shift B's ordinal; confirmed 2 -> 3 -> 3 adopts 3.
+                var reconcile = cabinType.GetMethod("ReconcileLayout", hidden);
+                IList DoorList(params object[] items)
+                {
+                    var list = (IList)Activator.CreateInstance(typeof(System.Collections.Generic.List<>).MakeGenericType(gpDoorType));
+                    for (int i = 0; i < items.Length; i++) list.Add(items[i]);
+                    return list;
+                }
+                var doorA = FormatterServices.GetUninitializedObject(gpDoorType);
+                var doorA2 = FormatterServices.GetUninitializedObject(gpDoorType);
+                var doorB = FormatterServices.GetUninitializedObject(gpDoorType);
+                var doorC = FormatterServices.GetUninitializedObject(gpDoorType);
+                cabinType.GetMethod("Invalidate", hidden).Invoke(oldCabin, new object[] { false });
+                var init2 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA, doorB), false, false });
+                Assert(init2.Length == 2 && ReferenceEquals(init2.GetValue(0), doorA) && ReferenceEquals(init2.GetValue(1), doorB) &&
+                    (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2,
+                    "Initial 2-door layout establishes expected count 2");
+                var overlap3 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA, doorA2, doorB), false, false });
+                Assert(overlap3.Length == 2 && ReferenceEquals(overlap3.GetValue(0), doorA) && ReferenceEquals(overlap3.GetValue(1), doorB) &&
+                    (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == 3,
+                    "Transient 2 -> 3 overlap preserves [A, B] ordinals without inflating expected count");
+                var settled2 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA2, doorB), true, false });
+                Assert(settled2.Length == 2 && ReferenceEquals(settled2.GetValue(0), doorA2) && ReferenceEquals(settled2.GetValue(1), doorB) &&
+                    (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == -1 &&
+                    !(bool)cabinType.GetField("_stabilizeAfterRefit", hidden).GetValue(oldCabin),
+                    "2 -> 3 -> 2 settles cleanly on [A', B] with stable ordinals and stops rescanning");
+                // Transient 2 -> 0 -> 1 -> 2 must never treat the first empty observation as confirmed 0.
+                var emptyDrop = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(), true, false });
+                Assert(emptyDrop.Length == 0 && (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == 0,
+                    "First scheduled 2 -> 0 observation stays transient instead of resetting expected count to 0");
+                var partial1 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorB), true, false });
+                Assert(partial1.Length == 0 && (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == 1,
+                    "Partial recovery [B] after empty drop must not shift B to ordinal 0");
+                var restored2 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA2, doorB), true, false });
+                Assert(restored2.Length == 2 && ReferenceEquals(restored2.GetValue(0), doorA2) && ReferenceEquals(restored2.GetValue(1), doorB) &&
+                    (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == -1,
+                    "2 -> 0 -> 1 -> 2 restores [A', B] at their original ordinals");
+                var expand1 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA2, doorB, doorC), false, false });
+                Assert(expand1.Length == 2 && (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 2,
+                    "First observation of a third door waits for stabilization before expanding");
+                var expand2 = (Array)reconcile.Invoke(oldCabin, new object[] { DoorList(doorA2, doorB, doorC), true, false });
+                Assert(expand2.Length == 3 && ReferenceEquals(expand2.GetValue(2), doorC) &&
+                    (int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 3 &&
+                    (int)cabinType.GetField("_transientCount", hidden).GetValue(oldCabin) == -1,
+                    "Confirmed 2 -> 3 -> 3 adopts the new 3-door layout cleanly");
+                cabinType.GetMethod("Invalidate", hidden).Invoke(oldCabin, new object[] { false });
+                Assert((int)cabinType.GetField("_expectedCount", hidden).GetValue(oldCabin) == 0,
+                    "Full invalidation resets layout expectation when the hull root changes");
+                vessel.SetValue(msg, newId);
+                Apply(current);
+                void Retire(Guid id) => doorType.GetMethod("RemoveVessel", hidden)
+                    .Invoke(door, new object[] { (ushort)10040, id });
+                Retire(oldId);
+                Assert(cabins.Count == 1 && !ReferenceEquals(oldCabin, cabins[(ushort)10040]),
+                    "Destroying a previous clone must keep a replacement's queued target");
+                Retire(newId);
+                Assert(cabins.Count == 0, "Retiring the current clone releases its cabin targets");
+                slot.SetValue(msg, (ushort)30);
+                Apply(current);
+                Assert(cabins.Count == 1 && cabins.Contains((ushort)30), "Stock boats also use vessel addressing");
+                slot.SetValue(msg, (ushort)0);
+                vessel.SetValue(msg, Guid.Empty);
                 msgType.GetField("Open").SetValue(msg, false);
                 Apply(stale);
                 Assert((bool)targets[(ushort)9], "Detached traffic cannot overwrite an accepted target");
@@ -142,7 +326,7 @@ internal static partial class Program
                 Assert(targets.Count == 1 && !(bool)targets[(ushort)9],
                     "An absolute closed target replaces the prior open target after catch-up");
                 doorType.GetMethod("Clear").Invoke(door, null);
-                Assert(targets.Count == 0, "Session teardown discards all door targets");
+                Assert(targets.Count == 0 && cabins.Count == 0, "Session teardown discards all door targets");
 
                 Phase("Failed");
                 var copy = coopType.GetField("_loadedDedicatedWorldCopy", hidden);

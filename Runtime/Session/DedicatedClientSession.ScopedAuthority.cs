@@ -32,6 +32,12 @@ namespace SailwindCoop.Runtime
         private readonly ScopedJoinBarrierLatch _scopedBarriers = new ScopedJoinBarrierLatch();
         private readonly List<PendingModBaseline> _scopedBefore = new List<PendingModBaseline>();
         private readonly List<PendingModBaseline> _scopedAfter = new List<PendingModBaseline>();
+        internal const int MaxRefreshDoorTargets = 16384;
+        // LiveGranted and the global door baseline can overtake the bulk refresh on lane 2.
+        // Keep one bounded absolute target per address outside the ordered event mailbox.
+        private readonly Dictionary<Tuple<ushort, Guid>, Dictionary<ushort, PendingModBaseline>> _refreshDoors =
+            new Dictionary<Tuple<ushort, Guid>, Dictionary<ushort, PendingModBaseline>>();
+        private int _refreshDoorCount;
         private int _scopedBufferedBytes;
         private bool _projectingScopedJoin, _scopedLiveReceived;
         // Kept across Stop, only overwritten by a completed join.
@@ -233,6 +239,38 @@ namespace SailwindCoop.Runtime
 
         private void BufferScopedJoinPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel, int packetBytes)
         {
+            var entry = new PendingModBaseline { Type = type, Message = msg, Peer = peer, Channel = channel };
+            if (State == DedicatedClientState.WaitingLiveGrant && channel == PeerExt.InteractiveChannel &&
+                _scopedRefreshGate.AfterBarrier(channel))
+            {
+                if (msg is HouseDoorMsg door)
+                {
+                    var hull = Tuple.Create(door.BoatIndex, door.VesselId);
+                    bool hasHull = _refreshDoors.TryGetValue(hull, out var targets);
+                    if (!hasHull || !targets.ContainsKey(door.Door))
+                    {
+                        if (_refreshDoorCount >= MaxRefreshDoorTargets)
+                        {
+                            RequireFreshScopedBootstrap("scoped-join-overflow", "The world changed too much during load. Rejoin for a fresh snapshot.");
+                            return;
+                        }
+                        if (!hasHull) _refreshDoors.Add(hull, targets = new Dictionary<ushort, PendingModBaseline>());
+                        _refreshDoorCount++;
+                    }
+                    targets[door.Door] = entry;
+                    return;
+                }
+                // Removal must also retire targets buffered before a same-identity restore.
+                if (msg is VesselLifecycleStateMsg change && change.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel)
+                {
+                    var hull = Tuple.Create(change.BoatIndex, change.VesselId);
+                    if (_refreshDoors.TryGetValue(hull, out var removed))
+                    {
+                        _refreshDoorCount -= removed.Count;
+                        _refreshDoors.Remove(hull);
+                    }
+                }
+            }
             int totalBuffered = _scopedBefore.Count + _scopedAfter.Count +
                 _scopedRefreshGate.BeforeBarriers.Count + _scopedRefreshGate.AfterBarriers.Count;
             if (!ScopedAuthorityWire.WithinMailbox(totalBuffered,
@@ -242,7 +280,6 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _scopedBufferedBytes += packetBytes;
-            var entry = new PendingModBaseline { Type = type, Message = msg, Peer = peer, Channel = channel };
             if (State == DedicatedClientState.WaitingLiveGrant)
                 _scopedRefreshGate.BufferMessage(channel, entry);
             else
@@ -355,6 +392,7 @@ namespace SailwindCoop.Runtime
         private bool ReplayScoped(long ticket, List<PendingModBaseline> queue,
             List<PendingModBaseline> deferredPostGrant = null)
         {
+            bool replayRefreshDoors = ReferenceEquals(queue, _scopedRefreshGate.AfterBarriers) && _refreshDoors.Count > 0;
             for (int i = 0; i < queue.Count; i++)
             {
                 if (!IsCurrentJoin(ticket)) return false;
@@ -401,6 +439,20 @@ namespace SailwindCoop.Runtime
             }
             if (!IsCurrentJoin(ticket)) return false;
             queue.Clear();
+            if (replayRefreshDoors)
+            {
+                var groups = new List<Dictionary<ushort, PendingModBaseline>>(_refreshDoors.Values);
+                _refreshDoors.Clear();
+                _refreshDoorCount = 0;
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    foreach (var entry in groups[g].Values)
+                    {
+                        if (!IsCurrentJoin(ticket)) return false;
+                        HandleMessage(entry.Type, entry.Message, entry.Peer);
+                    }
+                }
+            }
             return true;
         }
 

@@ -118,6 +118,17 @@ namespace SailwindCoop.WorldServer
         public int PurchasePriceGold;
         public bool StarterSetPending;
         internal long ScopedStarterSetHoldUntilMs; // Run-local; not checkpointed or replicated.
+        // Session only. Refits and unclaim (including player reset or crew demotion) keep the
+        // physical hull and its doors. Storage clears them, sale or purge removes the vessel.
+        internal HashSet<ushort> CabinDoors;
+        internal uint CabinDoorMinGeneration;
+
+        internal void StoreCabinDoors()
+        {
+            CabinDoors = null;
+            // Restoration publishes a newer manifest. Ordinary refits leave this floor alone.
+            CabinDoorMinGeneration = Generation + 1;
+        }
         public bool HasCustomRig;
         public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
         public string ModRig = "";
@@ -141,6 +152,7 @@ namespace SailwindCoop.WorldServer
         public VesselRecord Clone()
         {
             var copy = (VesselRecord)MemberwiseClone();
+            if (CabinDoors != null) copy.CabinDoors = new HashSet<ushort>(CabinDoors);
             copy.RopeLengths = (float[])(RopeLengths ?? Array.Empty<float>()).Clone();
             copy.PartLayout = (int[])(PartLayout ?? Array.Empty<int>()).Clone();
             copy.HullColors = (int[])(HullColors ?? Array.Empty<int>()).Clone();

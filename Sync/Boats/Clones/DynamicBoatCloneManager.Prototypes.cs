@@ -90,68 +90,10 @@ namespace SailwindCoop.Sync
                     MapHierarchyRecursive(templateWalkCol, protoWalkColObj.transform, walkMap);
                     StripCopiedTrapdoorColliders(templateBody.transform, walkMap);
                     StripRuntimeOnlyObjects(protoWalkColObj.transform);
-                    protoRefs.walkCol = protoWalkColObj.transform;
-
-                    BoatEmbarkCollider[] embarkCols = protoBody.GetComponentsInChildren<BoatEmbarkCollider>(true);
-                    if (embarkCols != null)
-                    {
-                        for (int i = 0; i < embarkCols.Length; i++)
-                        {
-                            BoatEmbarkCollider ec = embarkCols[i];
-                            if (ec != null && ec.walkCollider != null &&
-                                walkMap.TryGetValue(ec.walkCollider, out Transform mapped) && mapped != null)
-                                ec.walkCollider = mapped;
-                        }
-                    }
-
-                    BoatPartOption[] partOpts = protoBody.GetComponentsInChildren<BoatPartOption>(true);
-                    if (partOpts != null)
-                    {
-                        for (int i = 0; i < partOpts.Length; i++)
-                        {
-                            BoatPartOption po = partOpts[i];
-                            if (po != null && po.walkColObject != null &&
-                                walkMap.TryGetValue(po.walkColObject.transform, out Transform mappedWalkObj) && mappedWalkObj != null)
-                                po.walkColObject = mappedWalkObj.gameObject;
-                        }
-                    }
-
-                    Mast[] protoMasts = protoBody.GetComponentsInChildren<Mast>(true);
-                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(protoMasts);
-                    if (protoMasts != null)
-                    {
-                        for (int i = 0; i < protoMasts.Length; i++)
-                        {
-                            Mast m = protoMasts[i];
-                            if (m == null) continue;
-                            m.shipRigidbody = protoHullRb;
-                            if (m.walkColMast != null &&
-                                walkMap.TryGetValue(m.walkColMast, out Transform mappedMast) && mappedMast != null)
-                                m.walkColMast = mappedMast;
-                            DestroyCopiedSails(m, protoBody.transform, protectedHullAtts);
-                        }
-                    }
-                    protoRefs.masts = Array.Empty<Mast>();
-                    StripOrphanedSailControllers(protoBody.transform, protectedHullAtts);
+                    RemapWalkLinks(protoRefs, protoWalkColObj.transform, walkMap);
                 }
-                else
-                {
-                    Mast[] protoMasts = protoBody.GetComponentsInChildren<Mast>(true);
-                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(protoMasts);
-                    if (protoMasts != null)
-                    {
-                        for (int i = 0; i < protoMasts.Length; i++)
-                        {
-                            Mast m = protoMasts[i];
-                            if (m == null) continue;
-                            m.shipRigidbody = protoHullRb;
-                            DestroyCopiedSails(m, protoBody.transform, protectedHullAtts);
-                        }
-                    }
-                    if (protoRefs != null)
-                        protoRefs.masts = Array.Empty<Mast>();
-                    StripOrphanedSailControllers(protoBody.transform, protectedHullAtts);
-                }
+                NormalizeCabinDoors(templateBody, protoBody.transform, protoWalkColObj?.transform, bodyTransformMap);
+                PrepareCopiedMasts(protoBody, protoRefs, suppressDefaultSails: false);
 
                 // 3. Reattach any moored ropes back onto protoBody at exact coil poses (supports both
                 // mooringSet-backed hulls and hulls like #20 Sanbuq / #40 Cog whose mooringSet is null).

@@ -10,6 +10,51 @@ namespace ProtocolSmoke
 {
     internal static partial class Program
     {
+        private static void TestCabinDoorWire(List<string> failures)
+        {
+            HouseDoorMsg Decode(byte[] frame) =>
+                Protocol.ReadBody((MsgType)frame[0], new NetDataReader(frame, 1, frame.Length)) as HouseDoorMsg;
+            var island = Protocol.Write(new HouseDoorMsg { Door = 0x2A03, Open = true }).CopyData();
+            if (!island.SequenceEqual(new byte[] { 106, 3, 42, 1 }) || Decode(island)?.BoatIndex != 0)
+                failures.Add("HouseDoor island wire changed");
+            const ushort highKey = (201 << 8) | 4;
+            var high = Protocol.Write(new HouseDoorMsg { Door = highKey }).CopyData();
+            if (high.Length != 4 || Decode(high)?.Door != highKey || Decode(high)?.BoatIndex != 0)
+                failures.Add("High island scene keys must retain all 16 bits");
+            Guid id = Guid.NewGuid();
+            foreach (ushort boat in new ushort[] { 30, 10040, 65534 })
+            {
+                var frame = Protocol.Write(new HouseDoorMsg { BoatIndex = boat, VesselId = id, Generation = 0xDEADBEEF, Door = 255, Open = true }).CopyData();
+                var msg = Decode(frame);
+                if (frame.Length != 26 || msg == null || msg.BoatIndex != boat || msg.VesselId != id ||
+                    msg.Generation != 0xDEADBEEF || msg.Door != 255 || !msg.Open)
+                    failures.Add("Cabin door lost its address or target on boat " + boat);
+                // Exactly four bytes (type + ushort + bool) form a complete island frame.
+                // The optional 22-byte cabin extension must be present in full or absent.
+                for (int i = 1; i < frame.Length; i++)
+                {
+                    var prefix = Decode(frame.Take(i).ToArray());
+                    if (i == 4 ? prefix?.BoatIndex != 0 || prefix.Door != 255 : prefix != null)
+                        failures.Add("Invalid HouseDoor prefix handling at length " + i);
+                }
+                if (Decode(frame.Concat(new byte[] { 0 }).ToArray()) != null)
+                    failures.Add("Trailing cabin bytes accepted");
+                foreach (ushort invalidBoat in new ushort[] { 0, ushort.MaxValue })
+                {
+                    var invalid = (byte[])frame.Clone();
+                    invalid[4] = (byte)invalidBoat;
+                    invalid[5] = (byte)(invalidBoat >> 8);
+                    if (Decode(invalid) != null) failures.Add("Cabin accepted slot " + invalidBoat);
+                }
+                var overflow = (byte[])frame.Clone();
+                overflow[1] = 0;
+                overflow[2] = 1;
+                if (Decode(overflow) != null) failures.Add("Cabin accepted ordinal 256");
+                Array.Clear(frame, 6, 16);
+                if (Decode(frame) != null) failures.Add("Cabin door accepted an empty vessel identity");
+            }
+        }
+
         private static void TestCargoUnitQuoteWire(List<string> failures)
         {
             void Check(bool ok,string message) { if (!ok) failures.Add("Itemized cargo quote: "+message); }
@@ -773,6 +818,7 @@ namespace ProtocolSmoke
             NativeShelfCheckoutWireTests.Run(failures);
             TestWalletTradeWire(failures);
             TestCargoUnitQuoteWire(failures);
+            TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
             if (wireVersion != 158) failures.Add("the WorldServer protocol is 158");
             TestDeckFenceAndAnchorWire(failures);

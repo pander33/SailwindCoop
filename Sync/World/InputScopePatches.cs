@@ -106,15 +106,16 @@ namespace SailwindCoop.Sync
             if (btn == null || InteractionContext.Suppressed) return false;
             if (btn is DockPushCol)
                 return !DedicatedBoatAccess.CanUseBoat(GameState.currentBoat);
+            if (DedicatedBoatAccess.IsBoatDoor(btn))
+                return !DedicatedBoatAccess.CanUseBoat(btn, allowUnowned: true);
             if (btn is GPButtonRopeWinch ||
                 btn is GPButtonSteeringWheel ||
                 btn is BilgePump ||
                 btn is GPButtonBoatPushCol ||
                 btn is GPButtonSailPusher ||
-                btn is MooringRopeLengthAdjuster ||
-                btn is GPButtonTrapdoor)
+                btn is MooringRopeLengthAdjuster)
             {
-                return !DedicatedBoatAccess.CanUseBoat(btn, allowUnowned: btn is GPButtonTrapdoor);
+                return !DedicatedBoatAccess.CanUseBoat(btn);
             }
             return false;
         }

@@ -64,7 +64,7 @@ namespace SailwindCoop.Sync
                 "ShipyardButton", "ShipyardDocuments", "GPButtonPurchaseBoat",
                 // player movement only; the resulting player pose is already local/player-sync
                 "BoatLadder", "GPButtonRatlines",
-                // island house door: the click stays local; the resulting open/closed target is
+                // Island and cabin doors: the click stays local; the resulting open/closed target is
                 // carried by HouseDoorSync, not by generic button replay.
                 "GPButtonHouseDoor",
                 // TentandPlank deck tarp knot: handled by TentandPlankCompat; keeping it out of

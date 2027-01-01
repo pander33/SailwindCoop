@@ -1627,6 +1627,19 @@ namespace SailwindCoop.WorldServer
             PumpCargoAgeRouting();
         }
 
+        // Cabins move with vessels. Global live updates keep this baseline current across bubble changes.
+        private void ReplayCabinDoors(WorldClientSession session)
+        {
+            foreach (var vessel in Database.Vessels.Values)
+            {
+                if (vessel.IsStored || vessel.CabinDoors == null) continue;
+                foreach (var door in vessel.CabinDoors)
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                        new HouseDoorMsg { BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId,
+                            Generation = vessel.Generation, Door = door, Open = true });
+            }
+        }
+
         private void ReplayBubbleWorldState(WorldClientSession session, long logicNowMs)
         {
             ReplayRecentShopTakenToSession(session, logicNowMs);

@@ -93,7 +93,7 @@ namespace SailwindCoop.Net
         RefitState = 103,
         SleepRequest = 104,     // client -> host : addressed absolute shared-sleep transition
         ResyncRequest = 105,    // client -> host : send the current value of a change-only state stream
-        HouseDoor = 106,        // client -> host : requested target; host -> clients : island house door target
+        HouseDoor = 106,        // client -> host : requested target; host -> clients : island or cabin door target
         AnchorRequest = 88,     // client -> host : pickup/held pose/drop of the addressed boat anchor
 
         // mod sharing (ReliableOrdered) — between HelloAck and the world transfer

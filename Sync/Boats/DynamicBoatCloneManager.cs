@@ -55,6 +55,11 @@ namespace SailwindCoop.Sync
         internal static bool IsForeignRoot(int slot, SaveableObject so) =>
             ExpectedClones.Contains(slot) && !OwnsRoot(slot, so);
 
+        internal static bool MatchesVesselRoot(VesselManifestDto vessel, SaveableObject root) =>
+            BoatSlots.IsClone(vessel.BoatIndex, vessel.PrefabIndex)
+                ? OwnsRoot(vessel.BoatIndex, root) && _clones[vessel.BoatIndex].Matches(vessel.PrefabIndex, vessel.VesselId)
+                : !IsExpectedClone(vessel.BoatIndex) && !OwnsRoot(vessel.BoatIndex, root);
+
         internal static bool IsExpectedClone(int slot) => ExpectedClones.Contains(slot);
 
         internal static bool IsLoadedTemplate(int slot, int prefab, Transform hull)
@@ -977,6 +982,8 @@ namespace SailwindCoop.Sync
                 if (SaveLoadManager.instance != null)
                 {
                     SaveableObject so = RegisteredObject(manifest.BoatIndex);
+                    if (so != null && (!so.extraSetting || IsHiddenStoredVanillaBoat(manifest.BoatIndex)))
+                        HouseDoorSync.ResetVanillaCabin(manifest.BoatIndex, so, manifest.VesselId);
                     bool wasHidden = UnhideStoredVanillaVessel(manifest.BoatIndex, so);
                     bool needsApply = wasHidden ||
                         BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen ||

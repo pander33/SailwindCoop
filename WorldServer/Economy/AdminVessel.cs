@@ -162,6 +162,7 @@ namespace SailwindCoop.WorldServer
                 v.LinearVel = v.AngularVel = Vector3.zero;
                 v.NeedsInitialDockMooring = false;
                 v.StorageKind = hide ? (byte)(action == "trash" ? 3 : 2) : (byte)0;
+                if (hide) v.StoreCabinDoors();
                 v.StoredAtUtcMs = hide ? now : 0;
                 v.StorageNote = hide ? note : "";
                 if (hide)
