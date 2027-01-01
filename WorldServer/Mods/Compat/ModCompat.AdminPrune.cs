@@ -50,6 +50,17 @@ namespace SailwindCoop.WorldServer
                     removed += n;
                     SaveSailDamage();
                 }
+                int leoRemoved = 0;
+                foreach (var bubble in _leopardByBubble.Values)
+                {
+                    if (bubble.Ships.Remove(deletedBoatIndex))
+                        leoRemoved++;
+                }
+                if (leoRemoved > 0)
+                {
+                    removed += leoRemoved;
+                    SaveLeopard();
+                }
             }
 
             if (deletedVesselId != Guid.Empty)

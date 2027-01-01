@@ -795,6 +795,7 @@ namespace SailwindCoop.Runtime
                 // Local settle revisions are not comparable to the server's pause sequence.
                 new SyncStep("Env.Tick", () => Env.Tick(_dt, IsDedicatedPlaying ? HostPause.Revision : Pause.Revision)),
             };
+            if (includeOptionalMods && LeopardCompat.SyncEnabled) steps.Add(new SyncStep("Leopard.Tick", () => LeopardCompat.Tick(SendDt)));
             if (includeOptionalMods && EconomicEventsCompat.Ready) steps.Add(new SyncStep("EconomicEvents.Tick", EconomicEventsCompat.Tick));
             if (includeOptionalMods && VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
             steps.Add(new SyncStep("CrestWater.TickHost", () =>

@@ -199,6 +199,7 @@ namespace SailwindCoop.Sync
                 };
                 entry.Registered = registeredIndices;
                 _clones[cloneSceneIndex] = entry;
+                LeopardCompat.OnCloneCreated(cloneSceneIndex, clonedBody);
 
                 Plugin.Logger?.LogInfo("[BoatClone] Created dynamic boat sceneIndex=" + cloneSceneIndex +
                     " from pristine prototype=" + proto.PrefabIndex +
@@ -720,6 +721,7 @@ namespace SailwindCoop.Sync
                 };
                 entry.Registered = registeredIndices;
                 _clones[cloneSceneIndex] = entry;
+                LeopardCompat.OnCloneCreated(cloneSceneIndex, clonedBody);
 
                 Plugin.Logger?.LogInfo("[BoatClone] Created dynamic boat sceneIndex=" + cloneSceneIndex +
                     " from template=" + templatePrefabIndex +

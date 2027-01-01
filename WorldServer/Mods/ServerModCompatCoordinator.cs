@@ -314,11 +314,16 @@ namespace SailwindCoop.WorldServer
             public int ReceivedCount;
         }
 
-        private sealed class LeopardBubbleState
+        private sealed class LeopardShipState
         {
             public LeopardStateMsg Snapshot;
             public readonly Dictionary<byte, bool> Gunports = new Dictionary<byte, bool>();
             public LeopardStateMsg Cutter;
+        }
+
+        private sealed class LeopardBubbleState
+        {
+            public readonly Dictionary<ushort, LeopardShipState> Ships = new Dictionary<ushort, LeopardShipState>();
         }
 
         private sealed class EncounterBubbleState
@@ -797,10 +802,16 @@ namespace SailwindCoop.WorldServer
                 {
                     _clotheslineByBubble[newBubbleId] = CloneClothesline(c);
                 }
-                if (_leopardByBubble.TryGetValue(oldBubbleId, out LeopardBubbleState l) &&
-                    !_leopardByBubble.ContainsKey(newBubbleId))
+                if (_leopardByBubble.TryGetValue(oldBubbleId, out LeopardBubbleState l))
                 {
-                    _leopardByBubble[newBubbleId] = CloneLeopardState(l);
+                    if (!_leopardByBubble.TryGetValue(newBubbleId, out LeopardBubbleState dst))
+                        _leopardByBubble[newBubbleId] = CloneLeopardState(l);
+                    else
+                    {
+                        foreach (var kv in l.Ships)
+                            if (!dst.Ships.ContainsKey(kv.Key))
+                                dst.Ships[kv.Key] = CloneLeopardShipState(kv.Value);
+                    }
                 }
                 if (_radioByBubble.TryGetValue(oldBubbleId, out RadioStateMsg radio) &&
                     !_radioByBubble.ContainsKey(newBubbleId))
@@ -1236,9 +1247,35 @@ namespace SailwindCoop.WorldServer
         private static string MjolnirKey(float x, float y, float z) =>
             $"{BitConverter.ToInt32(BitConverter.GetBytes(x), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(y), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(z), 0)}";
 
+        private static ushort NormalizeLeopardBoat(ushort boatIndex) => boatIndex == 0 ? (ushort)207 : boatIndex;
+        private static ushort WireLeopardBoat(ushort boatKey) => boatKey == 207 ? (ushort)0 : boatKey;
+
+        private LeopardShipState GetOrCreateLeopardShipState(uint bubbleId, ushort boatIndex)
+        {
+            LeopardBubbleState bubble = GetOrCreateLeopardState(bubbleId);
+            ushort key = NormalizeLeopardBoat(boatIndex);
+            if (!bubble.Ships.TryGetValue(key, out LeopardShipState ship))
+            {
+                ship = new LeopardShipState();
+                bubble.Ships[key] = ship;
+            }
+            return ship;
+        }
+
         private LeopardBubbleState GetOrCreateLeopardState(uint bubbleId)
         {
-            _leopardByBubble.Remove(0u);
+            if (_leopardByBubble.TryGetValue(0u, out LeopardBubbleState loaded) && bubbleId != 0u)
+            {
+                _leopardByBubble.Remove(0u);
+                if (!_leopardByBubble.TryGetValue(bubbleId, out LeopardBubbleState existing))
+                    _leopardByBubble[bubbleId] = loaded;
+                else
+                {
+                    foreach (var kv in loaded.Ships)
+                        if (!existing.Ships.ContainsKey(kv.Key))
+                            existing.Ships[kv.Key] = kv.Value;
+                }
+            }
             if (!_leopardByBubble.TryGetValue(bubbleId, out LeopardBubbleState state))
             {
                 state = new LeopardBubbleState();
@@ -1247,14 +1284,21 @@ namespace SailwindCoop.WorldServer
             return state;
         }
 
-        private static LeopardBubbleState CloneLeopardState(LeopardBubbleState src)
+        private static LeopardShipState CloneLeopardShipState(LeopardShipState src)
         {
-            var clone = new LeopardBubbleState
+            var clone = new LeopardShipState
             {
                 Snapshot = src.Snapshot != null ? CloneLeopard(src.Snapshot) : null,
                 Cutter = src.Cutter != null ? CloneLeopard(src.Cutter) : null,
             };
             foreach (var kv in src.Gunports) clone.Gunports[kv.Key] = kv.Value;
+            return clone;
+        }
+
+        private static LeopardBubbleState CloneLeopardState(LeopardBubbleState src)
+        {
+            var clone = new LeopardBubbleState();
+            foreach (var kv in src.Ships) clone.Ships[kv.Key] = CloneLeopardShipState(kv.Value);
             return clone;
         }
 
@@ -1432,10 +1476,18 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static bool HasLeopardState(LeopardBubbleState state) =>
-            state != null && (state.Snapshot != null || state.Cutter != null || state.Gunports.Count > 0);
+        private static bool HasLeopardShipState(LeopardShipState ship) =>
+            ship != null && (ship.Snapshot != null || ship.Cutter != null || ship.Gunports.Count > 0);
 
-        private static LeopardStateMsg BuildLeopardSnapshot(LeopardBubbleState state)
+        private static bool HasLeopardState(LeopardBubbleState state)
+        {
+            if (state == null || state.Ships.Count == 0) return false;
+            foreach (var ship in state.Ships.Values)
+                if (HasLeopardShipState(ship)) return true;
+            return false;
+        }
+
+        private static LeopardStateMsg BuildLeopardSnapshot(ushort boatKey, LeopardShipState state)
         {
             byte gunMask = state.Snapshot != null ? state.Snapshot.Index : (byte)0;
             if (state.Gunports.TryGetValue(0, out bool g0)) gunMask = g0 ? (byte)(gunMask | 1) : (byte)(gunMask & ~1);
@@ -1457,6 +1509,7 @@ namespace SailwindCoop.WorldServer
                 Ry = cutter != null ? cutter.Ry : 0f,
                 Rz = cutter != null ? cutter.Rz : 0f,
                 Rw = cutter != null ? cutter.Rw : 1f,
+                BoatIndex = WireLeopardBoat(boatKey),
             };
         }
 
@@ -1533,6 +1586,7 @@ namespace SailwindCoop.WorldServer
             ReadyMask = src.ReadyMask,
             X = src.X, Y = src.Y, Z = src.Z,
             Rx = src.Rx, Ry = src.Ry, Rz = src.Rz, Rw = src.Rw,
+            BoatIndex = src.BoatIndex,
         };
 
         private static EncounterStateMsg CloneEncounter(EncounterStateMsg src) => new EncounterStateMsg

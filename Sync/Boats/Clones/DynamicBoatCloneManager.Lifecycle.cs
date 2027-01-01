@@ -958,6 +958,7 @@ namespace SailwindCoop.Sync
             bool notifyNetwork = true)
         {
             _ = cc;
+            LeopardCompat.OnCloneRemoved(entry.SceneIndex);
             EvacuateAndDisembarkVessel(
                 (ushort)entry.SceneIndex,
                 entry.Body != null ? entry.Body.transform : null,

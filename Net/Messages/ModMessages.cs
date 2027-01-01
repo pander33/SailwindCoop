@@ -1195,6 +1195,9 @@ namespace SailwindCoop.Net
         public ulong ReadyMask;
         public float X, Y, Z;
         public float Rx, Ry, Rz, Rw = 1f;
+        /// <summary>Target hull sceneIndex (0 or 207 = canonical HMS Leopard, >= 10000 = cloned copy).
+        /// Optional trailing field: omitted for canonical #207 so protocol 156 wire format stays unchanged.</summary>
+        public ushort BoatIndex;
 
         public MsgType Type => MsgType.LeopardState;
 
@@ -1207,6 +1210,7 @@ namespace SailwindCoop.Net
             w.Put(ReadyMask);
             w.Put(X); w.Put(Y); w.Put(Z);
             w.Put(Rx); w.Put(Ry); w.Put(Rz); w.Put(Rw);
+            if (BoatIndex != 0 && BoatIndex != 207) w.Put(BoatIndex);
         }
 
         public void Deserialize(NetDataReader r)
@@ -1218,6 +1222,7 @@ namespace SailwindCoop.Net
             ReadyMask = r.GetULong();
             X = r.GetFloat(); Y = r.GetFloat(); Z = r.GetFloat();
             Rx = r.GetFloat(); Ry = r.GetFloat(); Rz = r.GetFloat(); Rw = r.GetFloat();
+            BoatIndex = r.AvailableBytes >= 2 ? r.GetUShort() : (ushort)0;
         }
     }
 }

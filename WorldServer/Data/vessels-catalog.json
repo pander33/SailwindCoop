@@ -179,5 +179,8 @@
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
     }
+  ],
+  "modHulls": [
+    { "sceneIndex": 207, "name": "HMS Leopard", "anchorageClearanceMeters": 45.0 }
   ]
 }

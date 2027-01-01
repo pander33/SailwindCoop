@@ -2254,13 +2254,25 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(!coord.HandleModMessage(climateMsg, leaderB, transport, peers), "Non-economy leaderB must not publish Climate");
         Assert(coord.HandleModMessage(climateMsg, leaderA, transport, peers), "Primary economy leaderA must publish Climate");
 
-        // 3. Leopard CarriageMove/CannonFired updates ReadyMask and survives reload
+        // 3. Leopard CarriageMove/CannonFired/CutterState updates ReadyMask, live cutter pose, and survives reload
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 3, Flag = true }, leaderA, transport, peers), "CarriageMove ready");
         var leoBase1 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
         Assert((leoBase1.ReadyMask & (1UL << 3)) != 0UL, "CarriageMove must set ReadyMask bit 3");
         Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CannonFired, Index = 3 }, leaderA, transport, peers), "CannonFired");
         var leoBase2 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
-        Assert((leoBase2.ReadyMask & (1UL << 3)) == 0UL, "CannonFired must clear ReadyMask bit 3");
+        Assert((leoBase2.ReadyMask & (1UL << 3)) != 0UL, "CannonFired must preserve ReadyMask bit 3 (cannon stays run out after recoil)");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 3, Flag = false }, leaderA, transport, peers), "CarriageMove stow");
+        var leoBase3 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        Assert((leoBase3.ReadyMask & (1UL << 3)) == 0UL, "CarriageMove stow must clear ReadyMask bit 3");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 0, Flag = true, X = 10f, Y = 1f, Z = 20f }, leaderA, transport, peers), "Discrete CutterState launch");
+        byte[] sidecarAfterLaunch = db.Sidecars[ServerModCompatCoordinator.SidecarLeopard].ToArray();
+        transport.Sent.Clear();
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 1, Flag = true, ReadyMask = 9001UL, X = 15f, Y = 1f, Z = 25f }, leaderA, transport, peers), "Transient CutterState pose");
+        var leoBase4 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        Assert(leoBase4.Flag && Math.Abs(leoBase4.X - 15f) < 0.01f && Math.Abs(leoBase4.Z - 25f) < 0.01f && leoBase4.Index == 0,
+            "Transient cutter pose must update live baseline position without setting transient flag on snapshot");
+        Assert(db.Sidecars[ServerModCompatCoordinator.SidecarLeopard].SequenceEqual(sidecarAfterLaunch),
+            "Transient 10 Hz cutter pose must not rewrite SidecarLeopard on disk");
 
         // 4. BetterNpcBoats per-bubble isolation + no sidecar persistence
         Assert(coord.HandleModMessage(new FishingBoatStateMsg { Boats = new[] { new FishingBoatEntry { SceneIndex = 1, RealPos = new Vector3(1, 0, 1) } } }, leaderA, transport, peers), "FishingBoats A");
@@ -2686,5 +2698,167 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 ? Encoding.UTF8.GetString(roAfter) : "";
             Assert(priorPinBeforeReadOnly == pinAfterReadOnly, "ReconcileWorldPin(readOnly: true) must not mutate Database.Sidecars");
         }
+    }
+
+    private static void TestLeopardMultiCopyPurchaseAndSailCollisionFix(string tempRoot)
+    {
+        Assert(KnownMods.Contains("com.nandbrew.sailcollisionfix") && !KnownMods.IsClientOnly("com.nandbrew.sailcollisionfix"),
+            "SailCollisionFix must be registered in KnownMods as a shared known mod");
+        Assert(ModPlayableAssets.PathFor("com.winter.leopard") == "leopard",
+            "HMS Leopard playable asset bundle must be registered in ModPlayableAssets");
+        Assert(VesselCatalogService.Default.GetHullAnchorageClearance(207) >= 40f &&
+               WorldPortCatalog.DescribeHull(207) == "HMS Leopard",
+            "HMS Leopard #207 must be registered in modHulls with large anchorage clearance");
+
+        // Verify backward-compatible optional trailing BoatIndex on LeopardStateMsg.
+        var wCanon = new NetDataWriter();
+        new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 1, Flag = true, BoatIndex = 0 }.Serialize(wCanon);
+        var wClone = new NetDataWriter();
+        new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 2, Flag = true, BoatIndex = 10010 }.Serialize(wClone);
+        Assert(wClone.Length == wCanon.Length + 2, "Clone LeopardStateMsg must append 2-byte BoatIndex without breaking canonical wire size");
+        var decodedCanon = new LeopardStateMsg();
+        decodedCanon.Deserialize(new NetDataReader(wCanon.CopyData()));
+        var decodedClone = new LeopardStateMsg();
+        decodedClone.Deserialize(new NetDataReader(wClone.CopyData()));
+        Assert(decodedCanon.BoatIndex == 0 && decodedClone.BoatIndex == 10010 && decodedClone.Index == 2,
+            "LeopardStateMsg BoatIndex round-trip failed");
+
+        string dir = Path.Combine(tempRoot, "leopard-multicopy-purchase");
+        var cfg = new ServerConfig
+        {
+            WorldId = "leopard-multicopy-world",
+            WorldName = "Leopard Multi-Copy Test",
+            Port = 0,
+            UseRealStarterWorld = false,
+            ShareMods = false,
+        };
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(dir, transport, cfg);
+
+        var leopardCaps = new[]
+        {
+            new ModCapabilityEntry { Guid = "com.winter.leopard", Version = "1.6.2", FeatureFlags = (ulong)ModFeatures.Leopard },
+            new ModCapabilityEntry { Guid = "com.nandbrew.sailcollisionfix", Version = "1.1.3", FeatureFlags = 0UL },
+        };
+        void SendMsg(uint sid, INetMessage m)
+        {
+            var w = new NetDataWriter();
+            m.Serialize(w);
+            byte[] b = w.CopyData();
+            host.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+        }
+
+        ClientIdentity id1 = IdentityCrypto.GenerateIdentity();
+        ClientIdentity id2 = IdentityCrypto.GenerateIdentity();
+        Guid p1 = IdentityCrypto.DerivePlayerId(id1.PublicKey);
+        Guid p2 = IdentityCrypto.DerivePlayerId(id2.PublicKey);
+        foreach (Guid pid in new[] { p1, p2 })
+        {
+            var rec = host.Database.GetOrCreatePlayer(pid, "Crew", "");
+            rec.SupportKind = SupportAnchorKind.Shore;
+            rec.SupportPos = new Vector3(0f, 0f, 0f);
+            rec.Currencies[3] = 5000;
+        }
+
+        void Auth(uint sid, ClientIdentity cid, string name)
+        {
+            host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
+            SendMsg(sid, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = cfg.WorldId,
+                PlayerName = name,
+                IdentityPubKey = cid.PublicKey,
+            });
+            var ack0 = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            Assert(ack0 != null, "Expected HelloExt challenge for " + name);
+            byte[] sig = IdentityCrypto.Sign(cid.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, cid.PublicKey, ack0.ChallengeOrAck));
+            SendMsg(sid, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = cfg.WorldId,
+                PlayerName = name,
+                IdentityPubKey = cid.PublicKey,
+                AuthSignature = sig,
+                CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                Capabilities = leopardCaps,
+            });
+            var ack1 = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+            Assert(ack1 != null && (ack1.EffectiveModFeatures & (ulong)ModFeatures.Leopard) != 0UL,
+                "Expected Leopard capability on " + name);
+            SendMsg(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            SendMsg(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+            var barrier = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+            Assert(barrier != null, "Expected CatchUpBarrier for " + name);
+            SendMsg(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+        }
+
+        Auth(1u, id1, "CaptainA");
+        Auth(2u, id2, "CaptainB");
+
+        Vector3 grcOutsideDock = new Vector3(-43634.7f, 0.5f, -44085.9f);
+        Quaternion leopardRot = new Quaternion(0f, 0.38268343f, 0f, 0.9238795f);
+
+        // First crew buys a cloned HMS Leopard copy.
+        transport.Sent.Clear();
+        SendMsg(1u, new VesselPurchaseOrHouseRequestMsg
+        {
+            SceneIndex = 207,
+            Region = 0,
+            ExpectedPrice = 800,
+            SpawnPos = grcOutsideDock,
+            SpawnRot = leopardRot,
+            ClientRequestId = 701u,
+        });
+        var firstBuy = transport.Sent.Where(p => p.SessionId == 1u).Select(p => p.Msg).OfType<VesselLifecycleStateMsg>()
+            .Single(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == 701u);
+        Assert(firstBuy.Succeeded && firstBuy.BoatIndex >= WorldDatabase.FirstClonedBoatIndex && firstBuy.Manifest != null &&
+               firstBuy.Manifest.IsDynamicClone && firstBuy.Manifest.PrefabIndex == 207,
+            "First HMS Leopard purchase must spawn a dynamic clone copy: " + firstBuy.ErrorReason);
+        Assert(host.Database.TryGetVesselByBoatIndex(firstBuy.BoatIndex, out var leo1) && leo1.PurchasePriceGold == 800 && leo1.AnchorSet,
+            "Cloned HMS Leopard must spawn anchored in open water (not squeezed onto a small pier berth)");
+
+        // Second crew ALSO buys its own cloned HMS Leopard copy.
+        transport.Sent.Clear();
+        SendMsg(2u, new VesselPurchaseOrHouseRequestMsg
+        {
+            SceneIndex = 207,
+            Region = 0,
+            ExpectedPrice = 800,
+            SpawnPos = grcOutsideDock,
+            SpawnRot = leopardRot,
+            ClientRequestId = 702u,
+        });
+        var secondBuy = transport.Sent.Where(p => p.SessionId == 2u).Select(p => p.Msg).OfType<VesselLifecycleStateMsg>()
+            .Single(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == 702u);
+        Assert(secondBuy.Succeeded && secondBuy.BoatIndex >= WorldDatabase.FirstClonedBoatIndex &&
+               secondBuy.BoatIndex != firstBuy.BoatIndex && secondBuy.Manifest != null && secondBuy.Manifest.PrefabIndex == 207,
+            "Second crew must be able to buy its own HMS Leopard clone copy: " + secondBuy.ErrorReason);
+        Assert(host.Database.TryGetVesselByBoatIndex(secondBuy.BoatIndex, out var leo2) &&
+               (leo1.RealPos - leo2.RealPos).sqrMagnitude >= 40f * 40f,
+            "Two purchased HMS Leopard clones must maintain >= 40m clearance");
+
+        // Per-vessel Leopard state isolation, v2 multi-ship sidecar reload, and admin prune.
+        var db2 = new WorldDatabase();
+        var coord = new ServerModCompatCoordinator(db2, cfg);
+        var leader = new ModCompatSenderContext { SessionId = 1u, NetId = 1u, BubbleId = 1u, IsBubbleLeader = true, IsPlaying = true, ModFeatures = ModFeatures.Leopard };
+        var peerList = new[] { leader };
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 4, Flag = true, BoatIndex = firstBuy.BoatIndex }, leader, transport, peerList), "Clone 1 carriage");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Index = 0, Flag = true, BoatIndex = secondBuy.BoatIndex }, leader, transport, peerList), "Clone 2 gunports");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CutterState, Index = 0, Flag = true, X = 123f, Z = 456f, BoatIndex = secondBuy.BoatIndex }, leader, transport, peerList), "Clone 2 cutter");
+
+        var reloaded = new ServerModCompatCoordinator(db2, cfg);
+        var snaps = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
+        Assert(snaps.Count == 2, "Reloaded multi-ship SidecarLeopard must restore both cloned ships (got " + snaps.Count + ")");
+        var snap1 = snaps.Single(s => s.BoatIndex == firstBuy.BoatIndex);
+        var snap2 = snaps.Single(s => s.BoatIndex == secondBuy.BoatIndex);
+        Assert((snap1.ReadyMask & (1UL << 4)) != 0UL && snap1.Index == 0 && !snap1.Flag, "Clone 1 state must remain isolated");
+        Assert(snap2.ReadyMask == 0UL && (snap2.Index & 1) != 0 && snap2.Flag && Math.Abs(snap2.X - 123f) < 0.01f, "Clone 2 state must remain isolated");
+
+        Assert(reloaded.PruneDeletedEntities(firstBuy.BoatIndex, Array.Empty<uint>()) >= 1, "Pruning deleted clone 1 must clean its Leopard state");
+        var afterPrune = reloaded.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().ToList();
+        Assert(afterPrune.Count == 1 && afterPrune[0].BoatIndex == secondBuy.BoatIndex, "Pruning clone 1 must preserve clone 2");
     }
 }

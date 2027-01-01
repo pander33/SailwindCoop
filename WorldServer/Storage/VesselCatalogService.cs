@@ -61,6 +61,8 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, VesselCatalogEntry> _entries = new Dictionary<int, VesselCatalogEntry>();
         // Keep reserved/legacy hull identities in _entries without admitting new purchases.
         private readonly HashSet<int> _saleBlocked = new HashSet<int>();
+        // Ships of known mods: name and size only. The seller sets the price, so they stay out of _entries.
+        private readonly Dictionary<int, KeyValuePair<string, float>> _modHulls = new Dictionary<int, KeyValuePair<string, float>>();
         private readonly Action<string> _log;
 
         public string OverrideDigestHex { get; private set; } = "";
@@ -141,8 +143,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (_entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) && !string.IsNullOrEmpty(entry.Name))
                     return entry.Name;
+                return DefaultName(sceneIndex);
             }
-            return "Boat #" + sceneIndex;
         }
 
         // Keep the historical signature for callers; price fallbacks come from the server only.
@@ -206,9 +208,15 @@ namespace SailwindCoop.WorldServer
                 {
                     return entry.AnchorageClearanceMeters;
                 }
-                return _defaultAnchorageClearanceMeters;
+                return DefaultClearance(prefabIndex);
             }
         }
+
+        private string DefaultName(int sceneIndex)
+            => _modHulls.TryGetValue(sceneIndex, out var hull) ? hull.Key : "Boat #" + sceneIndex;
+
+        private float DefaultClearance(int sceneIndex)
+            => _modHulls.TryGetValue(sceneIndex, out var hull) ? hull.Value : _defaultAnchorageClearanceMeters;
 
         public void RegisterOrOverride(VesselCatalogEntry entry)
         {
@@ -286,6 +294,13 @@ namespace SailwindCoop.WorldServer
                         _defaultAnchorageClearanceMeters = clearDef;
                 }
 
+                if (root.TryGetValue("modHulls", out object hullsRaw) && hullsRaw is List<object> hulls)
+                    foreach (object raw in hulls)
+                        if (raw is Dictionary<string, object> hull)
+                            _modHulls[SimpleJson.GetInt(hull, "sceneIndex", 0)] = new KeyValuePair<string, float>(
+                                SimpleJson.GetString(hull, "name", ""),
+                                ClampClearance(ReadFloat(hull, "anchorageClearanceMeters", 0f), _defaultAnchorageClearanceMeters));
+
                 if (!root.TryGetValue("vessels", out object vesselsRaw) || !(vesselsRaw is List<object> list))
                 {
                     if (!isOverride)
@@ -302,8 +317,8 @@ namespace SailwindCoop.WorldServer
 
                     bool hasExisting = _entries.TryGetValue(sceneIndex, out VesselCatalogEntry prev);
                     string name = obj.ContainsKey("name")
-                        ? SimpleJson.GetString(obj, "name", hasExisting ? prev.Name : ("Boat #" + sceneIndex))
-                        : (hasExisting ? prev.Name : ("Boat #" + sceneIndex));
+                        ? SimpleJson.GetString(obj, "name", hasExisting ? prev.Name : DefaultName(sceneIndex))
+                        : (hasExisting ? prev.Name : DefaultName(sceneIndex));
                     int region = obj.ContainsKey("region")
                         ? SimpleJson.GetInt(obj, "region", hasExisting ? prev.Region : 0)
                         : (hasExisting ? prev.Region : 0);
@@ -334,8 +349,8 @@ namespace SailwindCoop.WorldServer
                         ? ClampRatio(ReadFloat(obj, "sellRefundRatio", hasExisting ? prev.SellRefundRatio : _defaultSellRefundRatio), _defaultSellRefundRatio)
                         : (hasExisting ? prev.SellRefundRatio : _defaultSellRefundRatio);
                     float clearance = obj.ContainsKey("anchorageClearanceMeters")
-                        ? ClampClearance(ReadFloat(obj, "anchorageClearanceMeters", hasExisting ? prev.AnchorageClearanceMeters : _defaultAnchorageClearanceMeters), _defaultAnchorageClearanceMeters)
-                        : (hasExisting ? prev.AnchorageClearanceMeters : _defaultAnchorageClearanceMeters);
+                        ? ClampClearance(ReadFloat(obj, "anchorageClearanceMeters", hasExisting ? prev.AnchorageClearanceMeters : DefaultClearance(sceneIndex)), _defaultAnchorageClearanceMeters)
+                        : (hasExisting ? prev.AnchorageClearanceMeters : DefaultClearance(sceneIndex));
 
                     _entries[sceneIndex] = new VesselCatalogEntry(
                         sceneIndex,

@@ -58,6 +58,7 @@ namespace SailwindCoop.Net
             if (string.Equals(guid, "com.raddude.climate", StringComparison.OrdinalIgnoreCase)) return "Assets/meteorology_tools";
             if (string.Equals(guid, DedicatedManifestMeta.EncounterGuid, StringComparison.OrdinalIgnoreCase)) return "Assets/wreckage_bundle";
             if (string.Equals(guid, "com.raddude.betterfishing", StringComparison.OrdinalIgnoreCase)) return "Assets/tools_bundle";
+            if (string.Equals(guid, "com.winter.leopard", StringComparison.OrdinalIgnoreCase)) return "leopard";
             return null;
         }
     }

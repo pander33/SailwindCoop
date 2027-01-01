@@ -59,6 +59,7 @@ namespace SailwindCoop.WorldServer
             "com.nandbrew.furniturefix",
             "com.nandbrew.nandfixes",
             "com.nandbrew.nandtweaks",
+            "com.nandbrew.sailcollisionfix",
             "com.nandbrew.savecleaner",
             "com.raddude.modsavebackups",
             "com.raddude.radfixes",

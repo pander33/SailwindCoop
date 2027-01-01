@@ -254,7 +254,7 @@ namespace SailwindCoop.WorldServer
                 case LeopardEventKind.GunportState:
                 {
                     if (!sender.IsBubbleLeader) return false;
-                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    LeopardShipState state = GetOrCreateLeopardShipState(sender.BubbleId, msg.BoatIndex);
                     state.Gunports[msg.Index] = msg.Flag;
                     _latestLeopardBubbleId = sender.BubbleId;
                     SaveLeopard();
@@ -265,18 +265,22 @@ namespace SailwindCoop.WorldServer
                 case LeopardEventKind.CutterState:
                 {
                     if (!sender.IsBubbleLeader) return false;
-                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
-                    state.Cutter = CloneLeopard(msg);
+                    LeopardShipState state = GetOrCreateLeopardShipState(sender.BubbleId, msg.BoatIndex);
+                    bool transientPose = msg.Index == 1 && msg.Flag;
+                    var stored = CloneLeopard(msg);
+                    stored.Index = 0;
+                    state.Cutter = stored;
                     _latestLeopardBubbleId = sender.BubbleId;
-                    SaveLeopard();
-                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    if (!transientPose) SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg,
+                        transientPose ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
                     return true;
                 }
 
                 case LeopardEventKind.Snapshot:
                 {
                     if (!sender.IsBubbleLeader) return false;
-                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    LeopardShipState state = GetOrCreateLeopardShipState(sender.BubbleId, msg.BoatIndex);
                     state.Snapshot = CloneLeopard(msg);
                     state.Gunports[0] = (msg.Index & 1) != 0;
                     state.Gunports[1] = (msg.Index & 2) != 0;
@@ -292,6 +296,7 @@ namespace SailwindCoop.WorldServer
                         Ry = msg.Ry,
                         Rz = msg.Rz,
                         Rw = msg.Rw,
+                        BoatIndex = msg.BoatIndex,
                     };
                     _latestLeopardBubbleId = sender.BubbleId;
                     SaveLeopard();
@@ -302,9 +307,9 @@ namespace SailwindCoop.WorldServer
                 case LeopardEventKind.CarriageMove:
                 {
                     if (!sender.IsBubbleLeader) return false;
-                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    LeopardShipState state = GetOrCreateLeopardShipState(sender.BubbleId, msg.BoatIndex);
                     if (state.Snapshot == null)
-                        state.Snapshot = new LeopardStateMsg { Kind = LeopardEventKind.Snapshot };
+                        state.Snapshot = new LeopardStateMsg { Kind = LeopardEventKind.Snapshot, BoatIndex = msg.BoatIndex };
                     if (msg.Index < 64)
                     {
                         ulong bit = 1UL << msg.Index;
@@ -320,13 +325,8 @@ namespace SailwindCoop.WorldServer
                 case LeopardEventKind.CannonFired:
                 {
                     if (!sender.IsBubbleLeader) return false;
-                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
-                    if (state.Snapshot != null && msg.Index < 64)
-                    {
-                        state.Snapshot.ReadyMask &= ~(1UL << msg.Index);
-                        _latestLeopardBubbleId = sender.BubbleId;
-                        SaveLeopard();
-                    }
+                    // HMS Leopard CannonController.Fire()/Recoil() leaves cannon.ready == true until
+                    // CarriageController.Pull() stows it (CarriageMove with Flag = false).
                     BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
                     return true;
                 }
@@ -654,36 +654,68 @@ namespace SailwindCoop.WorldServer
 
         private void SaveLeopard() => WriteSidecar(SidecarLeopard, w =>
         {
-            LeopardBubbleState state = null;
-            if (!TryGetBubbleOrFallback(_leopardByBubble, _latestLeopardBubbleId, out state))
+            var merged = new Dictionary<ushort, LeopardStateMsg>();
+            if (_latestLeopardBubbleId != 0u && _leopardByBubble.TryGetValue(_latestLeopardBubbleId, out LeopardBubbleState latest))
             {
-                foreach (var v in _leopardByBubble.Values) { state = v; break; }
+                foreach (var kv in latest.Ships)
+                    if (HasLeopardShipState(kv.Value))
+                        merged[kv.Key] = BuildLeopardSnapshot(kv.Key, kv.Value);
             }
-            var snap = state != null ? BuildLeopardSnapshot(state) : new LeopardStateMsg { Kind = LeopardEventKind.Snapshot };
-            var writer = new NetDataWriter();
-            snap.Serialize(writer);
-            w.Write(writer.Length);
-            w.Write(writer.Data, 0, writer.Length);
+            foreach (var bubble in _leopardByBubble.Values)
+            {
+                foreach (var kv in bubble.Ships)
+                    if (!merged.ContainsKey(kv.Key) && HasLeopardShipState(kv.Value))
+                        merged[kv.Key] = BuildLeopardSnapshot(kv.Key, kv.Value);
+            }
+            // Marker -1 denotes v2 multi-ship array; legacy single-snapshot blobs start with positive byte length.
+            w.Write(-1);
+            w.Write(merged.Count);
+            foreach (var snap in merged.Values)
+            {
+                var writer = new NetDataWriter();
+                snap.Serialize(writer);
+                w.Write(writer.Length);
+                w.Write(writer.Data, 0, writer.Length);
+            }
         });
 
         private void LoadLeopard() => ReadSidecar(SidecarLeopard, r =>
         {
-            int len = ReadBoundedCount(r, 65536);
-            byte[] bytes = r.ReadBytes(len);
-            var snap = new LeopardStateMsg();
-            snap.Deserialize(new NetDataReader(bytes));
-            var state = new LeopardBubbleState { Snapshot = snap };
-            state.Gunports[0] = (snap.Index & 1) != 0;
-            state.Gunports[1] = (snap.Index & 2) != 0;
-            state.Gunports[2] = (snap.Index & 4) != 0;
-            state.Cutter = new LeopardStateMsg
+            int first = r.ReadInt32();
+            var bubble = new LeopardBubbleState();
+            void ReadOne(int len)
             {
-                Kind = LeopardEventKind.CutterState,
-                Flag = snap.Flag,
-                X = snap.X, Y = snap.Y, Z = snap.Z,
-                Rx = snap.Rx, Ry = snap.Ry, Rz = snap.Rz, Rw = snap.Rw,
-            };
-            _leopardByBubble[0u] = state;
+                if (len < 0 || len > 65536)
+                    throw new InvalidDataException("Leopard sidecar snapshot length out of range.");
+                byte[] bytes = r.ReadBytes(len);
+                var snap = new LeopardStateMsg();
+                snap.Deserialize(new NetDataReader(bytes));
+                ushort key = NormalizeLeopardBoat(snap.BoatIndex);
+                var ship = new LeopardShipState { Snapshot = snap };
+                ship.Gunports[0] = (snap.Index & 1) != 0;
+                ship.Gunports[1] = (snap.Index & 2) != 0;
+                ship.Gunports[2] = (snap.Index & 4) != 0;
+                ship.Cutter = new LeopardStateMsg
+                {
+                    Kind = LeopardEventKind.CutterState,
+                    Flag = snap.Flag,
+                    X = snap.X, Y = snap.Y, Z = snap.Z,
+                    Rx = snap.Rx, Ry = snap.Ry, Rz = snap.Rz, Rw = snap.Rw,
+                    BoatIndex = WireLeopardBoat(key),
+                };
+                bubble.Ships[key] = ship;
+            }
+            if (first == -1)
+            {
+                int count = ReadBoundedCount(r, 1024);
+                for (int i = 0; i < count; i++) ReadOne(r.ReadInt32());
+            }
+            else
+            {
+                ReadOne(first);
+            }
+            if (bubble.Ships.Count > 0)
+                _leopardByBubble[0u] = bubble;
         });
 
         private void SaveClimate() => ReplaceClimateSidecar(SidecarClimate, w =>

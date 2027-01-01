@@ -303,7 +303,8 @@ internal static class ModSharingTests
                 Tuple.Create("com.larsonlogistics.sailwind.navsuite", "navigation_suite_assets"),
                 Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
                 Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
-                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle") })
+                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle"),
+                Tuple.Create("com.winter.leopard", "leopard") })
             {
                 string pkg = spec.Item1;
                 string oldDll = Path.Combine(host, pkg, "old", "Old.dll");
@@ -338,7 +339,8 @@ internal static class ModSharingTests
                 Tuple.Create("com.larsonlogistics.sailwind.navsuite", "navigation_suite_assets"),
                 Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
                 Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
-                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle") })
+                Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle"),
+                Tuple.Create("com.winter.leopard", "leopard") })
             {
                 Array Load(string dir, string package)
                 {
@@ -387,6 +389,7 @@ internal static class ModSharingTests
             Tuple.Create("com.raddude.climate", "Assets/meteorology_tools"),
             Tuple.Create("com.raddude.randomencounters", "Assets/wreckage_bundle"),
             Tuple.Create("com.raddude.betterfishing", "Assets/tools_bundle"),
+            Tuple.Create("com.winter.leopard", "leopard"),
         })
         test("Compat rules: required playable bundle " + spec.Item1, () => WithDirs((host, client, staging) => {
             var hp = new LoadedPlugin { Guid = spec.Item1, Version = "1.0", Location = Path.Combine(host, "Package", "Mod.dll") };

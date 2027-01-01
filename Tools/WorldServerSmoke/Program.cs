@@ -1159,6 +1159,7 @@ internal static partial class Program
             Test("Compat scope C07: mixed p149 Climate negotiation and grants", () => TestClimateNegotiation(tempRoot));
             Test("Compat scope C07: Climate same-day restart and authority succession", TestClimateAuthorityRestart);
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
+            Test("HMS Leopard multi-copy cloned purchases, per-vessel isolation/reload and SailCollisionFix known-mod registration", () => TestLeopardMultiCopyPurchaseAndSailCollisionFix(tempRoot));
             Test("Dedicated Mod API Sprint 3B: HasCompatibleClient, EnumerateKeys, SubmitTransaction atomic CAS+WAL, ItemSpawned/Transferred/Despawned events", () => TestSprint3BServerContractsV41(tempRoot));
             Test("Dedicated Mod Platform Sprint 4: SailCatalogService, CatalogOverrideGuard pin/collision, and IAtomicCatalogRegistrarV1 permission+namespace guard", () => TestSprint4CatalogOverridesAndAtomicRegistrar(tempRoot));
             RunModApiV5Tests(tempRoot);

@@ -256,7 +256,11 @@ namespace SailwindCoop.WorldServer
                 TryGetBubbleOrFallback(_leopardByBubble, bubbleId, out LeopardBubbleState leopard) &&
                 HasLeopardState(leopard))
             {
-                AddBaseline(list, BuildLeopardSnapshot(leopard));
+                foreach (var kv in leopard.Ships)
+                {
+                    if (HasLeopardShipState(kv.Value))
+                        AddBaseline(list, BuildLeopardSnapshot(kv.Key, kv.Value));
+                }
             }
 
             if ((peerFeatures & ModFeatures.RandomEncounters) != 0)

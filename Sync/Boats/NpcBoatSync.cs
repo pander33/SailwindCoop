@@ -1294,7 +1294,8 @@ namespace SailwindCoop.Sync
                     MooringSync.HoldsDockBody(body, wasKinematic: __state == body) ||
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
                     NpcBoatSync.Instance?.IsSlaved(parent) == true ||
-                    BetterNpcBoatsCompat.IsSlaved(parent))
+                    BetterNpcBoatsCompat.IsSlaved(parent) ||
+                    LeopardCompat.IsSlaved(parent))
                 {
                     body.isKinematic = true;
                     return;
@@ -1319,7 +1320,8 @@ namespace SailwindCoop.Sync
                 // BoatHorizon висит на дочернем объекте: корпус с Rigidbody — его родитель.
                 Transform body = __instance.transform.parent;
                 var sync = NpcBoatSync.Instance;
-                if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
+                if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body) ||
+                    LeopardCompat.IsSlaved(body)) return false;
                 var rb = CachedBody(body);
                 if (ShowroomBoatGuard.EnsureHeldIfShowroom(coop, body, rb)) return false;
                 if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
