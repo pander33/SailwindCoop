@@ -48,6 +48,9 @@ internal static partial class Program
             w.WarpMode == SleepWarpMode.None && w.SleepingCount == 2 && w.EligibleCount == 2;
         bool Holding(TestUdpClient c) => IsHold(c.ReceivedWorldClocks.LastOrDefault());
         int WakeNotices(TestUdpClient c) => c.ReceivedAll.OfType<GameplayNoticeMsg>().Count(n => n.Kind == GameplayNoticeKind.SleepEnded);
+        // A client is ready before the server finishes its join. A report from Alice alone would start a
+        // sleep that Bob's join then rightly interrupts.
+        PumpUntilAll(() => peers.All(p => p.Stage == PeerJoinStage.Playing), 5000, host, clients);
         ConfirmUnrestedPresence();
         PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.LastOrDefault()?.WarpActive == true), 5000, host, clients);
         float start = host.Database.TimeOfDay;
