@@ -60,6 +60,7 @@ namespace SailwindCoop.Sync
         internal const string ShipShuffleGuid = "com.skeptic043.sailwind.shipshuffle";
         internal const string ScrambledSeasGuid = "com.nandbrew.scrambledseas";
         internal const string ClimateGuid = "com.raddude.climate";
+        internal const string NandFixesGuid = "com.nandbrew.nandfixes";
         internal const string ShatteredSeasGuid = "com.TheOriginOfAllEvil.ShatteredSeas";
         internal const string ShatteredSeasSmallGuid = "com.TheOriginOfAllEvil.riverSloop";
         internal const string BetterPortsGuid = "com.winter.betterports";
@@ -653,6 +654,19 @@ namespace SailwindCoop.Sync
             new ModSettingRule("Towable Boats", "com.nandbrew.towableboats", "Settings", "Small boats can tow", "needs a restart"),
             // Scales the brig's anchor windlass.
             new ModSettingRule("Anchor Improvements", "com.nandbrew.anchorimprovements", "Options", "Resize brig anchor", "needs a reload"),
+            // NANDFixes binds its settings to BepInEx's empty section ([]). Only the
+            // prefab, collider, saved state and economy changes still active in co-op.
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Boat Collider Fix", "takes effect on embark"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Crane Fix", "needs a reload"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Mast item fix", "needs a restart"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Mushroom Fix", "needs a restart"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Item placement height fixes", "needs a restart"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Map Fix", "needs a reload"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Recovery Fix", "needs a reload"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Trade Fix", "needs a reload"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Anchor patches", "takes effect at once"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Mooring Rope Fix", "takes effect at once"),
+            new ModSettingRule("NANDFixes", NandFixesGuid, "", "Rotten albacore fix", "needs a restart"),
             // On: hides every game NPC boat (the ones the host streams) and sails its own traders.
             EconomySetting("Traders", "Visible traders"),
             // The bubble leader wets, dries and breaks the cargo, repairs hulls and wears tarps for everyone,
@@ -799,9 +813,11 @@ namespace SailwindCoop.Sync
 
         private const string EconomyJoinPlanksKey = "Join side by side";
 
-        /// <summary>EO removed this entry in 1.3; every other compared entry exists in both supported releases.</summary>
+        /// <summary>Skip entries that do not exist in this release of a plugin.</summary>
         internal static bool RemovedSetting(ModSettingRule rule, Version installed) =>
-            rule.Guid == EconomyOverhaulGuid && rule.Key == EconomyJoinPlanksKey && installed >= new Version(1, 3);
+            rule.Guid == EconomyOverhaulGuid && rule.Key == EconomyJoinPlanksKey && installed >= new Version(1, 3) ||
+            rule.Guid == NandFixesGuid && (rule.Key == "Rotten albacore fix" && installed >= new Version(1, 5) ||
+                rule.Key == "Mooring Rope Fix" && installed < new Version(1, 5));
 
         private static ModSettingRule EconomySetting(string section, string key) =>
             new ModSettingRule("Economy Overhaul", EconomyOverhaulGuid, section, key, "takes effect at once");

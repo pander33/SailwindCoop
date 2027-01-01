@@ -2117,12 +2117,16 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Directory.CreateDirectory(clientConfigsDir);
         File.WriteAllText(Path.Combine(clientConfigsDir, "com.raddude.climate.cfg"),
             "# Climate config\n[Settings]\nDays In A Year = 365\nEnable Custom Winds = true\n", Encoding.UTF8);
+        File.WriteAllText(Path.Combine(clientConfigsDir, ModCatalog.NandFixesGuid + ".cfg"),
+            "Recovery Fix = false\n[]\nBoat Collider Fix = true\nTrade Fix = false\nSpin Fix = true\n" +
+            "Ambient Occlusion fog fix = true\n[Settings]\nTrade Fix = true\n", Encoding.UTF8);
         var simCfg = new ServerConfig
         {
             WorldId = "sprint1-simcfg",
             WorldName = "SimCfgWorld",
             ConfigFilePath = Path.Combine(cfgRoot, "server.config.json"),
             EnforceSimulationConfigs = true,
+            ShareMods = false,
         };
         var sharing = new ServerModSharing(simCfg, Path.Combine(cfgRoot, "world"));
         ModSetting[] manifestSettings = sharing.BuildManifestSettings("SimCfgWorld", "");
@@ -2131,6 +2135,78 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Days In A Year") == "365" &&
                ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Enable Custom Winds") == "true",
             "Expected standalone ServerModSharing to read BepInEx .cfg entries from client_configs/");
+        Assert(manifestSettings.Count(row => row.Guid == ModCatalog.NandFixesGuid) == 2 &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Boat Collider Fix") == "true" &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.NandFixesGuid, "", "Trade Fix") == "false" &&
+               ModCatalog.CompareSettings(manifestSettings, new[] { new ModSetting
+               { Guid = ModCatalog.NandFixesGuid, Section = "", Key = "Trade Fix", Value = "true" } }).Count == 1,
+            "NANDFixes should compare only shared keys under the explicit empty BepInEx header");
+        void CheckNandOffer(ServerModSharing source, bool filesOffered)
+        {
+            var offer = new ModManifestMsg
+            {
+                Settings = source.BuildManifestSettings("NAND", ""),
+                FilesOffered = source.IsShareEnabled,
+            };
+            Assert(offer.TryGetPages(out var pages), "cannot page NANDFixes offer");
+            var writer = new NetDataWriter();
+            pages.Last().Serialize(writer);
+            var received = (ModManifestMsg)Protocol.ReadBody(MsgType.ModManifest, new NetDataReader(writer.CopyData()));
+            Assert(received != null && received.FilesOffered == filesOffered &&
+                received.Settings.Any(s => s.Guid == ModCatalog.NandFixesGuid && s.Section == "" && s.Key == "Trade Fix") &&
+                ModCatalog.SettingValue(received.Settings, DedicatedManifestMeta.MetaGuid, DedicatedManifestMeta.Section,
+                    DedicatedManifestMeta.EnforceSettingsKey) == "true", "NANDFixes offer lost [] or enforcement in transit");
+            var local = new ModSetting { Guid = ModCatalog.NandFixesGuid, Section = "", Key = "Trade Fix", Value = "True" };
+            var diff = ModCatalog.CompareSettings(received.Settings, new[] { local }).Single();
+            string reason = ModCatalog.DescribeSetting(diff);
+            Assert(reason.Contains("NANDFixes") && reason.Contains("Trade Fix") && reason.Contains("[]") &&
+                reason.Contains("host false, you True"), "missing NANDFixes join diagnostic: " + reason);
+            local.Value = "False";
+            Assert(ModCatalog.CompareSettings(received.Settings, new[] { local }).Count == 0,
+                "BepInEx boolean casing must not cause rejection");
+        }
+        CheckNandOffer(sharing, false);
+        var embedded = new ServerModSharing(simCfg, Path.Combine(cfgRoot, "embedded"));
+        embedded.ConfigureExplicitHostPlugins(cfgRoot, () => new List<LoadedPlugin>(), () => Array.Empty<string>(),
+            () => true, () => manifestSettings.Where(row => row.Guid == ModCatalog.NandFixesGuid).ToList());
+        CheckNandOffer(embedded, true);
+        // The shipping server advertises its version even when client_mods is empty.
+        // A known optional mod must neither trigger an unknown-mod refusal nor
+        // lose the standalone settings in that metadata-only handshake.
+        simCfg.ServerModVersion = "0.20.2";
+        simCfg.UseRealStarterWorld = false;
+        simCfg.ShareMods = true;
+        var nandWire = new ModApiSmokeTransport();
+        using (var nandHost = new WorldServerHost(Path.Combine(cfgRoot, "optional"), nandWire, simCfg))
+        {
+            uint sid = 0;
+            foreach (string policy in new[] { ServerConfig.UnknownModsAllow, ServerConfig.UnknownModsRefuse })
+            {
+                simCfg.UnknownModPolicy = policy;
+                var offer = ConnectWithMods(nandHost, nandWire, simCfg.WorldId, ++sid, true, null,
+                    new[] { ModCatalog.NandFixesGuid });
+                Assert(offer != null && offer.FilesOffered && string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(offer)) &&
+                    !DedicatedManifestMeta.ReadUnknownMods(offer.Settings).Any() &&
+                    ModCatalog.SettingValue(offer.Settings, ModCatalog.NandFixesGuid, "", "Trade Fix") == "false",
+                    "optional NANDFixes metadata-only join failed with policy " + policy);
+                SendModWireMsg(nandHost, sid, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+                Assert(nandWire.Sent.Any(p => p.SessionId == sid && p.Msg is HelloExtAckMsg ack &&
+                    ack.Mode != 0 && ack.AssignedNetId != 0), "optional NANDFixes refused for " + policy);
+            }
+        }
+        var nand = new HelloExtMsg { Capabilities = new[] {
+            new ModCapabilityEntry { Guid = ModCatalog.NandFixesGuid, Version = "1.5.0" } } };
+        var nandCfg = new ServerConfig { PinFirstClientMods = false };
+        Assert(KnownMods.Contains(ModCatalog.NandFixesGuid) && !KnownMods.IsClientOnly(ModCatalog.NandFixesGuid) &&
+               blockCoord.EvaluateCapabilities(nand, nandCfg, out _, out _, out _, commitPins: false),
+            "NANDFixes is a known shared client mod and needs no unknown-mod override");
+        nandCfg.RequiredModGuids.Add(ModCatalog.NandFixesGuid + "@1.5.0");
+        Assert(blockCoord.EvaluateCapabilities(nand, nandCfg, out _, out _, out _, commitPins: false) &&
+               !blockCoord.EvaluateCapabilities(new HelloExtMsg(), nandCfg, out _, out _, out _, commitPins: false),
+            "Required NANDFixes must be present");
+        nand.Capabilities[0].Version = "1.4.4";
+        Assert(!blockCoord.EvaluateCapabilities(nand, nandCfg, out _, out _, out _, commitPins: false),
+            "Required NANDFixes version was ignored");
 
         // 5. ServerPluginLoader fail-closed on malformed .plugin.json
         string badPlugRoot = Path.Combine(tempRoot, "sprint1-bad-manifest");

@@ -317,7 +317,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (dest.Count >= ModLimits.MaxSettings)
                     break;
-                if (rule == null || string.IsNullOrEmpty(rule.Guid) || string.IsNullOrEmpty(rule.Section) || string.IsNullOrEmpty(rule.Key))
+                if (rule == null || string.IsNullOrEmpty(rule.Guid) || rule.Section == null || string.IsNullOrEmpty(rule.Key))
                     continue;
                 if (string.Equals(rule.Section, ModCatalog.RegionsSection, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(rule.Key, ModCatalog.RegionsKey, StringComparison.OrdinalIgnoreCase))
@@ -465,7 +465,8 @@ namespace SailwindCoop.WorldServer
                     return null;
 
                 var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                string currentSection = "";
+                // BepInEx serializes an empty section as []. Ignore lines before the first header.
+                string currentSection = null;
                 foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
                 {
                     if (string.IsNullOrWhiteSpace(rawLine))
@@ -479,7 +480,7 @@ namespace SailwindCoop.WorldServer
                         continue;
                     }
                     int eq = line.IndexOf('=');
-                    if (eq <= 0 || string.IsNullOrEmpty(currentSection))
+                    if (eq <= 0 || currentSection == null)
                         continue;
                     string key = line.Substring(0, eq).Trim();
                     string val = line.Substring(eq + 1).Trim();

@@ -100,6 +100,7 @@ internal static partial class Program
         { "HelmVRCompat", "feeds hand input to the core helm channel" },
         { "MooringLineFixCompat", "keeps the mod's local cache away from core mooring sync" },
         { "NandCommandCompat", "checks admin permission for a cheat console" },
+        { "NandFixesCompat", "protects core physics and UI callbacks without owning any mod state" },
         { "VoyageRecorderCompat", "gives the personal log a stable world id" },
         { "ShatteredSeasCompat", "loads and verifies the bundle of a copied world" },
         { "ScrambledSeasCompat", "compares world generation settings at join" },

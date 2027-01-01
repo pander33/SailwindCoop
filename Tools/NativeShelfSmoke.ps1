@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer {
 public class NotificationUi { public static NotificationUi instance; public void ShowNotification(string text){} }
 public class PickupableItem { public GoPointer held,pointedAtBy; }
 public class Good {}
+public static class PlayerGold { public static int[] currency={20}; }
 public class GoPointer {
  public ShipItem ray,hand;
  public ShipItem GetPointedAtItem()=>ray;
@@ -55,7 +56,8 @@ public class BuyItemUI {
 }
 public class ShopArea { public System.Collections.Generic.List<ShipItem> itemsForSale=new System.Collections.Generic.List<ShipItem>(); }
 public class Shopkeeper {
- public GameObject gameObject=new GameObject(); public ShopArea shop=new ShopArea(); public int price=7,wallet=20;
+ public GameObject gameObject=new GameObject(); public ShopArea shop=new ShopArea(); public int price=7;
+ public int wallet { get => PlayerGold.currency[0]; set => PlayerGold.currency[0]=value; }
  public bool partialSale;
  public int GetLocalPrice(ShipItem item)=>price;
  public void TryToSellItem(ShipItem item)=>ShopPatches.Invoke(this,item);
@@ -63,7 +65,11 @@ public class Shopkeeper {
 public static class GameState { public static bool playing=true,currentlyLoading; }
 namespace SailwindCoop.Sync {
  public static class SessionGateway { public static bool SupportsShelfReservations=true; }
- public class WalletSync { public static WalletSync Instance; public void FlushDedicatedDelta(){} }
+ public class WalletSync {
+  public static WalletSync Instance; public void FlushDedicatedDelta(){}
+  public static int[] CargoTradeDifference(int[] before)=>new[]{PlayerGold.currency[0]-before[0]};
+  public void RecordTrade(int[] before,bool sale,ShipItem[] items){}
+ }
  public static class InteractionContext { public static bool Suppressed; }
  public static class CoordSpace { public static bool Ready=true; }
  public class ShopSync {
@@ -72,7 +78,10 @@ namespace SailwindCoop.Sync {
   public void OnBought(ShipItem item)=>grants++;
   public void OnShelfBought(int id, Vector3 pos)=>legacy++;
  }
- public class ItemSync { public static ItemSync Instance=new ItemSync(); public bool CanAuthorSharedPrefab(int prefab)=>true; }
+ public class ItemSync {
+  public static ItemSync Instance=new ItemSync(); public bool CanAuthorSharedPrefab(int prefab)=>true;
+  public void MarkWalletTrade(ShipItem item,bool sale){}
+ }
  public static class ShopPatches {
   public static void Invoke(Shopkeeper keeper, ShipItem item) {
    bool run=PreBuy(keeper,item,out var state);
@@ -97,7 +106,9 @@ namespace SailwindCoop.Runtime {
  public sealed partial class DedicatedClientSession {
   // This fixture drives the negotiated ReserveShelf route. Atomic checkout has its own contract.
   public bool SupportsNativeShelfCheckout => false;
-  private void ResetNativeShelfCheckout() {}
+  private sealed class NativeShelfClick { public ShipItem PanelItem; }
+  private NativeShelfClick _nativeShelfQuote;
+  private void ResetNativeShelfCheckout() { _nativeShelfQuote=null; }
   public void RequestNativeShelfCheckout(Shopkeeper keeper, ShipItem item) => throw new InvalidOperationException("unexpected atomic checkout");
   public bool IsConnected=true;
   public DedicatedClientState State;
@@ -127,9 +138,17 @@ namespace SailwindCoop.Runtime {
    item.OnAltActivate(keeper);keeper.price++;session.Reply(6);
    Check(!item.sold && session.last==ShopKind.ReleaseShelf);
    var panel=BuyItemUI.instance;panel.activeItem=item;panel.activeShopkeeper=keeper;item.pointedAtBy=null;
-   panel.ClickBuyOrSell();session.CancelShelfPanel();session.Reply(7);
+   session._nativeShelfQuote=new NativeShelfClick {PanelItem=item};
+   Check(session.AwaitingShelfSelection(item) && !session.AwaitingShelfSelection(new ShipItem()));
+   session.ResetNativeShelfCheckout();
+   Check(!session.AwaitingShelfSelection(item));
+   panel.ClickBuyOrSell();
+   Check(session.AwaitingShelfSelection(item) && !session.AwaitingShelfSelection(new ShipItem()));
+   session.CancelShelfPanel();session.Reply(7);
+   Check(!session.AwaitingShelfSelection(item));
    Check(!item.sold && session.last==ShopKind.ReleaseShelf);
    panel.ClickBuyOrSell();session.Reply(8);session.Reply(8);
+   Check(!session.AwaitingShelfSelection(item));
    Check(item.sold && keeper.wallet==12 && ShopSync.Instance.grants==1 && ShopSync.Instance.legacy==0 &&
       session.last==ShopKind.ConfirmShelf);
    item=panel.activeItem=new ShipItem();keeper.shop.itemsForSale.Add(item);

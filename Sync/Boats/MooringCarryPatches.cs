@@ -280,17 +280,19 @@ namespace SailwindCoop.Sync
                 if ((!remote && !guest && !dedicatedInput) || __instance.IsMoored() ||
                     ItemComponents.Read<bool>(__instance, "throwing")) return true;
 
-                // The game also drops a held end from ExtraUpdate when its length limit is exceeded.
+                // The game also drops a held end from Update when its length limit is exceeded.
                 if (!remote && !InteractionContext.HasInput &&
                     (__instance.held == null || __instance.held.GetHeldItem() != __instance)) return true;
                 var initialPosition = ItemComponents.Read<Vector3>(__instance, "initialPos");
                 GPButtonDockMooring dock = null;
-                if (!remote && (!GuardNativeThrow || NativeThrowReady)) dock = FindDropBollard(__instance, initialPosition);
+                bool resetEnd = false;
+                if (!remote && (!GuardNativeThrow || NativeThrowReady))
+                    dock = FindDropBollard(__instance, initialPosition, out resetEnd);
                 if (dock == null)
                 {
                     // A replicated drop cannot pick a bollard on the receiver. The separate
                     // Moor request carries the guest's target and waits if it has not loaded.
-                    ReturnRope(__instance, initialPosition);
+                    ReturnRope(__instance, initialPosition, resetEnd);
                 }
                 else
                 {
@@ -303,13 +305,25 @@ namespace SailwindCoop.Sync
             }
             catch (Exception ex) { Report(ex); return !GuardNativeThrow; }
         }
-        private static GPButtonDockMooring FindDropBollard(PickupableBoatMooringRope rope, Vector3 initialPosition)
+        private static GPButtonDockMooring FindDropBollard(PickupableBoatMooringRope rope, Vector3 initialPosition,
+            out bool resetEnd)
         {
+            resetEnd = false;
             var parent = ItemComponents.Read<Transform>(rope, "initialParent");
             if (parent == null) return null;
             var position = rope.transform.position;
             var fromAttachment = position - parent.TransformPoint(initialPosition);
-            if (_maxLength?.GetValue(null) is float maxLength && fromAttachment.sqrMagnitude >= maxLength) return null;
+            if (_maxLength?.GetValue(null) is float maxLength && fromAttachment.sqrMagnitude >= maxLength)
+            {
+                // The native return animates the transform. A dynamic end can fight it,
+                // and neither pickup nor reset restores isKinematic. Seat this end once
+                // in its native frame without borrowing physics from the next holder.
+                resetEnd = NandFixesCompat.MaxTensionFix && fromAttachment.sqrMagnitude > maxLength &&
+                    _justUnmoored?.GetValue(rope) is true && rope.transform.parent == parent &&
+                    rope.GetComponent<Rigidbody>() is Rigidbody end && end != null &&
+                    end != rope.GetBoatRigidbody() && !end.isKinematic;
+                return null;
+            }
             float nearest = _justUnmoored?.GetValue(rope) is true
                 ? 1f : fromAttachment.magnitude;
             GPButtonDockMooring dock = null;
@@ -340,12 +354,12 @@ namespace SailwindCoop.Sync
                 return false;
             }, Report);
 
-        private static void ReturnRope(PickupableBoatMooringRope rope, Vector3 initialPosition)
+        private static void ReturnRope(PickupableBoatMooringRope rope, Vector3 initialPosition, bool resetEnd = false)
         {
             MooringPatches.ForgetPickup(rope);
             if (rope == null || !rope.gameObject.activeInHierarchy) return;
             rope.transform.localRotation = ItemComponents.Read<Quaternion>(rope, "initialRot");
-            if (_returnRope != null)
+            if (!resetEnd && _returnRope != null)
                 rope.StartCoroutine((IEnumerator)_returnRope.Invoke(rope, new object[] { initialPosition }));
             else
                 rope.ResetRopePos();

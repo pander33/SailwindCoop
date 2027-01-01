@@ -41,6 +41,7 @@ namespace SailwindCoop.WorldServer
             "com.nandbrew.anchorimprovements",
             "com.nandbrew.bettertables",
             "com.nandbrew.nandcommand",
+            Sync.ModCatalog.NandFixesGuid,
             "com.nandbrew.simpletides",
             "com.nandbrew.towableboats",
             "com.nandbrew.Windicators",
@@ -57,7 +58,6 @@ namespace SailwindCoop.WorldServer
             // MOD_COMPATIBILITY.md, "Compatible Out of the Box".
             "com.app24.sailwindmoddinghelper",
             "com.nandbrew.furniturefix",
-            "com.nandbrew.nandfixes",
             "com.nandbrew.nandtweaks",
             "com.nandbrew.sailcollisionfix",
             "com.nandbrew.savecleaner",

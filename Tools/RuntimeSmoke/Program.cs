@@ -1816,6 +1816,7 @@ internal static partial class Program
             PlayerPlaybackTests.Run(Test, Assert);
             SupportHistoryTests.Run(Test, Assert);
             ModCompatTests.Run(Test, Assert);
+            Test("NANDFixes guards leave solo intact and fence skipped originals, delayed work and world transitions", VerifyNandFixes);
             HandoffProductionTests.Run(Test, Assert, GameAssemblyPath());
             VesselLifecycleAndOceanTests.Run(Test, Assert);
             Test("pump visual smooths packet bursts and plays exactly the received rotation", () => {

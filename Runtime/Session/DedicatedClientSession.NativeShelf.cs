@@ -142,6 +142,14 @@ namespace SailwindCoop.Runtime
             Send(click.Request);
         }
 
+        // Both R and a panel click validate the original panel selection on reply. Only
+        // defer third-party auto-close until that validation. Manual cancellation still
+        // works, and a submitted purchase is already protected by the persistent journal.
+        internal bool AwaitingShelfSelection(ShipItem selected) => selected != null &&
+            (ReferenceEquals(_pendingShelf?.ActivePanelItem, selected) ||
+             ReferenceEquals(_approvedShelf?.ActivePanelItem, selected) ||
+             ReferenceEquals(_nativeShelfQuote?.PanelItem, selected));
+
         internal void CancelShelfPanel()
         {
             if (_pendingShelf?.Panel == true) CancelPendingShelf();

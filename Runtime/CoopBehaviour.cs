@@ -340,6 +340,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Scrambled Seas", () => ScrambledSeasCompat.Apply(_harmony), patchFault);
             PatchHealth.Install("Terra Incognita", () => TerraIncognitaCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Ship Shuffle", () => ShipShuffleCompat.Apply(_harmony), patchFault);
+            PatchHealth.Install("NANDFixes", () => NandFixesCompat.Install(_harmony), patchFault);
         }
 
         private void Awake()

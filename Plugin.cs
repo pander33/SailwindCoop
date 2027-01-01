@@ -22,6 +22,7 @@ namespace SailwindCoop
     [BepInDependency(Sync.KemyFurnitureCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.MooringLineFixCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.NandCommandCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.NandFixesCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.ClotheslineCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.WorldContentCompat.BetterPortsGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.BetterTablesCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
