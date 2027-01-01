@@ -1682,7 +1682,15 @@ namespace SailwindCoop.Sync
                 if (ItemComponents.InStove(item)) entry.NativeContainerReplica = false;
                 else ReleaseNativeContainerReplica(entry);
             }
-            if (!forceRestore && !_hiddenVisuals.ContainsKey(item)) return;
+            if (!forceRestore && !_hiddenVisuals.ContainsKey(item))
+            {
+                // A fresh sold Windicators prefab starts unfolded. The native Start only folds
+                // unsold displays; a direct bootstrap restore does not run its OnDrop callback.
+                // Reconcile even on the simulating leader, without changing ordinary item physics.
+                if (crate <= 0 && carrier < 0 && !ItemComponents.InStove(item))
+                    WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
+                return;
+            }
             RestoreHiddenVisualsOnly(item, restoreScale: false);
             if (crate > 0 || carrier >= 0 || ItemComponents.InStove(item)) return;
             if (entry != null) entry.NativeContainerReplica = false;

@@ -381,6 +381,12 @@ namespace SailwindCoop.Sync
                         Extras = msg.Extras, Details = msg.Details };
                     if (TryApplyItemState(initial) != ItemApplyStatus.Applied) QueueState(initial);
                 }
+                else
+                {
+                    // The leader keeps its native body and does not apply the follower's initial state.
+                    // This snapshot is proven loose, so fold the same vendor visual on both copies.
+                    WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
+                }
                 _pendingSpawns.Remove(id);
                 _spawnWait.Remove(id);
                 Remember("nearby shore hydration id=" + id);

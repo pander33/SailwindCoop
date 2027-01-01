@@ -712,6 +712,19 @@ internal static class ModCompatTests
             assert(level == 5f, "rain caught for the old contents went into a new drink");
         });
 
+        test("Windicators initial loose restore reconciles both leader and observer visuals", () =>
+        {
+            using var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            int VisualCalls(string method) => items.Methods.Single(m => m.Name == method).Body.Instructions.Count(i =>
+                i.Operand is Mono.Cecil.MethodReference r && r.DeclaringType.FullName == "SailwindCoop.Sync.WindicatorsCompat" &&
+                r.Name == "SyncVisual");
+            assert(VisualCalls("FinishBootstrapMembershipVisual") == 2,
+                "fresh loose restore must normalize visibility even without a hidden-visual restore");
+            assert(VisualCalls("TryApplyNearbyShoreSnapshot") == 1,
+                "leader-side cold shore hydration must normalize a new loose Windicators item too");
+        });
+
         test("Windicators and ISA_RainCollector adapters are wired into Plugin, CoopBehaviour, and ItemSync", () =>
         {
             string pluginPath = ItemReliabilityTests.PluginPath();
