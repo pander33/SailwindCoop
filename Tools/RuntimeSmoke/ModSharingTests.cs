@@ -458,6 +458,60 @@ internal static class ModSharingTests
             Assert(ModCatalog.CompareSettings(new[] { Row("true") }, new[] { Row("True") }).Count == 0, "equal settings");
         });
 
+        test("Compat rules: server Control SeaLifeMod spawns = false auto-releases live on join", () => {
+            List<ModSetting> BuildReSettings(string controlSeaLife) => new List<ModSetting>
+            {
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Generation Settings", Key = "Chance an encounter occurs", Value = "60" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Generation Settings", Key = "Minimum encounter chance time", Value = "900" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Generation Settings", Key = "Variation in encounter chance time", Value = "300" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Settings", Key = "Fog encounter duration", Value = "300" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Settings", Key = "Fishing bonanza duration", Value = "300" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Settings", Key = "Intense storm duration", Value = "300" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = "Enable flotsam encounters", Value = "true" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = "Control SeaLifeMod spawns", Value = controlSeaLife },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = "Enable dense fog encounters", Value = "true" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = "Enable fishing bonanza encounters", Value = "true" },
+                new ModSetting { Guid = ModCatalog.EncounterGuid, Section = "Encounter Types", Key = "Enable intense storm encounters", Value = "true" },
+            };
+
+            var serverFalse = BuildReSettings("false");
+            string serverDigest = ModCatalog.RuleDigest(ModCatalog.EncounterGuid, serverFalse);
+            Assert(DedicatedManifestMeta.IsRuleDigest(serverDigest), "expected valid server RE digest");
+            var offerList = new List<ModSetting>(serverFalse)
+            {
+                new ModSetting { Guid = DedicatedManifestMeta.MetaGuid, Section = DedicatedManifestMeta.Section,
+                    Key = DedicatedManifestMeta.RuleProfileKey + ModCatalog.EncounterGuid, Value = serverDigest }
+            };
+            var offer = offerList.ToArray();
+
+            // 1) Stock client (true) + SeaLife installed & releasable -> preview marks deferred release and matches server digest.
+            var local1 = BuildReSettings("true");
+            ModCatalog.PreviewRuntimeServerSettings(offer, local1, seaLifeInstalled: true, canReleaseSeaLife: true, out bool needsRelease1);
+            Assert(needsRelease1, "expected deferred SeaLife release");
+            Assert(ModCatalog.CompareSettings(offer, local1).Count == 0, "expected zero diffs after preview");
+            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local1) == serverDigest, "expected matching rule digest after preview");
+
+            // 2) Stock client (true) without optional SeaLife installed -> matches server false with no release needed.
+            var local2 = BuildReSettings("true");
+            ModCatalog.PreviewRuntimeServerSettings(offer, local2, seaLifeInstalled: false, canReleaseSeaLife: false, out bool needsRelease2);
+            Assert(!needsRelease2, "no live release needed when SeaLife is absent");
+            Assert(ModCatalog.CompareSettings(offer, local2).Count == 0, "expected zero diffs when SeaLife is absent");
+            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local2) == serverDigest, "expected matching rule digest when SeaLife is absent");
+
+            // 3) SeaLife installed but adapter cannot release -> must NOT forge rule digest.
+            var local3 = BuildReSettings("true");
+            ModCatalog.PreviewRuntimeServerSettings(offer, local3, seaLifeInstalled: true, canReleaseSeaLife: false, out bool needsRelease3);
+            Assert(!needsRelease3, "must not schedule release when adapter cannot release");
+            Assert(ModCatalog.CompareSettings(offer, local3).Count == 1, "mismatch must remain visible");
+            Assert(ModCatalog.RuleDigest(ModCatalog.EncounterGuid, local3) != serverDigest, "rule digest must stay mismatched when SeaLife cannot be released");
+
+            // 4) Server wants true -> leave client untouched.
+            var serverTrue = BuildReSettings("true").ToArray();
+            var local4 = BuildReSettings("true");
+            ModCatalog.PreviewRuntimeServerSettings(serverTrue, local4, seaLifeInstalled: true, canReleaseSeaLife: true, out bool needsRelease4);
+            Assert(!needsRelease4 && ModCatalog.CompareSettings(serverTrue, local4).Count == 0, "server=true must leave client untouched");
+        });
+
         test("Sea Life requires fixed SeaLifeMod/assets bundle path", () => WithDirs((host, client, staging) => {
             const string guid = "com.yourname.sailwind.sealifeplugin", folder = "SeaLifeMod", asset = "assets";
             string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;

@@ -850,6 +850,54 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        /// <summary>
+        /// Pure preview of runtime-adaptable server settings before computing setting diffs and rule digests.
+        /// Any live mod mutation (releasing SeaLifeMod from RandomEncounters) is deferred until the join proceeds.
+        /// </summary>
+        internal static void PreviewRuntimeServerSettings(
+            ModSetting[] remoteSettings,
+            List<ModSetting> localSettings,
+            bool seaLifeInstalled,
+            bool canReleaseSeaLife,
+            out bool needsSeaLifeRelease)
+        {
+            needsSeaLifeRelease = false;
+            if (remoteSettings == null || localSettings == null) return;
+            string remoteControl = SettingValue(
+                remoteSettings, EncounterGuid, "Encounter Types", "Control SeaLifeMod spawns");
+            if (string.IsNullOrEmpty(remoteControl) || !bool.TryParse(remoteControl.Trim(), out bool control) || control)
+                return;
+
+            ModSetting localControl = null;
+            for (int i = 0; i < localSettings.Count; i++)
+            {
+                ModSetting s = localSettings[i];
+                if (s != null &&
+                    Same(s.Guid, EncounterGuid) &&
+                    Same(s.Section, "Encounter Types") &&
+                    Same(s.Key, "Control SeaLifeMod spawns"))
+                {
+                    localControl = s;
+                    break;
+                }
+            }
+            if (localControl == null || !bool.TryParse((localControl.Value ?? "").Trim(), out bool localVal) || !localVal)
+                return;
+
+            // Without SeaLifeMod installed, RandomEncounters already leaves SeaLifeModPluginInstance == null
+            // so Control SeaLifeMod spawns has no runtime effect; with SeaLifeMod installed, require a live release.
+            if (!seaLifeInstalled)
+            {
+                localControl.Value = "false";
+                return;
+            }
+            if (!canReleaseSeaLife)
+                return;
+
+            localControl.Value = "false";
+            needsSeaLifeRelease = true;
+        }
+
         private static string CanonicalRuleValue(ModSettingRule rule, string value)
         {
             if (string.IsNullOrWhiteSpace(value) || value.Length > ModLimits.MaxTextChars) return null;

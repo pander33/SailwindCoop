@@ -34,6 +34,7 @@ namespace SailwindCoop.Sync
         private static bool _modelWarning;
         private static CoopLog.Repeat _faults;
         internal static bool Enabled { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        internal static bool ReleasedFromRandomEncounters { get; private set; }
         private static bool _adapterReady;
 
         private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedCatchingUp) &&
@@ -78,6 +79,96 @@ namespace SailwindCoop.Sync
         }
 
         private static bool BeforeNaturalSpawn() => !IsGuest;
+
+        /// <summary>
+        /// Pure check: true if SeaLifeMod is active and either already released or currently held by RandomEncounters
+        /// and ready to be released live when the join proceeds.
+        /// </summary>
+        internal static bool CanReleaseFromRandomEncounters()
+        {
+            if (ReleasedFromRandomEncounters) return true;
+            if (!Enabled || _plugin == null) return false;
+            try
+            {
+                if (!Chainloader.PluginInfos.TryGetValue(RandomEncountersCompat.Guid, out var reInfo) || reInfo?.Instance == null)
+                    return false;
+                Type rePluginType = reInfo.Instance.GetType();
+                PropertyInfo propSeaLife = AccessTools.Property(rePluginType, "SeaLifeModPluginInstance");
+                if (!(propSeaLife?.GetValue(null, null) is Object taken) || taken == null)
+                    return false;
+                return AccessTools.Method(_plugin.GetType(), "SpawnSeaLife", Type.EmptyTypes) != null && _plugin is MonoBehaviour;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// When connecting to a server whose RandomEncounters config has "Control SeaLifeMod spawns = false",
+        /// undo RandomEncounters's startup takeover of SeaLifeMod live in memory so the player does not
+        /// need to edit BepInEx/config or restart to get all Sea Life species and sounds.
+        /// </summary>
+        internal static bool TryReleaseFromRandomEncounters()
+        {
+            if (ReleasedFromRandomEncounters) return true;
+            if (!Enabled || _plugin == null) return false;
+            try
+            {
+                if (!Chainloader.PluginInfos.TryGetValue(RandomEncountersCompat.Guid, out var reInfo) || reInfo?.Instance == null)
+                    return false;
+                Type rePluginType = reInfo.Instance.GetType();
+                PropertyInfo propSeaLife = AccessTools.Property(rePluginType, "SeaLifeModPluginInstance");
+                if (!(propSeaLife?.GetValue(null, null) is Object taken) || taken == null)
+                    return false;
+                MethodInfo spawnLoop = AccessTools.Method(_plugin.GetType(), "SpawnSeaLife", Type.EmptyTypes);
+                if (spawnLoop == null || !(_plugin is MonoBehaviour mb))
+                    return false;
+
+                var reHarmony = AccessTools.Property(rePluginType, "HarmonyInstance")?.GetValue(null, null) as Harmony;
+                if (reHarmony != null)
+                {
+                    string harmonyId = !string.IsNullOrEmpty(reHarmony.Id) ? reHarmony.Id : RandomEncountersCompat.Guid;
+                    MethodInfo loadSounds = _effectType != null ? AccessTools.Method(_effectType, "LoadSounds", Type.EmptyTypes) : null;
+                    if (loadSounds != null)
+                        reHarmony.Unpatch(loadSounds, HarmonyPatchType.Prefix, harmonyId);
+                    Type finWhaleType = _plugin.GetType().Assembly.GetType("FinWhaleAI");
+                    if (finWhaleType != null)
+                    {
+                        foreach (string name in new[] { "FindPlayer", "CheckDistanceToPlayer", "SetRandomScale" })
+                        {
+                            MethodInfo m = AccessTools.Method(finWhaleType, name, Type.EmptyTypes);
+                            if (m != null) reHarmony.Unpatch(m, HarmonyPatchType.Prefix, harmonyId);
+                        }
+                    }
+                }
+
+                // Disables RE's Whales, Dense Fog and Whales, and Flotsam and Whales encounters immediately.
+                propSeaLife.SetValue(null, null, null);
+
+                Type reSeaLifeType = rePluginType.Assembly.GetType("RandomEncounters.SeaLifeMod");
+                if (reSeaLifeType != null)
+                {
+                    AccessTools.Property(reSeaLifeType, "WhalesReady")?.SetValue(null, false, null);
+                    AccessTools.Property(reSeaLifeType, "ActiveWhales")?.SetValue(null, 0, null);
+                    if (AccessTools.Field(reSeaLifeType, "_whaleSpawns")?.GetValue(null) is IList pool)
+                    {
+                        foreach (object item in pool)
+                            if (item is GameObject whale && whale != null) whale.SetActive(false);
+                    }
+                }
+
+                if (!(spawnLoop.Invoke(_plugin, null) is IEnumerator routine))
+                    return false;
+                mb.StartCoroutine(routine);
+
+                ReleasedFromRandomEncounters = true;
+                Plugin.Logger?.LogInfo("[Sea Life] Released SeaLifeMod from RandomEncounters per server config; native multi-species spawner active.");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Warn("release from RandomEncounters", e);
+                return false;
+            }
+        }
 
         internal static void Tick()
         {
