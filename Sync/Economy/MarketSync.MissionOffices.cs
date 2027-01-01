@@ -4,6 +4,7 @@ using System.Reflection;
 using HarmonyLib;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 
 namespace SailwindCoop.Sync
 {
@@ -22,7 +23,7 @@ namespace SailwindCoop.Sync
         private readonly List<int> _unrecordedOffices = new List<int>();
         private float _officeCheckAt;
         private readonly Random _officeRandom = new Random();
-        private bool _officesKnown;
+        private bool _officesKnown, _refreshingOfficeBoard;
 
         /// <summary>False when a game update moved the field: the offices then run as in the game.</summary>
         internal static bool OfficesBound => OfficeSlot != null;
@@ -98,9 +99,24 @@ namespace SailwindCoop.Sync
             PaintOffices(Markets());
         }
 
+        internal static bool OfficeGoodsDiffer(int[] previous, int[] current)
+        {
+            if (ReferenceEquals(previous, current)) return false;
+            if (previous == null || current == null || previous.Length != current.Length) return true;
+            for (int i = 0; i < previous.Length; i++)
+                if (previous[i] != current[i]) return true;
+            return false;
+        }
+
         private void PaintOffices(IslandMarket[] markets)
         {
             if (_hostOffices.Count == 0 || !SharesOffices || GameState.currentlyLoading) return;
+            var session = CoopBehaviour.Instance?.Dedicated;
+            int boardPort = !_refreshingOfficeBoard && SessionGateway.IsDedicatedPlaying && session?.SupportsAtomicMissionOffice == true
+                ? MissionPatches.OpenPortBoardOrigin() : -1;
+            ulong sessionId = session?.SessionId ?? 0, worldEpoch = session?.WorldEpoch ?? 0;
+            IslandMissionOffice changedOffice = null;
+            int[] changedGoods = null;
             foreach (var pair in _hostOffices)
             {
                 var office = Office(Market(markets, pair.Key));
@@ -110,10 +126,28 @@ namespace SailwindCoop.Sync
                 foreach (var pending in _pending)
                     foreach (var take in pending.Value.Takes)
                         if (take.Port == pair.Key) MissionOffice.Take(goods, take.Good, take.Count);
+                bool refreshBoard = pair.Key == boardPort && OfficeGoodsDiffer(office.GetData(), goods);
                 office.LoadData(goods);
                 OfficeSlot.SetValue(office, pair.Value.Slot);
                 _paintedOffices[pair.Key] = goods;
                 _sentOffices[pair.Key] = pair.Value.Clone();
+                if (refreshBoard) { changedOffice = office; changedGoods = goods; }
+            }
+            // The MarketChannel snapshot can arrive after the journal/receipt redraw.
+            // Refresh only the changed, still-open origin board after painting its goods.
+            // Do not invoke Unity callbacks inside the office collection enumeration.
+            if (changedOffice != null)
+            {
+                _refreshingOfficeBoard = true;
+                try
+                {
+                    MissionPatches.RefreshOpenPortBoard(new MissionEntry { OriginPort = boardPort }, personalReceipt: false,
+                        journalStillCurrent: () => SessionGateway.IsDedicatedPlaying && SharesOffices && !GameState.currentlyLoading &&
+                            ReferenceEquals(CoopBehaviour.Instance?.Dedicated, session) && session.SessionId == sessionId && session.WorldEpoch == worldEpoch &&
+                            _paintedOffices.TryGetValue(boardPort, out int[] current) && ReferenceEquals(current, changedGoods) &&
+                            changedOffice != null && ReferenceEquals(changedOffice.GetData(), changedGoods));
+                }
+                finally { _refreshingOfficeBoard = false; }
             }
         }
 

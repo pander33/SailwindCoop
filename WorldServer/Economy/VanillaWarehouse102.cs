@@ -8,17 +8,30 @@ namespace SailwindCoop.WorldServer
     // and does not replace this survey or choose a new catalog on peer join.
     internal static class VanillaWarehouse102
     {
+        // Native GenerateMailMission creates this surveyed prefab independently
+        // of IslandMissionOffice.goodsInWarehouse; Good index 51 is not a warehouse listing.
+        internal const int NativeMailPrefab = 221;
+
         // All payable native goods have the same default scalar state at each port.
         // Keep this lookup independent of warehouse activation, overrides and prices.
         // The extra zero-value native Good (mail, #221) is not a warehouse listing.
         internal static bool TryFreightScalars(int prefab, out float amount, out float health)
         {
             amount = health = 0f;
-            if (prefab == 221) return true;
+            if (prefab == NativeMailPrefab) return true;
             if (!FreightDefaults.Native.TryGoodForPrefab(prefab, out var item)) return false;
             amount = item.Amount;
             health = item.Health;
             return true;
+        }
+
+        internal static bool TryFreightGoodIndex(int prefab, out int good)
+        {
+            // The surveyed native mail placeholder is not a payable warehouse row.
+            if (prefab == NativeMailPrefab) { good = 51; return true; }
+            if (FreightDefaults.Native.TryGoodForPrefab(prefab, out var item)) { good = item.Id; return true; }
+            good = 0;
+            return false;
         }
 
         private static class FreightDefaults

@@ -279,7 +279,6 @@ namespace SailwindCoop.Sync
             try
             {
                 PruneWaveSources();
-                if (SeaLifeCompat.ReleasedFromRandomEncounters) return;
                 // RE's generator persists, but its five pooled children of shiftingWorld do not.
                 // Its own initializer waits for the replacement world and audio to be available.
                 if (_mInstantiateWhales == null || _pWhalesReady?.GetValue(null, null) as bool? != true ||
@@ -566,8 +565,7 @@ namespace SailwindCoop.Sync
         // Observe actual active slots rather than asking peers to clear unrelated encounters.
         private static void ReconcileHostWhales()
         {
-            if (SeaLifeCompat.ReleasedFromRandomEncounters ||
-                !SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters) ||
+            if (!SessionGateway.HasRemoteModFeature(ModFeatures.RandomEncounters) ||
                 _pWhalesReady?.GetValue(null, null) as bool? != true ||
                 !(_fWhaleSpawns?.GetValue(null) is IList list)) return;
             bool full = _whaleCensusPending;
@@ -1000,7 +998,6 @@ namespace SailwindCoop.Sync
 
         private static bool TryApplyClientWhale(EncounterStateMsg msg)
         {
-            if (SeaLifeCompat.ReleasedFromRandomEncounters) return true;
             if (_pWhalesReady == null || !(bool)_pWhalesReady.GetValue(null, null)) return false;
             if (msg.Flag && msg.Index == 255)
             {

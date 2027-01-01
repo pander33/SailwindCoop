@@ -226,6 +226,13 @@ namespace SailwindCoop.WorldServer
         }
 
 
+        private static LeopardStateMsg StampLeopardCutterOutput(LeopardShipState state, ModCompatSenderContext sender, LeopardStateMsg msg)
+        {
+            var output = CloneLeopard(msg);
+            output.ReadyMask = LeopardCutterOrder.NextWireTick(sender.LeopardServerTick, ref state.CutterOutputTick);
+            return output;
+        }
+
         private bool HandleLeopard(LeopardStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             if ((sender.ModFeatures & ModFeatures.Leopard) == 0) return false;
@@ -266,14 +273,30 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!sender.IsBubbleLeader) return false;
                     LeopardShipState state = GetOrCreateLeopardShipState(msg.BoatIndex);
-                    bool transientPose = msg.Index == 1 && msg.Flag;
-                    var stored = CloneLeopard(msg);
-                    stored.Index = 0;
-                    if (transientPose) stored.ReadyMask = 0UL;
-                    state.Cutter = stored;
-                    if (!transientPose) SaveLeopard();
-                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg,
-                        transientPose ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+                    if (msg.Index == 1 && msg.Flag)
+                    {
+                        if (state.Cutter == null || !state.Cutter.Flag) return false;
+                        if (!state.SameCutterProducer(sender))
+                        {
+                            // A pre-stamp client can keep the same active cutter through a renewed grant
+                            // on the same connection. It cannot infer a launch or inherit another producer.
+                            if (state.Cutter.ReadyMask != 0 || !state.SameCutterConnection(sender)) return false;
+                            state.CutterProducerTransfer = sender.LeopardLeaseTransfer;
+                        }
+                        if (!state.CutterOrder.AcceptPose(msg.ReadyMask)) return false;
+                        // Update only the pose of the admitted active cutter, not its lifecycle.
+                        state.Cutter.X = msg.X; state.Cutter.Y = msg.Y; state.Cutter.Z = msg.Z;
+                        state.Cutter.Rx = msg.Rx; state.Cutter.Ry = msg.Ry; state.Cutter.Rz = msg.Rz; state.Cutter.Rw = msg.Rw;
+                        BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard,
+                            StampLeopardCutterOutput(state, sender, msg), DeliveryMethod.Unreliable);
+                        return true;
+                    }
+                    if (msg.Index != 0 || msg.ReadyMask > long.MaxValue) return false;
+                    state.ObserveCutterProducer(sender);
+                    if (!state.CutterOrder.ApplyTransition(msg.Flag, msg.ReadyMask)) return false;
+                    state.Cutter = CloneLeopard(msg);
+                    SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, StampLeopardCutterOutput(state, sender, msg));
                     return true;
                 }
 
@@ -281,24 +304,31 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!sender.IsBubbleLeader) return false;
                     LeopardShipState state = GetOrCreateLeopardShipState(msg.BoatIndex);
+                    state.ObserveCutterProducer(sender);
                     state.Snapshot = CloneLeopard(msg);
                     state.Gunports[0] = (msg.Index & 1) != 0;
                     state.Gunports[1] = (msg.Index & 2) != 0;
                     state.Gunports[2] = (msg.Index & 4) != 0;
-                    state.Cutter = new LeopardStateMsg
+                    bool changedCutter = state.CutterOrder.ApplySnapshot(msg.Flag) || state.Cutter == null;
+                    if (changedCutter)
                     {
-                        Kind = LeopardEventKind.CutterState,
-                        Flag = msg.Flag,
-                        X = msg.X,
-                        Y = msg.Y,
-                        Z = msg.Z,
-                        Rx = msg.Rx,
-                        Ry = msg.Ry,
-                        Rz = msg.Rz,
-                        Rw = msg.Rw,
-                        BoatIndex = msg.BoatIndex,
-                    };
+                        state.Cutter = new LeopardStateMsg
+                        {
+                            Kind = LeopardEventKind.CutterState,
+                            Flag = msg.Flag,
+                            X = msg.X,
+                            Y = msg.Y,
+                            Z = msg.Z,
+                            Rx = msg.Rx,
+                            Ry = msg.Ry,
+                            Rz = msg.Rz,
+                            Rw = msg.Rw,
+                            BoatIndex = msg.BoatIndex,
+                        };
+                    }
                     SaveLeopard();
+                    if (changedCutter)
+                        BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, StampLeopardCutterOutput(state, sender, state.Cutter));
                     BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
                     return true;
                 }

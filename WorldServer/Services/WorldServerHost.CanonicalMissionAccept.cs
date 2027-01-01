@@ -32,7 +32,17 @@ namespace SailwindCoop.WorldServer
                 ItemCatalogService.Default.TryGetItem(offer.GoodPrefabIndex, out _) &&
                 IsReasonablePos(request.DockPosition) && IsFinite(request.DockRotation) &&
                 MatchesCanonicalMissionDock(request, origin);
-            var receipt = Economy.AcceptCanonicalMission(session.PlayerId, request, now, out var ids, available);
+            OperationReceiptMsg receipt;
+            uint[] ids;
+            EconomyStateMsg committedOffice = null;
+            lock (Economy.TxSyncRoot)
+            {
+                ulong? officeRevision = request.AtomicOffice ? ModCompat?.CanonicalMissionOfficeRevision : null;
+                receipt = Economy.AcceptCanonicalMission(session.PlayerId, request, now, out ids, available, ModCompat);
+                if (officeRevision.HasValue && ids.Length != 0 && officeRevision.Value != ModCompat.CanonicalMissionOfficeRevision)
+                    committedOffice = ModCompat.CanonicalMissionOfficeUpdate(offer.OriginPort);
+            }
+            if (committedOffice != null) BroadcastWarehouseStock(committedOffice);
 
             // Project the server journal before the authoritative items. No Unity coroutine publishes any
             // part of the list and bubble authority does not participate in the transaction.

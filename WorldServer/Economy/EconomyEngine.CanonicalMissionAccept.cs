@@ -11,12 +11,13 @@ namespace SailwindCoop.WorldServer
         // A new facts format under the existing required MissionAccept kind. Old servers
         // reject the unfamiliar tag on replay instead of skipping an acknowledged transaction.
         private const byte CanonicalAcceptFactsV1 = 19;
+        private const byte CanonicalAcceptOfficeFactsV1 = 24;
 
         private static bool EarlierJournalRevision(uint left, uint right) =>
             unchecked((int)(left - right)) < 0;
 
         internal OperationReceiptMsg AcceptCanonicalMission(Guid playerId, CanonicalMissionAcceptRequest request,
-            long now, out uint[] newIds, bool routeAvailable = true)
+            long now, out uint[] newIds, bool routeAvailable = true, ServerModCompatCoordinator compat = null)
         {
             newIds = Array.Empty<uint>();
             lock (_txLock)
@@ -27,7 +28,8 @@ namespace SailwindCoop.WorldServer
                 {
                     if (prior.OpKind == (ushort)WalOpKind.MissionAccept &&
                         CanonicalMissionAcceptRequest.TryReadAccepted(prior.ResultPayload,
-                            out Guid cachedCrew, out _, out _, out _) && cachedCrew == request.CrewId)
+                            out Guid cachedCrew, out _, out _, out _, out bool cachedAtomicOffice) &&
+                        cachedCrew == request.CrewId && cachedAtomicOffice == request.AtomicOffice)
                         return new OperationReceiptMsg
                         {
                             OperationId = prior.OperationId, ClientRequestGuid = request.RequestId,
@@ -94,22 +96,29 @@ namespace SailwindCoop.WorldServer
 
                 // Persist the actor's accepted journal floor even after receipts are pruned and missions are cancelled.
                 // A stale intent cannot be accepted again; a new request must observe the newer journal first.
+                var office = request.AtomicOffice ? compat?.StageCanonicalMissionOffice(offer) : null;
+                if (request.AtomicOffice && office == null)
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission office stock changed or is not ready. Refresh the mission board.");
                 uint acceptedRevision = unchecked(_db.DomainRevision + 1u);
                 byte[] facts = EncodeFacts(w =>
                 {
-                    w.Write(CanonicalAcceptFactsV1);
+                    w.Write(office == null ? CanonicalAcceptFactsV1 : CanonicalAcceptOfficeFactsV1);
                     w.Write(crew.CrewId.ToByteArray());
                     w.Write(acceptedRevision);
                     freight.Write(w);
                     foreach (var row in rows) WorldDatabase.WriteItem(w, row, 7);
+                    office?.Write(w);
                 });
-                byte[] result = CanonicalMissionAcceptRequest.EncodeAccepted(crew.CrewId, freight.Id, offer.MissionIndex, ids);
+                byte[] result = CanonicalMissionAcceptRequest.EncodeAccepted(crew.CrewId, freight.Id, offer.MissionIndex, ids, request.AtomicOffice);
+                if ((long)facts.Length + result.Length + WalJournal.MinBodyBytes > WalJournal.MaxRecordBytes)
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Mission office state is too large to record.");
                 var receipt = CommitAndReceipt(WalOpKind.MissionAccept, playerId, request.RequestId, now,
                     facts, result, _ =>
                     {
                         using var reader = new BinaryReader(new MemoryStream(facts, false));
-                        reader.ReadByte(); // Own V1 tag; replay checked the kind and tag before entering.
-                        ReadCanonicalMissionAcceptance(reader, playerId);
+                        bool includesOffice = reader.ReadByte() == CanonicalAcceptOfficeFactsV1;
+                        ReadCanonicalMissionAcceptance(reader, playerId, includesOffice);
+                        if (office != null) compat.ApplyLiveCanonicalMissionOffice(office);
                     });
                 newIds = ids;
                 return receipt;
@@ -149,7 +158,7 @@ namespace SailwindCoop.WorldServer
             mission.ModFlags == 0 && mission.ModModifiers == 0 && mission.ModOffered == 0 &&
             IsFiniteFloat(mission.InsuranceLevel) && IsFiniteFloat(mission.Distance);
 
-        private void ReadCanonicalMissionAcceptance(BinaryReader reader, Guid actorId)
+        private void ReadCanonicalMissionAcceptance(BinaryReader reader, Guid actorId, bool includesOffice = false)
         {
             Guid crewId = new Guid(reader.ReadBytes(16));
             uint acceptedRevision = reader.ReadUInt32();
@@ -175,9 +184,11 @@ namespace SailwindCoop.WorldServer
                       (row.AccessMode == ItemAccessMode.Crew && row.OwnerCrewId == crewId && row.OwnerPlayerId == Guid.Empty)))
                     throw new InvalidDataException("Invalid canonical freight item.");
             }
+            var office = includesOffice ? ServerModCompatCoordinator.CanonicalMissionOfficeCommit.Read(reader, offer) : null;
             if (reader.BaseStream.Position != reader.BaseStream.Length)
                 throw new InvalidDataException("Unexpected canonical mission facts trailer.");
 
+            office?.Apply(_db);
             crew.SavedMissions.Add(offer);
             crew.SavedMissions.Sort((a, b) => a.MissionIndex.CompareTo(b.MissionIndex));
             _db.Sidecars[FreightKey(crewId, offer.MissionIndex)] = EncodeFacts(freight.Write);

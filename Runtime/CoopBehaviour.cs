@@ -503,6 +503,7 @@ namespace SailwindCoop.Runtime
                 Boats?.ResetRemotePoseReadiness();
                 NpcBoats?.OnDedicatedAuthorityRouteChanged();
                 BetterNpcBoatsCompat.Reset();
+                LeopardCompat.OnAuthorityChanged();
                 if (!Authority.IsBubbleLeader)
                 {
                     Storms?.ResetClientResync();

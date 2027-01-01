@@ -257,7 +257,18 @@ namespace SailwindCoop.WorldServer
                 foreach (var kv in _leopardShips)
                 {
                     if (HasLeopardShipState(kv.Value))
-                        AddBaseline(list, BuildLeopardSnapshot(kv.Key, kv.Value));
+                    {
+                        // A stamped ordered cutter cut precedes the ordinary snapshot. This keeps the
+                        // canonical Snapshot format (ReadyMask belongs to the native ship) unchanged.
+                        var ship = kv.Value;
+                        if (ship.Cutter != null && ship.CutterOutputTick != 0)
+                        {
+                            var cut = CloneLeopard(ship.Cutter);
+                            cut.ReadyMask = ship.CutterOutputTick;
+                            AddBaseline(list, cut);
+                        }
+                        AddBaseline(list, BuildLeopardSnapshot(kv.Key, ship));
+                    }
                 }
             }
 

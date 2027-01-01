@@ -1447,6 +1447,20 @@ namespace SailwindCoop.Sync
             PlayerMissions.missions = fixedArr;
         }
 
+        internal static int OpenPortBoardOrigin()
+        {
+            try
+            {
+                if (!GameState.inPortMissionList) return -1;
+                var ui = MissionListUI.instance;
+                if (ui == null || _fMissionUiActive == null || !(bool)_fMissionUiActive.GetValue(ui) ||
+                    !(_fPortBoardDude?.GetValue(ui) is PortDude dude) || dude == null) return -1;
+                var port = dude.GetPort();
+                return port != null ? port.portIndex : -1;
+            }
+            catch { return -1; }
+        }
+
         // Redraw only the same port's open board, without reopening it. Keep
         // the legacy receipt rendering; a shared journal update is quiet and
         // must not close the detail panel of a regenerated offer.

@@ -37,7 +37,7 @@ namespace SailwindCoop.Runtime
         private static ulong ResolveLiveRuntimeFeatureFlags(string guid, ulong baseFlags)
         {
             // Installed is not the same as a successfully patched live adapter.
-            if ((baseFlags & (ulong)BubbleAssignMsg.ProducerMask) != 0)
+            if (((ulong)DedicatedModCapabilities.FeatureFlagsForGuid(guid) & (ulong)BubbleAssignMsg.ProducerMask) != 0)
             {
                 try
                 {
