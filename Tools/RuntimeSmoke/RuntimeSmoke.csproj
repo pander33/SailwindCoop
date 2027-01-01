@@ -77,6 +77,7 @@
     <Compile Include="..\..\Runtime\Session\EmbeddedOwnerReconnectPolicy.cs" Link="EmbeddedOwnerReconnectPolicy.cs" />
     <Compile Include="..\..\Sync\World\InteractionActionCatalog.cs" Link="InteractionActionCatalog.cs" />
     <Compile Include="..\..\Sync\World\InteractionContext.cs" Link="InteractionContext.cs" />
+    <Compile Include="..\..\Sync\World\SharedButtonOrder.cs" Link="SharedButtonOrder.cs" />
     <Compile Include="..\..\Sync\Core\DeferredToggle.cs" Link="DeferredToggle.cs" />
     <Compile Include="..\..\Sync\Boats\PendingMooringState.cs" Link="PendingMooringState.cs" />
     <Compile Include="..\..\Sync\Boats\NativeMooringThrowFence.cs" Link="NativeMooringThrowFence.cs" />
@@ -212,6 +213,8 @@
     <Compile Include="..\..\Sync\Boats\MooringSpringRebinder.cs" Link="Sync\Boats\MooringSpringRebinder.cs" />
     <Compile Include="..\..\Sync\World\VesselRelocationMooringPolicy.cs" Link="Sync\World\VesselRelocationMooringPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\ShowroomBoatGuard.cs" Link="Sync\Boats\ShowroomBoatGuard.cs" />
+    <Compile Include="..\..\Sync\Boats\HullHorizon.cs" Link="Sync\Boats\HullHorizon.cs" />
+    <Compile Include="..\..\Sync\Boats\EmbarkHull.cs" Link="Sync\Boats\EmbarkHull.cs" />
     <Compile Include="..\..\Sync\Boats\VesselBodyHoldTable.cs" Link="Sync\Boats\VesselBodyHoldTable.cs" />
     <Compile Include="..\..\Sync\Items\NativeChopBatch.cs" Link="Sync\Items\NativeChopBatch.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />

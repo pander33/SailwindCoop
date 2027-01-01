@@ -37,7 +37,7 @@ namespace SailwindCoop.Sync
                 coop.Boats?.HasVesselAuthority((ushort)so.sceneIndex) == true ||
                 coop.Boats?.DrivesBody(rb) == true || coop.Dedicated.FarBoats?.DrivesBody(body) == true)
                 return false;
-            var horizon = body.GetComponentInChildren<BoatHorizon>(true);
+            var horizon = HullHorizon.Of(body);
             if (horizon != null && horizon.NPCBoat) return false;
             boatIndex = (ushort)so.sceneIndex;
             return true;

@@ -629,6 +629,26 @@ internal static class FastReconnectTests
                 Calls(Method(cloneMgr, "EnsureClone"), "CloneFromPrototype") &&
                 Calls(Method(savePatches, "PreLoadGame"), "OnBeforeLoadGame"),
                 "DynamicBoatCloneManager must capture pristine prototypes before LoadGame and clone from them");
+            Assert(new[] { "CloneFromPrototype", "CloneTemplateCore", "EnsurePrototypeCaptured" }.All(m => Calls(Method(cloneMgr, m), "Of")) &&
+                Calls(Method(cloneMgr, "RegisterHorizonInSwitcher"), "Drives") &&
+                !cloneMgr.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i =>
+                    i.Operand is GenericInstanceMethod g && g.Name == "GetComponentInChildren" && g.GenericArguments[0].Name == "BoatHorizon"),
+                "A cloned ship must register the horizon of its own hull, never one whose parent is the world");
+            TypeDefinition SyncType(string name) => plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync." + name);
+            Assert(new[] { "BoatSync", "MooringSync", "VesselBodyHoldTable", "ShowroomBoatGuard", "VesselRelocationRunner" }.All(name =>
+                    SyncType(name).Methods.Where(m => m.HasBody).Any(m => m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == "HullHorizon")) &&
+                    !SyncType(name).Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i =>
+                        i.Operand is GenericInstanceMethod g && g.Name == "GetComponentInChildren" && g.GenericArguments[0].Name == "BoatHorizon")),
+                "Code that holds or wakes a ship must use the horizon that drives its hull");
+            Assert(Calls(Method(SyncType("InteractionSync"), "SharedButtons"), "Of") &&
+                Calls(Method(SyncType("InteractionSync"), "ApplyHatchTargets"), "get_activeInHierarchy"),
+                "Shared button numbers must use SharedButtonOrder, and an unfitted door must not be animated");
+            Assert(Calls(Method(SyncType("ClientBootstrapSynthesizer"), "TryResolveLiveHullInBodyCore"), "Of") &&
+                Calls(Method(SyncType("PortableTransferAuthoring"), "ValidateOwnerRegistry"), "Of"),
+                "A hull with two embark colliders must keep its frame for a saved player and for a solo copy");
+            Assert(Calls(Method(cloneMgr, "CloneTemplateCore"), "StripCopiedTrapdoorColliders") &&
+                Calls(Method(cloneMgr, "EnsurePrototypeCaptured"), "StripCopiedTrapdoorColliders"),
+                "A cloned ship must not keep the closed hatch colliders that its template made at run time");
             Assert(Calls(Method(coop, "StartDedicatedClientSessionCore"), "ArmInPlaceReconnect") &&
                 Calls(Method(coop, "PrepareToLeaveWorld"), "RestoreDedicatedSlotState") &&
                 coop.Methods.Any(m => m.Name == "HandleDedicatedInPlaceReconnectCompleted"),

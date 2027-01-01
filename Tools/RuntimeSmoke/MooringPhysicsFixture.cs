@@ -21,8 +21,17 @@ namespace UnityEngine
         internal Component GetComponent(Type type) =>
             transform.Components.TryGetValue(type, out var c) ? c as Component : null;
         internal Component GetComponentInChildren(Type type, bool inactive) => null;
-        internal T GetComponentInChildren<T>(bool inactive) where T : class =>
-            (this as Transform ?? transform).GetComponent<T>();
+        internal T GetComponentInChildren<T>(bool inactive) where T : class
+        {
+            var found = GetComponentsInChildren<T>(inactive);
+            return found.Length > 0 ? found[0] : null;
+        }
+        internal T[] GetComponentsInChildren<T>(bool inactive) where T : class
+        {
+            var found = new List<T>();
+            (this as Transform ?? transform).Collect(found);
+            return found.ToArray();
+        }
     }
 
     internal class Behaviour : Component { internal bool enabled = true; }
@@ -30,9 +39,21 @@ namespace UnityEngine
     internal sealed class Transform : Component
     {
         internal Transform parent;
+        internal readonly List<Transform> Children = new List<Transform>();
         internal readonly Dictionary<Type, object> Components = new Dictionary<Type, object>();
         internal T GetComponent<T>() where T : class => Components.TryGetValue(typeof(T), out var c) ? (T)c : null;
         internal bool IsChildOf(Transform root) => root == this || parent?.IsChildOf(root) == true;
+        internal Transform AddChild()
+        {
+            var child = new Transform { parent = this };
+            Children.Add(child);
+            return child;
+        }
+        internal void Collect<T>(List<T> found) where T : class
+        {
+            if (GetComponent<T>() is T own) found.Add(own);
+            foreach (var child in Children) child.Collect(found);
+        }
     }
 
     internal enum RigidbodyInterpolation { None, Interpolate }
@@ -142,7 +163,13 @@ namespace SailwindCoop.Sync
     internal sealed class SaveableObject { internal int sceneIndex; internal bool extraSetting; }
     internal sealed class PurchasableBoat { internal bool isHouse; }
     internal sealed class NPCBoatController { }
-    internal sealed class BoatHorizon { internal bool NPCBoat; internal float Cooldown; }
+    internal sealed class BoatHorizon : Component
+    {
+        internal bool NPCBoat;
+        internal float Cooldown;
+        internal BoatHorizon() { transform = new Transform(); }
+    }
+    internal sealed class BoatEmbarkCollider : Component { }
     internal sealed class BoatPhysicsSwitcher : Behaviour { public bool paused; }
     internal static class NpcBoatPatches
     {

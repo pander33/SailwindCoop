@@ -48,10 +48,8 @@ namespace SailwindCoop.Sync
             // in real coordinates. Read only the factory hull/body relation, not the
             // loaded game slot's moving vessel, active clone, cached offsets or pose.
             var body = registry[scene].transform;
-            var colliders = body.GetComponentsInChildren<BoatEmbarkCollider>(true);
-            Require(colliders.Length == 1 && colliders[0] != null && colliders[0].transform.parent != null,
-                "Cannot verify the owner's deck frame.");
-            var hull = colliders[0].transform.parent;
+            var hull = EmbarkHull.Of(body);
+            Require(hull != null, "Cannot verify the owner's deck frame.");
             var relative = WorldPortCatalog.NormalizeOrIdentity(Quaternion.Inverse(body.rotation) * hull.rotation);
             var bodyRot = WorldPortCatalog.NormalizeOrIdentity(vessel.Rot);
             position = vessel.RealPos + bodyRot * body.InverseTransformPoint(hull.TransformPoint(p.SupportPos));

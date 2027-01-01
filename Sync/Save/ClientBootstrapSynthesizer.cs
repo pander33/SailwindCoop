@@ -2319,11 +2319,7 @@ namespace SailwindCoop.Sync
                     ? boatIndex
                     : sceneIndex;
                 if (lookupIdx > 0 && objs != null && lookupIdx < objs.Length && objs[lookupIdx] != null)
-                {
-                    BoatEmbarkCollider[] cols = objs[lookupIdx].GetComponentsInChildren<BoatEmbarkCollider>(true);
-                    if (cols != null && cols.Length == 1 && cols[0] != null && cols[0].transform.parent != null)
-                        liveHull = cols[0].transform.parent;
-                }
+                    liveHull = EmbarkHull.Of(objs[lookupIdx]);
             }
             if (liveHull != null)
             {

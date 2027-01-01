@@ -102,6 +102,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _boatProbesCustomScale;
         private static FieldInfo _boatDamageBaseBuoyancy;
         private static FieldInfo _purchaseBoatUi;
+        private static FieldInfo _trapdoorWalkCol;
         private static FieldInfo _embCurrentBoat;
         private static FieldInfo _embCurrentSmallCol;
         private static FieldInfo _embEmbarked;
@@ -570,7 +571,10 @@ namespace SailwindCoop.Sync
 
             if (templateSaveable == null)
             {
-                Plugin.Logger?.LogWarning("[BoatClone] Template hull sceneIndex=" + templatePrefabIndex + " is missing from SaveLoadManager.");
+                // The ship stays in the world without a hull here, and every retry ends up here again.
+                if (ReportedConflicts.Add(cloneSceneIndex))
+                    Plugin.Logger?.LogWarning("[BoatClone] Ship #" + cloneSceneIndex + " is not shown: this game has no hull " +
+                        templatePrefabIndex + ". Install the ship mod that the world uses.");
                 return false;
             }
 

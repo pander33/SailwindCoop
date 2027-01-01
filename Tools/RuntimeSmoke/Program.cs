@@ -2036,6 +2036,23 @@ internal static partial class Program
                 Assert(target.TryApply(() => open, activate) && !open && accepted == 1, "close did not converge");
                 Assert(target.TryApply(() => open, activate) && accepted == 1, "duplicate state toggled hatch");
             });
+            Test("hatch target waits for an unfitted door and settles when nothing has to move", () => {
+                bool open = false; int toggles = 0;
+                Action activate = () => { open = !open; toggles++; };
+                var target = new DeferredToggle { Target = true };
+                Assert(!target.TryApply(() => open, activate, canActivate: false) && toggles == 0, "an unfitted door was animated");
+                Assert(target.TryApply(() => open, activate) && open && toggles == 1, "the fitted door lost its state");
+                Assert(target.TryApply(() => open, activate, canActivate: false) && toggles == 1, "a matching unfitted door waits forever");
+            });
+            Test("shared button order ignores which optional door was fitted first", () => {
+                Func<string, bool> hatch = n => n.Contains("Door") || n.Contains("Hatch");
+                // GPButtonTrapdoor.Awake moves a door to the end of the hull when it is first fitted.
+                var fresh = new List<string> { "pump", "Door_Low", "bed", "Door_High", "wheel", "Hatch" };
+                var refitted = new List<string> { "pump", "bed", "wheel", "Hatch", "Door_High", "Door_Low" };
+                var a = SharedButtonOrder.Of(fresh, hatch, n => n);
+                Assert(a.SequenceEqual(SharedButtonOrder.Of(refitted, hatch, n => n)), "two players number the same controls differently");
+                Assert(a.Take(3).SequenceEqual(new[] { "pump", "bed", "wheel" }), "fixed controls lost hierarchy order");
+            });
             Test("latest hatch target replaces a pending toggle", () => {
                 bool open = false, inMotion = true; int accepted = 0;
                 var target = new DeferredToggle { Target = true };

@@ -753,8 +753,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                BoatHorizon horizon = (hull != null ? hull.GetComponentInChildren<BoatHorizon>(true) : null)
-                    ?? (body != null ? body.GetComponentInChildren<BoatHorizon>(true) : null);
+                BoatHorizon horizon = HullHorizon.Of(hull) ?? HullHorizon.Of(body);
                 if (horizon != null)
                 {
                     horizon.closeToPlayer = true;

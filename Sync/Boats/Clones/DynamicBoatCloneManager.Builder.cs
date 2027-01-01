@@ -161,7 +161,7 @@ namespace SailwindCoop.Sync
                     clonedWalkColObj.SetActive(true);
                 }
 
-                BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
+                BoatHorizon clonedHorizon = HullHorizon.Of(clonedBody.transform);
                 ResetCloneHorizon(clonedHorizon);
                 clonedBody.SetActive(false);
                 clonedBody.transform.SetParent(shiftingWorld, true);
@@ -411,6 +411,7 @@ namespace SailwindCoop.Sync
                     // Map before stripping runtime children so sibling indices still match templateWalkCol.
                     var walkMap = new Dictionary<Transform, Transform>();
                     MapHierarchyRecursive(templateWalkCol, clonedWalkCol, walkMap);
+                    strippedRuntime += StripCopiedTrapdoorColliders(templateBody.transform, walkMap);
                     // The template deck also carries live item proxies, sail col checkers, and when
                     // the local player stands on the template, the player's controller. Copies would
                     // drive the template's items and overwrite Refs.charController / Refs.observerMirror on Awake.
@@ -666,7 +667,7 @@ namespace SailwindCoop.Sync
                     clonedWalkColObj.SetActive(true);
                 }
 
-                BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
+                BoatHorizon clonedHorizon = HullHorizon.Of(clonedBody.transform);
                 ResetCloneHorizon(clonedHorizon);
                 if (clonedHorizon != null && clonedHorizon.sails != null)
                 {
@@ -815,7 +816,8 @@ namespace SailwindCoop.Sync
 
         private static void RegisterHorizonInSwitcher(BoatHorizon horizon)
         {
-            if (horizon == null) return;
+            // The switcher turns off the horizon's parent, so a horizon outside a hull body would hide the world.
+            if (!HullHorizon.Drives(horizon)) return;
             BoatHorizonPerformanceSwitcher switcher = UnityEngine.Object.FindObjectOfType<BoatHorizonPerformanceSwitcher>();
             if (switcher == null) return;
 
@@ -895,6 +897,7 @@ namespace SailwindCoop.Sync
             _boatProbesCustomScale = typeof(Crest.BoatProbes).GetField("customScale", flags);
             _boatDamageBaseBuoyancy = typeof(BoatDamage).GetField("baseBuoyancy", flags);
             _purchaseBoatUi = typeof(PurchasableBoat).GetField("purchaseUI", flags);
+            _trapdoorWalkCol = typeof(GPButtonTrapdoor).GetField("walkCol", flags);
             _embCurrentBoat = typeof(PlayerEmbarkerNew).GetField("currentBoat", flags);
             _embCurrentSmallCol = typeof(PlayerEmbarkerNew).GetField("currentSmallCol", flags);
             _embEmbarked = typeof(PlayerEmbarkerNew).GetField("embarked", flags);

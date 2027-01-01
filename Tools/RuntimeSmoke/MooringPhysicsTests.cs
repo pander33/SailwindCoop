@@ -17,6 +17,8 @@ internal static class MooringPhysicsTests
         test("mooring: staging or sale during a dock wait does not adopt temporary kinematics", DockWaitTransfer);
         test("showroom: eligibility, storage, purchase, server registration and teardown", Lifecycle);
         test("showroom: purchase and teardown recheck distance and restore the native switcher", DistantRelease);
+        test("hull horizon: a stray horizon on the body root never hides the world", StrayHorizon);
+        test("embark hull: two colliders of one hull give its frame, colliders of two hulls give none", SecondEmbarkCollider);
     }
 
     private static void Require(bool ok, string error)
@@ -203,6 +205,48 @@ internal static class MooringPhysicsTests
         holds.AcquireOrTransfer(native, native.transform, 40, BodyHoldOwner.Showroom);
         Require(holds.TryReleaseOwner(native, BodyHoldOwner.Showroom, out bool wasKinematic) && wasKinematic &&
                 native.isKinematic && !holds.TryGetOriginalKinematic(native, out _), "Lost pre-existing native hold");
+    }
+
+    // Veil Piercer 1.3.0 added a second BoatHorizon to the body root. The game turns off a horizon's
+    // parent, and the parent of that one is the whole world.
+    private static void StrayHorizon()
+    {
+        BoatHorizon On(Transform node)
+        {
+            var horizon = new BoatHorizon { transform = node };
+            node.Components.Add(typeof(BoatHorizon), horizon);
+            return horizon;
+        }
+        var world = new Transform();
+        var body = new Rigidbody();
+        body.transform.parent = world;
+        world.Children.Add(body.transform);
+        BoatHorizon stray = On(body.transform), own = On(body.transform.AddChild());
+        Require(body.GetComponentsInChildren<BoatHorizon>(true)[0] == stray, "Fixture lost Unity's root-first order");
+        Require(HullHorizon.Of(body) == own && HullHorizon.Of(body.transform) == own, "Root horizon replaced the hull's own");
+        Require(HullHorizon.Drives(own) && !HullHorizon.Drives(stray) && !HullHorizon.Drives(null),
+            "A horizon whose parent is not a hull body may reach the performance switcher");
+        body.transform.Children.Clear();
+        Require(HullHorizon.Of(body) == stray && HullHorizon.Of(new Rigidbody()) == null, "Fallback horizon lost");
+    }
+
+    // Veil Piercer and Sh'ba put a second, player-only embark collider beside the first one.
+    private static void SecondEmbarkCollider()
+    {
+        void Collider(Transform hull)
+        {
+            Transform node = hull.AddChild();
+            node.Components.Add(typeof(BoatEmbarkCollider), new BoatEmbarkCollider { transform = node });
+        }
+        var body = new Rigidbody();
+        Require(EmbarkHull.Of(body) == null && EmbarkHull.Of(null) == null, "A ship without an embark collider got a frame");
+        Transform own = body.transform.AddChild();
+        Collider(own);
+        Require(EmbarkHull.Of(body) == own, "Stock hull frame lost");
+        Collider(own);
+        Require(EmbarkHull.Of(body) == own, "A second collider on the same hull hid its frame");
+        Collider(body.transform.AddChild());
+        Require(EmbarkHull.Of(body) == null, "Two hulls gave one ambiguous frame");
     }
 
     private static void DistantRelease()

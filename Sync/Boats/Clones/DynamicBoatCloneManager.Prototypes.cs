@@ -88,6 +88,7 @@ namespace SailwindCoop.Sync
 
                     var walkMap = new Dictionary<Transform, Transform>();
                     MapHierarchyRecursive(templateWalkCol, protoWalkColObj.transform, walkMap);
+                    StripCopiedTrapdoorColliders(templateBody.transform, walkMap);
                     StripRuntimeOnlyObjects(protoWalkColObj.transform);
                     protoRefs.walkCol = protoWalkColObj.transform;
 
@@ -263,7 +264,7 @@ namespace SailwindCoop.Sync
                         UnityEngine.Object.DestroyImmediate(outline);
 
                 // Prune copied sail HingeJoints from BoatHorizon before first clone.
-                BoatHorizon protoHorizon = protoBody.GetComponentInChildren<BoatHorizon>(true);
+                BoatHorizon protoHorizon = HullHorizon.Of(protoBody.transform);
                 if (protoHorizon != null && protoHorizon.sails != null)
                 {
                     var joints = protoHorizon.sails;

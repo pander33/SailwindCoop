@@ -152,6 +152,13 @@ internal static partial class Program
         Assert((cloneWorld - j90Rot90World).magnitude < 0.001f && GeomAngleDeg(cloneRot, playerRot30) <= 0.05f,
             "clone conversion matches prefab #90");
 
+        // Shattered Seas hulls use the stock rotation: a player at the bow is ahead of the ship, not beside it.
+        foreach (var hull in new[] { (Id: 153, Offset: new Vector3(0f, 2.97f, 0f)), (Id: 160, Offset: Vector3.zero),
+            (Id: 163, Offset: new Vector3(0f, .2f, -1.11f)) })
+            Assert(WorldPortCatalog.ConvertHullLocalToWorldPose(hull.Id, new Vector3(100f, 0f, 200f), Quaternion.identity,
+                    new Vector3(15f, 2f, 1f), Quaternion.identity, out Vector3 bow, out _) &&
+                (bow - (new Vector3(99f, 2f, 215f) + hull.Offset)).magnitude < 0.001f, "Shattered Seas hull frame #" + hull.Id);
+
         // Unknown prefabs (999 and 0) must return false and use identity hull-in-body, never dhow geometry.
         foreach (int unknown in new[] { 999, 0 })
         {

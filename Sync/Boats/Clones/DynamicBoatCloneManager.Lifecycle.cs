@@ -1016,6 +1016,22 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // GPButtonTrapdoor.Awake() adds the door's own collider to the walk deck and moves only that one. The
+        // clone's door adds its own, so a copied collider would block the doorway for good.
+        private static int StripCopiedTrapdoorColliders(Transform template, Dictionary<Transform, Transform> walkMap)
+        {
+            if (template == null || _trapdoorWalkCol == null) return 0;
+            int removed = 0;
+            foreach (GPButtonTrapdoor door in template.GetComponentsInChildren<GPButtonTrapdoor>(true))
+            {
+                if (!(_trapdoorWalkCol.GetValue(door) is Transform source) || source == null ||
+                    !walkMap.TryGetValue(source, out Transform copy) || copy == null) continue;
+                UnityEngine.Object.DestroyImmediate(copy.gameObject);
+                removed++;
+            }
+            return removed;
+        }
+
         /// <summary>
         /// Removes copies of runtime-only objects that live under a template hull or walk deck:
         /// ItemRigidbody proxies of the template's items and the local player rig. Must run while

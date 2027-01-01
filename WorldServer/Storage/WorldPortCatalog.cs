@@ -152,7 +152,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // Exact SaveableObject (body) -> BoatEmbarkCollider parent (hull) local transforms for all
-        // vanilla playable boat prefabs. Every vanilla Sailwind hull child is rotated 270 deg around Y
+        // vanilla playable boat prefabs and the supported ship mods. Every vanilla Sailwind hull child is rotated 270 deg around Y
         // relative to its SaveableObject body and offset vertically (plus Z=-1 on junk small #90).
         private static readonly Quaternion VanillaHullRotInBody =
             new Quaternion(0f, -0.70710678f, 0f, 0.70710678f);
@@ -185,6 +185,16 @@ namespace SailwindCoop.WorldServer
                     return true;
                 case 90: // BOAT junk small singleroof(90)
                     hullOffsetInBody = new Vector3(0f, 1.55f, -1.00f);
+                    return true;
+                // Shattered Seas hulls keep the stock hull rotation.
+                case 153: // BOAT Shroud Large (Veil Piercer)
+                    hullOffsetInBody = new Vector3(0f, 2.97f, 0f);
+                    return true;
+                case 160: // BOAT Shroud Small (160) (Sh'ba)
+                    hullOffsetInBody = Vector3.zero;
+                    return true;
+                case 163: // BOAT Shroud Small (163) (Sloop)
+                    hullOffsetInBody = new Vector3(0f, 0.20f, -1.11f);
                     return true;
                 default:
                     hullOffsetInBody = Vector3.zero;

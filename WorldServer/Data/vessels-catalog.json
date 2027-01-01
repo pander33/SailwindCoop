@@ -181,6 +181,8 @@
     }
   ],
   "modHulls": [
+    { "sceneIndex": 153, "name": "Veil Piercer", "anchorageClearanceMeters": 42.0 },
+    { "sceneIndex": 160, "name": "Sh'ba", "anchorageClearanceMeters": 22.0 },
     { "sceneIndex": 207, "name": "HMS Leopard", "anchorageClearanceMeters": 45.0 }
   ]
 }

@@ -245,7 +245,7 @@ namespace SailwindCoop.Sync
                 // DistanceCheck may have deferred the next native decision for 10–20 s.
                 // Recheck actual distance, cargo and shipyard gates on the next native update.
                 if (entry.Owner == BodyHoldOwner.Showroom || entry.OriginalKinematic)
-                    NpcBoatPatches.ClearCooldown(entry.Body.GetComponentInChildren<BoatHorizon>(true));
+                    NpcBoatPatches.ClearCooldown(HullHorizon.Of(entry.Body));
             }
             catch { }
         }

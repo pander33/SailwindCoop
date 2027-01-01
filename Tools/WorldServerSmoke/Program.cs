@@ -9381,14 +9381,33 @@ internal static partial class Program
         Assert(stock.GetShipGoldPrice(65000, int.MaxValue) == 2500 &&
                stock.GetHouseGoldPrice(65000, int.MaxValue) == 5000, "A client quote became a fallback price");
 
+        // Shattered Seas ships: the server knows their name and size, the seller sets the price.
+        Assert(!stock.TryGetVessel(153, out _) && stock.CanBuyShipSceneIndex(153) && stock.CanBuyShipSceneIndex(160) &&
+               stock.DescribeHull(153) == "Veil Piercer" && stock.DescribeHull(160) == "Sh'ba" && stock.DescribeHull(163) == "Boat #163" &&
+               stock.GetHullAnchorageClearance(153) == 42f && stock.GetHullAnchorageClearance(160) == 22f &&
+               stock.GetHullAnchorageClearance(163) == 18f, "Unexpected facts about a known mod ship");
+        var fleet = new WorldDatabase();
+        var clippers = new List<Vector3>();
+        for (int i = 0; i < 3; i++)
+        {
+            VesselSpawnPlan plan = VesselSpawnService.PlanPurchaseSpawn(fleet, 153, 2, new Vector3(5534f, 1f, 38970f), Quaternion.identity);
+            Assert(!plan.UsedPierBerth && clippers.TrueForAll(p => (p - plan.RealPos).magnitude >= 40f),
+                "A 40 m clipper was put at a small pier or across another clipper");
+            clippers.Add(plan.RealPos);
+            var ship = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = (ushort)(10000 + 10 * i), PrefabIndex = 153, RealPos = plan.RealPos };
+            fleet.Vessels[ship.VesselId] = ship;
+        }
+
         string worldDir = Path.Combine(tempRoot, "native-prices-world-override");
         Directory.CreateDirectory(worldDir);
         File.WriteAllText(Path.Combine(worldDir, VesselCatalogService.OverrideFileName),
             "{\"defaults\":{\"defaultHouseMinPriceGold\":625,\"defaultShipPriceGold\":90},\"vessels\":[" +
             "{\"sceneIndex\":201,\"priceGold\":123},{\"sceneIndex\":202,\"minPriceGold\":900}," +
             "{\"sceneIndex\":310,\"isHouse\":true},{\"sceneIndex\":311,\"priceGold\":0}," +
-            "{\"sceneIndex\":252,\"allowNewPurchases\":true,\"priceGold\":5050}]}");
+            "{\"sceneIndex\":252,\"allowNewPurchases\":true,\"priceGold\":5050},{\"sceneIndex\":153,\"priceGold\":600}]}");
         var custom = new VesselCatalogService(worldDir);
+        Assert(custom.GetShipGoldPrice(153) == 600 && custom.DescribeHull(153) == "Veil Piercer" &&
+               custom.GetHullAnchorageClearance(153) == 42f, "A price override dropped the known ship facts");
         Assert(custom.GetHouseGoldPrice(201, int.MaxValue) == 123 && custom.GetHouseGoldPrice(202, int.MaxValue) == 900 &&
                custom.GetHouseGoldPrice(310, int.MaxValue) == 625 && custom.GetShipGoldPrice(311, int.MaxValue) == 90,
             "Explicit operator prices, legacy floor or trusted defaults did not retain precedence");

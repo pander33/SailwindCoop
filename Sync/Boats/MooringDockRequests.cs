@@ -511,7 +511,7 @@ namespace SailwindCoop.Sync
                 {
                     Rigidbody rb = BoatSync.FindBody(_boundBoat);
                     if (rb != null && rb.isKinematic)
-                        NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+                        NpcBoatPatches.ClearCooldown(HullHorizon.Of(rb));
                 }
             }
         }
@@ -585,7 +585,7 @@ namespace SailwindCoop.Sync
             Rigidbody rb = BoatSync.FindBody(boat);
             if (rb == null) return;
             if (rb.isKinematic)
-                NpcBoatPatches.ClearCooldown(rb.GetComponentInChildren<BoatHorizon>(true));
+                NpcBoatPatches.ClearCooldown(HullHorizon.Of(rb));
             else
                 MooringSpringRebinder.RebindForBody(rb);
         }
@@ -790,7 +790,7 @@ namespace SailwindCoop.Sync
                 return;
             // The context can be invalidated during relocation, a sale or a
             // rebuild. Never unfreeze a replacement body or bypass native gates.
-            var horizon = rb.GetComponentInChildren<BoatHorizon>(true);
+            var horizon = HullHorizon.Of(rb);
             NpcBoatPatches.ClearCooldown(horizon);
             if (_boundBoat == null || BoatSync.FindBody(_boundBoat) != rb || !SessionGateway.SimulatesBoat(_boatId) ||
                 !GameState.playing || GameState.recovering || GameState.currentlyLoading || GameState.justStarted ||

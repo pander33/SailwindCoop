@@ -433,7 +433,7 @@ namespace SailwindCoop.Sync
         {
             if (hb.Rb == null) return;
             bool dock = MooringSync.HoldsDockBody(hb.Rb), frozen = hb.Rb.isKinematic;
-            var horizon = frozen ? hb.Rb.GetComponentInChildren<BoatHorizon>(true) : null;
+            var horizon = frozen ? HullHorizon.Of(hb.Rb) : null;
             // The game itself stops every other ship while the player sleeps, and the player's own one in a shipyard.
             // That time proves nothing: it neither starts a freeze nor ends one.
             if (horizon != null && (GameState.currentBoat == horizon.transform ? (bool)GameState.currentShipyard : GameState.sleeping)) return;
@@ -1513,7 +1513,7 @@ namespace SailwindCoop.Sync
                 items.SetItemsLoaded(true);
             if (!NeedsCargoHold(cached, settled, kinematic))
                 return false;
-            var horizon = items.GetComponentInChildren<BoatHorizon>(true) ?? items.GetComponentInParent<BoatHorizon>();
+            var horizon = HullHorizon.Of(items) ?? items.GetComponentInParent<BoatHorizon>();
             if (horizon != null) NpcBoatPatches.ClearCooldown(horizon);
             return true;
         }
@@ -1602,7 +1602,7 @@ namespace SailwindCoop.Sync
                 }
                 VesselBodyHoldTable.Instance.ReleaseForPromotion(rb);
                 ResetSafetyMonitor(body);
-                var horizon = boat.GetComponentInChildren<BoatHorizon>(true) ?? rb.GetComponentInChildren<BoatHorizon>(true);
+                var horizon = HullHorizon.Of(boat) ?? HullHorizon.Of(rb);
                 if (horizon != null)
                 {
                     horizon.closeToPlayer = true;

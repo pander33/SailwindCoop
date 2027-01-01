@@ -217,10 +217,15 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected()) return;
             RefreshButtons();
             if (SessionGateway.DrivesRemoteBoat(_boatId)) ApplyHatchTargets();
-            else if (SessionGateway.SimulatesBoat(_boatId) && !_sentInitialHatches)
+            else if (SessionGateway.SimulatesBoat(_boatId))
             {
-                SendInitialHatches();
-                _sentInitialHatches = true;
+                // These doors are authoritative now. A target still waiting here is from the previous simulator.
+                _hatchTargets.Clear();
+                if (!_sentInitialHatches)
+                {
+                    SendInitialHatches();
+                    _sentInitialHatches = true;
+                }
             }
             if (SessionGateway.DrivesRemoteBoat(_boatId) && _push.Seconds > 0f &&
                 Time.fixedTime - _lastPushFixedTime >= 2f * Time.fixedDeltaTime - 0.0001f) FlushPush();
@@ -251,7 +256,7 @@ namespace SailwindCoop.Sync
             foreach (var button in BoatLocator.RigComponents<GoPointerButton>(boat))
                 if (button != null && InteractionPolicy.Classify(button) == InteractPolicy.Shared &&
                     !(button is PickupableBoatMooringRope) && !InteractionPolicy.IsSleepInput(button)) list.Add(button);
-            return list.ToArray();
+            return SharedButtonOrder.Of(list, b => b is GPButtonTrapdoor, b => b.name);
         }
 
         private InteractionSync ForButton(GoPointerButton btn)
@@ -472,7 +477,9 @@ namespace SailwindCoop.Sync
             try
             {
                 foreach (var pair in _hatchTargets)
-                    if (pair.Key == null || pair.Value.TryApply(pair.Key.IsOpen, pair.Key.OnActivate))
+                    // Unity cannot animate a door that is not fitted now. Its target waits until it is.
+                    if (pair.Key == null || pair.Value.TryApply(pair.Key.IsOpen, pair.Key.OnActivate,
+                            canActivate: pair.Key.gameObject.activeInHierarchy))
                         done.Add(pair.Key);
             }
             finally { _replaying = false; }
