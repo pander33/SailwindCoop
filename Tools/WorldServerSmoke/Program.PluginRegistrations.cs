@@ -249,4 +249,86 @@ internal static partial class Program
                 "Consumers retain provider DI until postorder teardown; optional dependents remain alive");
         }
     }
+    private static void TestPluginIngressStopLifecycle(string tempRoot)
+    {
+        var stops = new List<string>();
+        var provider = new DependencyLifetimePlugin("com.smoke.ingress.provider", stops, faultCommand: "ingressboom");
+        var first = new DependencyLifetimePlugin("com.smoke.ingress.first", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var last = new DependencyLifetimePlugin("com.smoke.ingress.last", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var optional = new DependencyLifetimePlugin("com.smoke.ingress.optional", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid, Optional = true } });
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "registry-ingress-stop"), new NullTransport(),
+            new ServerConfig { WorldId = "registry-ingress-stop" }))
+        {
+            IPluginContext firstContext = null;
+            int marketCalls = 0, rpcCalls = 0, optionalRpcs = 0, optionalMarket = 0, refused = 0;
+            uint firstId = 0, optionalId = 0;
+            var sender = new PeerSessionSnapshot { NetId = 2u, PlayerName = "IngressTester" };
+            byte[] request = { 1, 1, 0, 0, 0 };
+            first.AfterLoad = ctx =>
+            {
+                firstContext = ctx;
+                firstId = ctx.ModNet.ComputeModId(first.Metadata.Guid);
+                ctx.ModNet.RegisterRpcHandler(first.Metadata.Guid, 1, 77, (peer, bytes) =>
+                { rpcCalls++; return Array.Empty<byte>(); });
+                ctx.Economy.RegisterMarketPriceModifier("ingress.first", (p, g, price) => { marketCalls++; return price + 100; });
+            };
+            optional.AfterLoad = ctx =>
+            {
+                optionalId = ctx.ModNet.ComputeModId(optional.Metadata.Guid);
+                ctx.ModNet.RegisterRpcHandler(optional.Metadata.Guid, 1, 77, (peer, bytes) =>
+                { optionalRpcs++; return Array.Empty<byte>(); });
+                ctx.Economy.RegisterMarketPriceModifier("ingress.optional", (p, g, price) => { optionalMarket++; return price + 10; });
+            };
+            bool activeFirst = true, dispatchFirst = true, dispatchOptional = false;
+            float stoppedPrice = -1;
+            last.DuringStop = () =>
+            {
+                activeFirst = host.PluginHost.HasEndpoint(firstId, out _);
+                dispatchFirst = host.PluginHost.DispatchModPacket(firstId, sender, 77, request, true);
+                dispatchOptional = host.PluginHost.DispatchModPacket(optionalId, sender, 77, request, true);
+                stoppedPrice = host.Economy.ApplyMarketPriceModifiers(0, 0, 100);
+                void ExpectDisposed(Action action)
+                {
+                    try { action(); } catch (ObjectDisposedException) { refused++; }
+                }
+                ExpectDisposed(() => firstContext.ModNet.RegisterRpcHandler(first.Metadata.Guid, 1, 78, (peer, b) => b));
+                ExpectDisposed(() => firstContext.ModNet.SendRpcRequest(2, firstId, 77, Array.Empty<byte>(), b => rpcCalls++));
+                ExpectDisposed(() => firstContext.Economy.RegisterMarketPriceModifier("ingress.late", (p, g, price) => price));
+            };
+            host.RegisterServerPluginV4(provider);
+            host.RegisterServerPluginV4(first);
+            host.RegisterServerPluginV4(last);
+            host.RegisterServerPluginV4(optional);
+            Assert(host.PluginHost.HasEndpoint(firstId, out _) &&
+                host.PluginHost.DispatchModPacket(firstId, sender, 77, request, true) &&
+                host.PluginHost.DispatchModPacket(optionalId, sender, 77, request, true) &&
+                host.Economy.ApplyMarketPriceModifiers(0, 0, 100) == 210 &&
+                rpcCalls == 1 && optionalRpcs == 1 && marketCalls == 1 && optionalMarket == 1,
+                "The ingress and market callback routes work before teardown");
+            rpcCalls = optionalRpcs = marketCalls = optionalMarket = 0;
+            for (int i = 0; i <= PluginFaultGuard.DefaultMaxErrorsPerWindow; i++) host.ExecuteAdminCommand("ingressboom");
+            Assert(!activeFirst && !dispatchFirst && dispatchOptional && rpcCalls == 0 && optionalRpcs == 1 &&
+                marketCalls == 0 && optionalMarket == 1 && stoppedPrice == 110 && refused == 3,
+                $"Stopping endpoints and market modifiers must be fenced before sibling cleanup (active={activeFirst}, dispatched={dispatchFirst}, rpc={rpcCalls}, market={marketCalls}, price={stoppedPrice}, refused={refused})");
+            Assert(!host.PluginHost.HasEndpoint(firstId, out _) && host.PluginHost.HasEndpoint(optionalId, out _) &&
+                host.Economy.ApplyMarketPriceModifiers(0, 0, 100) == 110 && host.IsV4Started(optional),
+                "Healthy optional plugin continues operating after teardown");
+        }
+    }
+
+    private static void TestPluginMarketModifierReplacementLifetime()
+    {
+        var registry = new MarketPriceModifierRegistry();
+        var original = registry.Register("replacement", (p, g, price) => price + 100);
+        var replacement = registry.Register(" REPLACEMENT ", (p, g, price) => price + 10);
+        Assert(registry.Count == 1 && registry.Apply(0, 0, 100) == 110, "Only the new modifier is installed");
+        original.Dispose();
+        original.Dispose();
+        Assert(registry.Count == 1 && registry.Apply(0, 0, 100) == 110, "An old handle cannot retire the new registration");
+        replacement.Dispose();
+        Assert(registry.Count == 0 && registry.Apply(0, 0, 100) == 100, "The current handle still retires its own registration");
+    }
 }

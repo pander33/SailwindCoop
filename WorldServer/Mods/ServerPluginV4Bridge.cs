@@ -234,6 +234,10 @@ namespace SailwindCoop.WorldServer
         {
             if (entry == null || entry.Stopping) return false;
             entry.Stopping = true;
+            // The legacy endpoint owner remains registered through OnStop for cleanup,
+            // but no longer advertises endpoints or accepts inbound packets.
+            var endpointOwner = PluginHost?.FindOwnerByPlugin(entry.LegacyOwnerShim);
+            if (endpointOwner != null) endpointOwner.Suspended = true;
             // A dependent's OnStop can re-enter host code. Cancel existing timers before any
             // plugin cleanup runs; services still remain available until FinishTeardown.
             Scheduler?.CancelOwner(entry.Metadata.Guid);
@@ -940,11 +944,12 @@ namespace SailwindCoop.WorldServer
             public IDisposable RegisterMarketPriceModifier(string modifierId, Func<int, int, float, float> modifier)
             {
                 _ctx.Require(PluginPermission.EconomyMutate, nameof(RegisterMarketPriceModifier));
-                return _host.Economy.RegisterMarketPriceModifier(
+                return _host.Economy.MarketModifiers.RegisterOwned(
                     modifierId,
                     modifier,
                     ownerKey: _entry.Metadata.Guid,
-                    faultHandler: ex => _host.HandleV4PluginFault(_entry, "MarketPriceModifier:" + modifierId, ex));
+                    faultHandler: ex => _host.HandleV4PluginFault(_entry, "MarketPriceModifier:" + modifierId, ex),
+                    ownerActive: () => _entry.CanDispatchCallbacks);
             }
 
             public bool CreateContract(
@@ -1353,6 +1358,7 @@ namespace SailwindCoop.WorldServer
 
                 public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
                 {
+                    if (!_owner._entry.CanDispatchCallbacks) return;
                     try
                     {
                         if (payload != null && payload.Length >= 5)
@@ -1366,6 +1372,7 @@ namespace SailwindCoop.WorldServer
                                 byte[] reqBody = new byte[payload.Length - 5];
                                 if (reqBody.Length > 0) Buffer.BlockCopy(payload, 5, reqBody, 0, reqBody.Length);
                                 byte[] respBody = rpcHandler(ServerPluginHost.ToPeerSnapshot(sender), reqBody) ?? Array.Empty<byte>();
+                                if (!_owner._entry.CanDispatchCallbacks) return;
                                 byte[] envelope = new byte[5 + respBody.Length];
                                 envelope[0] = RpcEnvelopeResponse;
                                 Buffer.BlockCopy(BitConverter.GetBytes(corrId), 0, envelope, 1, 4);
@@ -1422,6 +1429,7 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.ModNetwork, nameof(RegisterEndpoint));
                 _host.Scheduler.AssertServerThread(nameof(RegisterEndpoint));
+                if (!_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 if (handler == null) throw new ArgumentNullException(nameof(handler));
                 RpcEndpointMux mux = GetOrCreateMux(modGuid, schemaVersion);
                 mux.RawFallback = handler;
@@ -1445,6 +1453,7 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.ModNetwork, nameof(RegisterRpcHandler));
                 _host.Scheduler.AssertServerThread(nameof(RegisterRpcHandler));
+                if (!_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 if (handler == null) throw new ArgumentNullException(nameof(handler));
                 RpcEndpointMux mux = GetOrCreateMux(modGuid, schemaVersion);
                 mux.SetRpcHandler(requestMessageId, handler);
@@ -1454,6 +1463,7 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.ModNetwork, nameof(SendRpcRequest));
                 _host.Scheduler.AssertServerThread(nameof(SendRpcRequest));
+                if (onResponse != null && !_entry.CanDispatchCallbacks) throw new ObjectDisposedException(_entry.Metadata.Guid);
                 if (targetNetId == 0u || modId == 0u || modId == ModStateStore.SystemPeerDirectoryModId ||
                     modId == SystemServerEndpointsModId ||
                     messageId == ModConsumable.RequestId || messageId == ModConsumable.ResponseId)
@@ -1482,7 +1492,7 @@ namespace SailwindCoop.WorldServer
                     };
                     pending.TimeoutHandle = _host.Scheduler.RunAfter(safeTimeout, () =>
                     {
-                        if (_pendingRpcs.Remove(corrId))
+                        if (_pendingRpcs.Remove(corrId) && _entry.CanDispatchCallbacks)
                             onResponse(null);
                     }, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RpcTimeout", ex));
                     _pendingRpcs[corrId] = pending;
@@ -1521,7 +1531,7 @@ namespace SailwindCoop.WorldServer
 
             internal bool TryCompletePendingRpc(uint senderNetId, uint modId, ushort messageId, uint corrId, byte[] envelope)
             {
-                if (!_pendingRpcs.TryGetValue(corrId, out PendingRpcCall pending))
+                if (!_entry.CanDispatchCallbacks || !_pendingRpcs.TryGetValue(corrId, out PendingRpcCall pending))
                     return false;
                 if (pending.TargetNetId != senderNetId || pending.ModId != modId || pending.MessageId != messageId)
                     return false;
