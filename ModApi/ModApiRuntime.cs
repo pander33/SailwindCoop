@@ -731,6 +731,9 @@ namespace SailwindCoop.ModApi
             if (spec.SchemaVersion == 0)
                 throw new ArgumentOutOfRangeException(nameof(spec.SchemaVersion), "SchemaVersion must be >= 1.");
 
+            if (!Enum.IsDefined(typeof(ModRequirementPolicy), spec.Requirement))
+                throw new ArgumentOutOfRangeException(nameof(spec.Requirement), "Undefined mod requirement policy.");
+
             uint modId = ModIdHasher.ComputeModId(guid);
             if (modId == ModStateStore.SystemPeerDirectoryModId)
                 throw new InvalidOperationException("ModGuid hashes to reserved system directory id.");

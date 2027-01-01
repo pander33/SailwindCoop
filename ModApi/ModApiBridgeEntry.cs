@@ -20,6 +20,74 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, IModNetInterpolator> BridgeInterps = new Dictionary<uint, IModNetInterpolator>();
         private static uint _nextBridgeInterpId = 1u;
 
+        // Keep legacy entry names/signatures unique: old copied bridges use GetMethod(name).
+        private sealed class BridgeSubscription : IDisposable
+        {
+            private Action _detach;
+
+            internal void Add<T>(T callback, Action<T> add, Action<T> remove) where T : class
+            {
+                if (callback == null) return;
+                add(callback);
+                _detach += () => remove(callback);
+            }
+
+            public void Dispose() => System.Threading.Interlocked.Exchange(ref _detach, null)?.Invoke();
+        }
+
+        public static IDisposable SubscribeBridgeCallbacks(
+            string modGuid,
+            Action<byte, uint, Guid, bool, bool> onSessionStarted,
+            Action<string> onSessionEnded,
+            Action<ushort, Guid, byte, double, double> onVesselAcquired,
+            Action<ushort, Guid, string> onVesselReleased,
+            Action<ushort, Guid> onVesselPrewarmed,
+            Action<float> onNetworkTick,
+            Action<uint, uint, uint, bool, bool, string> onBubbleAuthorityChanged,
+            Action<uint> onPeerJoinedSession,
+            Action<uint> onPeerLeftSession,
+            Action<uint> onPeerJoinedBubble,
+            Action<uint> onPeerLeftBubble,
+            Action<uint, int, GameObject> onItemRegistered,
+            Action<uint> onItemDespawned,
+            Action<float> onNetworkLateTick,
+            Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> onStateChanged)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle)) return null;
+            var subscription = new BridgeSubscription();
+            // Store the exact adapted delegates so disposal removes only this subscription.
+            if (onSessionStarted != null) subscription.Add<Action<ModSessionStartedContext>>(
+                ctx => onSessionStarted((byte)ctx.Topology, ctx.LocalNetId, ctx.LocalPlayerId, ctx.IsBubbleLeader, ctx.IsWorldAuthority),
+                cb => handle.SessionStarted += cb, cb => handle.SessionStarted -= cb);
+            if (onSessionEnded != null) subscription.Add<Action<ModSessionEndedContext>>(
+                ctx => onSessionEnded(ctx.Reason), cb => handle.SessionEnded += cb, cb => handle.SessionEnded -= cb);
+            if (onVesselAcquired != null) subscription.Add<Action<VesselSimAcquiredContext>>(
+                ctx => onVesselAcquired(ctx.BoatIndex, ctx.VesselId, (byte)ctx.Reason, ctx.ElapsedGameHours, ctx.ElapsedRealSeconds),
+                cb => handle.VesselSimulationAcquired += cb, cb => handle.VesselSimulationAcquired -= cb);
+            if (onVesselReleased != null) subscription.Add<Action<VesselSimReleasedContext>>(
+                ctx => onVesselReleased(ctx.BoatIndex, ctx.VesselId, ctx.Reason),
+                cb => handle.VesselSimulationReleased += cb, cb => handle.VesselSimulationReleased -= cb);
+            if (onVesselPrewarmed != null) subscription.Add<Action<VesselPrewarmContext>>(
+                ctx => onVesselPrewarmed(ctx.BoatIndex, ctx.VesselId),
+                cb => handle.VesselPrewarmed += cb, cb => handle.VesselPrewarmed -= cb);
+            subscription.Add(onNetworkTick, cb => handle.NetworkTick += cb, cb => handle.NetworkTick -= cb);
+            if (onBubbleAuthorityChanged != null) subscription.Add<Action<ModBubbleAuthorityChangedContext>>(
+                ctx => onBubbleAuthorityChanged(ctx.BubbleId, ctx.BubbleEpoch, ctx.LeaderNetId, ctx.IsBubbleLeader, ctx.WasBubbleLeader, ctx.Reason),
+                cb => handle.BubbleAuthorityChanged += cb, cb => handle.BubbleAuthorityChanged -= cb);
+            subscription.Add(onPeerJoinedSession, cb => handle.PeerJoinedSession += cb, cb => handle.PeerJoinedSession -= cb);
+            subscription.Add(onPeerLeftSession, cb => handle.PeerLeftSession += cb, cb => handle.PeerLeftSession -= cb);
+            subscription.Add(onPeerJoinedBubble, cb => handle.PeerJoinedBubble += cb, cb => handle.PeerJoinedBubble -= cb);
+            subscription.Add(onPeerLeftBubble, cb => handle.PeerLeftBubble += cb, cb => handle.PeerLeftBubble -= cb);
+            subscription.Add(onItemRegistered, cb => handle.ItemRegistered += cb, cb => handle.ItemRegistered -= cb);
+            subscription.Add(onItemDespawned, cb => handle.ItemDespawned += cb, cb => handle.ItemDespawned -= cb);
+            subscription.Add(onNetworkLateTick, cb => handle.NetworkLateTick += cb, cb => handle.NetworkLateTick -= cb);
+            if (onStateChanged != null) subscription.Add<Action<ModStateChangeEvent>>(
+                ev => onStateChanged((byte)ev.Scope, ev.KeyId, ev.BoatIndex, ev.VesselId, ev.ItemId, ev.PlayerId,
+                    ev.SceneKey, ev.Revision, ev.Deleted, ev.FromServerPlugin, ev.IsBaseline, ev.Value),
+                cb => handle.State.StateChanged += cb, cb => handle.State.StateChanged -= cb);
+            return subscription;
+        }
+
         public const int BridgeApiVersion = 1;
 
         public static int GetApiVersion() => BridgeApiVersion;

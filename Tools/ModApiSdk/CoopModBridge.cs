@@ -23,7 +23,7 @@ namespace SailwindCoop.ModBridge
     ///
     /// Compatible with C# 5.0+ and .NET Framework 4.6 (Unity Mono / net46).
     /// </summary>
-    public sealed class CoopModBridge
+    public sealed class CoopModBridge : IDisposable
     {
         public const int RequiredBridgeApiVersion = 1;
 
@@ -213,6 +213,27 @@ namespace SailwindCoop.ModBridge
         private delegate uint ComputeConfigFingerprintDel(string[] keyValues);
         private delegate bool DeclareWorldContentAutoDel(string modGuid, string[] productKeys, int[] boxPrefabs, int[] unitPrefabs, int[] capacities, out uint computedFingerprint);
         private delegate bool RegisterNetworkLateTickDel(string modGuid, Action<float> onLateTick);
+
+        private delegate IDisposable SubscribeBridgeCallbacksDel(
+            string modGuid,
+            Action<byte, uint, Guid, bool, bool> onSessionStarted,
+            Action<string> onSessionEnded,
+            Action<ushort, Guid, byte, double, double> onVesselAcquired,
+            Action<ushort, Guid, string> onVesselReleased,
+            Action<ushort, Guid> onVesselPrewarmed,
+            Action<float> onNetworkTick,
+            Action<uint, uint, uint, bool, bool, string> onBubbleAuthorityChanged,
+            Action<uint> onPeerJoinedSession,
+            Action<uint> onPeerLeftSession,
+            Action<uint> onPeerJoinedBubble,
+            Action<uint> onPeerLeftBubble,
+            Action<uint, int, GameObject> onItemRegistered,
+            Action<uint> onItemDespawned,
+            Action<float> onNetworkLateTick,
+            Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> onStateChanged);
+        private static SubscribeBridgeCallbacksDel _subscribeBridgeCallbacks;
+        private IDisposable _constructorSubscription;
+        private bool _disposed;
 
         private static readonly object BindLock = new object();
         private static volatile bool _bindAttempted;
@@ -428,11 +449,26 @@ namespace SailwindCoop.ModBridge
             if (string.IsNullOrEmpty(modGuid))
                 throw new ArgumentException("modGuid must not be null or empty.", "modGuid");
 
+            if (requirementPolicy > PolicyWorldCritical)
+                throw new ArgumentOutOfRangeException("requirementPolicy", "Undefined mod requirement policy.");
+
             ModGuid = modGuid.Trim();
             if (EnsureBound())
             {
                 ModId = alreadyRegisteredId != 0u ? alreadyRegisteredId :
                     _registerMod(ModGuid, displayName ?? ModGuid, modVersion ?? "1.0.0", schemaVersion, requirementPolicy, configFingerprint);
+                if (_subscribeBridgeCallbacks != null)
+                {
+                    _constructorSubscription = _subscribeBridgeCallbacks(ModGuid, RaiseSessionStarted, RaiseSessionEnded,
+                        RaiseVesselAcquired, RaiseVesselReleased, RaiseVesselPrewarmed, RaiseNetworkTick,
+                        RaiseBubbleAuthorityChanged, RaisePeerJoinedSession, RaisePeerLeftSession,
+                        RaisePeerJoinedBubble, RaisePeerLeftBubble, RaiseItemRegistered, RaiseItemDespawned,
+                        RaiseNetworkLateTick, RaiseStateChanged);
+                    if (_constructorSubscription == null)
+                        throw new InvalidOperationException("Co-op callback subscription rejected for " + ModGuid);
+                    return;
+                }
+                // Older runtimes retain the legacy subscriptions; Dispose silences these events locally.
                 _setLifecycleCallbacks(
                     ModGuid,
                     RaiseSessionStarted,
@@ -457,6 +493,35 @@ namespace SailwindCoop.ModBridge
                 if (_registerNetworkLateTick != null)
                     _registerNetworkLateTick(ModGuid, RaiseNetworkLateTick);
             }
+        }
+
+        /// <summary>Release this instance's constructor event relays. Does not unregister a mod/schema,
+        /// saved keys, packet handlers or separately registered subscriptions. Older runtime bridges cannot
+        /// remove the underlying legacy relays, but disposed instances stop raising their public events.</summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_constructorSubscription != null)
+            {
+                _constructorSubscription.Dispose();
+                _constructorSubscription = null;
+            }
+            SessionStarted = null;
+            SessionEnded = null;
+            VesselSimulationAcquired = null;
+            VesselSimulationReleased = null;
+            VesselPrewarmed = null;
+            BubbleAuthorityChanged = null;
+            PeerJoinedSession = null;
+            PeerLeftSession = null;
+            PeerJoinedBubble = null;
+            PeerLeftBubble = null;
+            ItemRegistered = null;
+            ItemDespawned = null;
+            NetworkTick = null;
+            NetworkLateTick = null;
+            StateChanged = null;
         }
 
         // Additive extension: the ABI version alone does not imply support on either end.
@@ -1987,84 +2052,98 @@ namespace SailwindCoop.ModBridge
 
         private void RaiseSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
         {
+            if (_disposed) return;
             Action<byte, uint, Guid, bool, bool> cb = SessionStarted;
             if (cb != null) cb(topology, localNetId, localPlayerId, isBubbleLeader, isWorldAuthority);
         }
 
         private void RaiseSessionEnded(string reason)
         {
+            if (_disposed) return;
             Action<string> cb = SessionEnded;
             if (cb != null) cb(reason);
         }
 
         private void RaiseVesselAcquired(ushort boatIndex, Guid vesselId, byte reason, double elapsedHours, double elapsedRealSec)
         {
+            if (_disposed) return;
             Action<ushort, Guid, byte, double, double> cb = VesselSimulationAcquired;
             if (cb != null) cb(boatIndex, vesselId, reason, elapsedHours, elapsedRealSec);
         }
 
         private void RaiseVesselReleased(ushort boatIndex, Guid vesselId, string reason)
         {
+            if (_disposed) return;
             Action<ushort, Guid, string> cb = VesselSimulationReleased;
             if (cb != null) cb(boatIndex, vesselId, reason);
         }
 
         private void RaiseVesselPrewarmed(ushort boatIndex, Guid vesselId)
         {
+            if (_disposed) return;
             Action<ushort, Guid> cb = VesselPrewarmed;
             if (cb != null) cb(boatIndex, vesselId);
         }
 
         private void RaiseBubbleAuthorityChanged(uint bubbleId, uint bubbleEpoch, uint leaderNetId, bool isBubbleLeader, bool wasBubbleLeader, string reason)
         {
+            if (_disposed) return;
             Action<uint, uint, uint, bool, bool, string> cb = BubbleAuthorityChanged;
             if (cb != null) cb(bubbleId, bubbleEpoch, leaderNetId, isBubbleLeader, wasBubbleLeader, reason);
         }
 
         private void RaisePeerJoinedSession(uint netId)
         {
+            if (_disposed) return;
             Action<uint> cb = PeerJoinedSession;
             if (cb != null) cb(netId);
         }
 
         private void RaisePeerLeftSession(uint netId)
         {
+            if (_disposed) return;
             Action<uint> cb = PeerLeftSession;
             if (cb != null) cb(netId);
         }
 
         private void RaisePeerJoinedBubble(uint netId)
         {
+            if (_disposed) return;
             Action<uint> cb = PeerJoinedBubble;
             if (cb != null) cb(netId);
         }
 
         private void RaisePeerLeftBubble(uint netId)
         {
+            if (_disposed) return;
             Action<uint> cb = PeerLeftBubble;
             if (cb != null) cb(netId);
         }
 
         private void RaiseItemRegistered(uint itemId, int prefabIndex, GameObject itemObj)
         {
+            if (_disposed) return;
             Action<uint, int, GameObject> cb = ItemRegistered;
             if (cb != null) cb(itemId, prefabIndex, itemObj);
         }
 
         private void RaiseItemDespawned(uint itemId)
         {
+            if (_disposed) return;
             Action<uint> cb = ItemDespawned;
             if (cb != null) cb(itemId);
         }
 
         private void RaiseNetworkTick(float dt)
         {
+            if (_disposed) return;
             Action<float> cb = NetworkTick;
             if (cb != null) cb(dt);
         }
 
         private void RaiseNetworkLateTick(float dt)
         {
+            if (_disposed) return;
             Action<float> cb = NetworkLateTick;
             if (cb != null) cb(dt);
         }
@@ -2083,6 +2162,7 @@ namespace SailwindCoop.ModBridge
             bool isBaseline,
             byte[] value)
         {
+            if (_disposed) return;
             Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> cb = StateChanged;
             if (cb != null)
                 cb(scope, keyId, boatIndex, vesselId, itemId, playerId, sceneKey, revision, deleted, fromServerPlugin, isBaseline, value);
@@ -2176,6 +2256,7 @@ namespace SailwindCoop.ModBridge
                     _consumableNetworkGame = TryBindOptional<Func<string, bool>>(entryType, "IsConsumableNetworkGame");
                     _registerMod = Bind<RegisterModDel>(entryType, "RegisterMod");
                     _setLifecycleCallbacks = Bind<SetLifecycleCallbacksDel>(entryType, "SetLifecycleCallbacks");
+                    _subscribeBridgeCallbacks = TryBindOptional<SubscribeBridgeCallbacksDel>(entryType, "SubscribeBridgeCallbacks");
                     _registerPacketHandler = Bind<RegisterPacketHandlerDel>(entryType, "RegisterPacketHandler");
                     _sendPacket = Bind<SendPacketDel>(entryType, "SendPacket");
                     _tryGetState = Bind<TryGetStateDel>(entryType, "TryGetState");
@@ -2320,9 +2401,21 @@ namespace SailwindCoop.ModBridge
             return null;
         }
 
+        // Unlike legacy SDKs that look up only by name, also check the expected signature.
+        private static MethodInfo FindEntryMethod<TDelegate>(Type entryType, string methodName) where TDelegate : class
+        {
+            MethodInfo invoke = typeof(TDelegate).GetMethod("Invoke");
+            ParameterInfo[] args = invoke.GetParameters();
+            Type[] parameterTypes = new Type[args.Length];
+            for (int i = 0; i < args.Length; i++) parameterTypes[i] = args[i].ParameterType;
+            MethodInfo method = entryType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static,
+                null, parameterTypes, null);
+            return method != null && method.ReturnType == invoke.ReturnType ? method : null;
+        }
+
         private static TDelegate Bind<TDelegate>(Type entryType, string methodName) where TDelegate : class
         {
-            MethodInfo mi = entryType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+            MethodInfo mi = FindEntryMethod<TDelegate>(entryType, methodName);
             if (mi == null)
                 throw new MissingMethodException(entryType.FullName, methodName);
             return Delegate.CreateDelegate(typeof(TDelegate), mi, true) as TDelegate;
@@ -2332,7 +2425,7 @@ namespace SailwindCoop.ModBridge
         {
             try
             {
-                MethodInfo mi = entryType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+                MethodInfo mi = FindEntryMethod<TDelegate>(entryType, methodName);
                 if (mi == null) return null;
                 return Delegate.CreateDelegate(typeof(TDelegate), mi, false) as TDelegate;
             }

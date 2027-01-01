@@ -897,6 +897,93 @@ public static class BridgeSmokeProgram
         if (CoopModBridge.TryCreate(""invalid guid"", ""bad"", ""1"", out invalid, out rejected) ||
             rejected.Status != ""RegistrationRejected"" || rejected.CanRunSolo)
             throw new Exception(""Invalid registration must fail closed"");
+        CoopModBridge malformed;
+        CoopModBridge.SessionCapabilities malformedStatus;
+        if (CoopModBridge.TryCreate(""com.smoke.badbyte"", ""Bad policy"", ""1"", out malformed,
+            out malformedStatus, 1, 255) || malformed != null || malformedStatus.Status != ""RegistrationRejected"" ||
+            CoopModBridge.GetSessionCapabilities(""com.smoke.badbyte"").Status != ""NotRegistered"")
+            throw new Exception(""Undefined SDK requirement must be rejected before registry mutation"");
+        // Pre-existing ABI1 consumers must retain their fallback semantics.
+        Type legacyEntry = pluginAsm.GetType(""SailwindCoop.ModApi.CoopModApiBridgeEntry"");
+        if ((uint)legacyEntry.GetMethod(""RegisterMod"").Invoke(null, new object[]
+            { ""com.smoke.legacybyte"", ""Legacy"", ""1"", (ushort)1, (byte)255, 0u }) == 0u)
+            throw new Exception(""Legacy entry registration changed"");
+        // Validate the typed registration path before it mutates the registry.
+        Type runtimeType = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"", true);
+        Type specType = pluginAsm.GetType(""SailwindCoop.ModApi.ModRegistrationSpec"", true);
+        object invalidSpec = Activator.CreateInstance(specType);
+        specType.GetProperty(""ModGuid"").SetValue(invalidSpec, ""com.smoke.badpolicy"", null);
+        var requirement = specType.GetProperty(""Requirement"");
+        requirement.SetValue(invalidSpec, Enum.ToObject(requirement.PropertyType, 255), null);
+        try
+        {
+            runtimeType.GetMethod(""RegisterMod"").Invoke(null, new[] { invalidSpec });
+            throw new Exception(""Undefined typed requirement must be rejected"");
+        }
+        catch (TargetInvocationException ex)
+        {
+            if (!(ex.InnerException is ArgumentOutOfRangeException)) throw;
+        }
+        if (CoopModBridge.GetSessionCapabilities(""com.smoke.badpolicy"").Status != ""NotRegistered"")
+            throw new Exception(""Invalid policy mutated registry"");
+        // Exercise the runtime's actual emitters across a disposed/recreated bridge.
+        var oldBridge = new CoopModBridge(""com.smoke.lifecycle"", ""Lifecycle"", ""1"");
+        int oldTicks = 0, newTicks = 0;
+        oldBridge.NetworkTick += dt => oldTicks++;
+        object[] lookup = { ""com.smoke.lifecycle"", null };
+        runtimeType.GetMethod(""TryGetModHandle"").Invoke(null, lookup);
+        object handle = lookup[1];
+        MethodInfo emitTick = handle.GetType().GetMethod(""EmitNetworkTick"", BindingFlags.NonPublic | BindingFlags.Instance);
+        FieldInfo tickSubscribers = handle.GetType().GetField(""NetworkTick"", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (((Delegate)tickSubscribers.GetValue(handle)).GetInvocationList().Length != 1)
+            throw new Exception(""Expected exactly one bound callback relay"");
+        emitTick.Invoke(handle, new object[] { 0.1f });
+        MethodInfo dispose = typeof(CoopModBridge).GetMethod(""Dispose"");
+        if (dispose == null) throw new Exception(""Bridge subscriptions must be disposable"");
+        dispose.Invoke(oldBridge, null);
+        dispose.Invoke(oldBridge, null);
+        if (tickSubscribers.GetValue(handle) != null)
+            throw new Exception(""Disposed runtime callback relay retained the bridge"");
+        var newBridge = new CoopModBridge(""com.smoke.lifecycle"", ""Lifecycle"", ""1"");
+        newBridge.NetworkTick += dt => newTicks++;
+        emitTick.Invoke(handle, new object[] { 0.1f });
+        if (oldTicks != 1 || newTicks != 1) throw new Exception(""Disposed bridge received duplicate callbacks"");
+        dispose.Invoke(newBridge, null);
+        emitTick.Invoke(handle, new object[] { 0.1f });
+        if (newTicks != 1) throw new Exception(""Disposed replacement received callbacks"");
+        if (tickSubscribers.GetValue(handle) != null)
+            throw new Exception(""Replacement left a runtime callback relay"");
+        // Two intentional simultaneous subscribers can coexist; disposing one preserves the other.
+        var first = new CoopModBridge(""com.smoke.lifecycle"", ""Lifecycle"", ""1"");
+        var second = new CoopModBridge(""com.smoke.lifecycle"", ""Lifecycle"", ""1"");
+        int firstTicks = 0, secondTicks = 0;
+        first.NetworkTick += dt => firstTicks++;
+        second.NetworkTick += dt => secondTicks++;
+        if (((Delegate)tickSubscribers.GetValue(handle)).GetInvocationList().Length != 2)
+            throw new Exception(""Simultaneous subscriptions failed"");
+        emitTick.Invoke(handle, new object[] { 0.1f });
+        first.Dispose();
+        if (((Delegate)tickSubscribers.GetValue(handle)).GetInvocationList().Length != 1)
+            throw new Exception(""Disposal removed another subscriber"");
+        emitTick.Invoke(handle, new object[] { 0.1f });
+        second.Dispose();
+        if (firstTicks != 1 || secondTicks != 2 || tickSubscribers.GetValue(handle) != null)
+            throw new Exception(""Independent subscriptions did not release in isolation"");
+        // Re-registering an existing handle must also reject the malformed enum.
+        specType.GetProperty(""ModGuid"").SetValue(invalidSpec, ""com.smoke.lifecycle"", null);
+        try
+        {
+            runtimeType.GetMethod(""RegisterMod"").Invoke(null, new[] { invalidSpec });
+            throw new Exception(""Undefined policy overwrote an existing registration"");
+        }
+        catch (TargetInvocationException ex)
+        {
+            if (!(ex.InnerException is ArgumentOutOfRangeException)) throw;
+        }
+        var entryMethods = pluginAsm.GetType(""SailwindCoop.ModApi.CoopModApiBridgeEntry"").GetMethods(BindingFlags.Public | BindingFlags.Static);
+        var entryNames = new HashSet<string>();
+        foreach (MethodInfo method in entryMethods)
+            if (!entryNames.Add(method.Name)) throw new Exception(""Legacy bridge cannot bind overloaded entry: "" + method.Name);
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
         var beforeStartup = bridge.GetSessionCapabilities();
         if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 1 ||
