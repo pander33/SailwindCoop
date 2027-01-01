@@ -23,7 +23,8 @@ namespace SailwindCoop.WorldServer
             public IDisposable LoaderHandle;
             public LegacyBridgeShim LegacyOwnerShim;
             public bool Started;
-            public bool Stopping;
+            // Monotonic for this registration. Scheduler.EnqueueMainThread also reads it on worker threads.
+            public volatile bool Stopping;
             public bool Stopped;
         }
 
@@ -190,8 +191,7 @@ namespace SailwindCoop.WorldServer
 
         private void SuspendV4PluginAndDependents(RegisteredV4Plugin entry)
         {
-            if (entry == null || entry.Stopping || entry.Stopped) return;
-            entry.Stopping = true;
+            if (!BeginTeardownV4Plugin(entry)) return;
             // Tear down consumers while their provider's service is still alive.
             // Registrations follow dependency order, but recursion also handles a
             // transitive dependency shared by several consumers exactly once.
@@ -213,9 +213,18 @@ namespace SailwindCoop.WorldServer
 
         private void TeardownV4Plugin(RegisteredV4Plugin entry)
         {
-            if (entry == null || entry.Stopping || entry.Stopped) return;
-            entry.Stopping = true;
+            if (!BeginTeardownV4Plugin(entry)) return;
             FinishTeardownV4Plugin(entry);
+        }
+
+        private bool BeginTeardownV4Plugin(RegisteredV4Plugin entry)
+        {
+            if (entry == null || entry.Stopping) return false;
+            entry.Stopping = true;
+            // A dependent's OnStop can re-enter host code. Cancel existing timers before any
+            // plugin cleanup runs; services still remain available until FinishTeardown.
+            Scheduler?.CancelOwner(entry.Metadata.Guid);
+            return true;
         }
 
         private void FinishTeardownV4Plugin(RegisteredV4Plugin entry)
@@ -230,7 +239,6 @@ namespace SailwindCoop.WorldServer
                 entry.Stopped = true;
                 Events?.UnsubscribeOwner(guid);
             }
-            Scheduler?.CancelOwner(guid);
             AdminCommands?.UnregisterOwner(guid);
             PanelExtensions?.UnregisterOwner(guid);
             _pluginServices.UnregisterOwner(guid);
@@ -1740,16 +1748,37 @@ namespace SailwindCoop.WorldServer
             }
 
             public IDisposable RunAfter(long delayMs, Action callback)
-                => _host.Scheduler.RunAfter(delayMs, callback, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunAfter", ex));
+            {
+                RequireActiveRegistration();
+                return _host.Scheduler.RunAfter(delayMs, callback, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunAfter", ex));
+            }
 
             public IDisposable RunEvery(long intervalMs, Action callback)
-                => _host.Scheduler.RunEvery(intervalMs, callback, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunEvery", ex));
+            {
+                RequireActiveRegistration();
+                return _host.Scheduler.RunEvery(intervalMs, callback, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunEvery", ex));
+            }
 
             public IDisposable RunEvery(long intervalMs, Action<double> callbackWithDeltaSeconds)
-                => _host.Scheduler.RunEvery(intervalMs, callbackWithDeltaSeconds, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunEvery", ex));
+            {
+                RequireActiveRegistration();
+                return _host.Scheduler.RunEvery(intervalMs, callbackWithDeltaSeconds, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "RunEvery", ex));
+            }
+
+            private void RequireActiveRegistration()
+            {
+                if (_entry.Stopping) throw new ObjectDisposedException(_entry.Metadata.Guid);
+            }
 
             public bool EnqueueMainThread(Action callback)
-                => _host.Scheduler.EnqueueMainThread(callback, _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "EnqueueMainThread", ex));
+            {
+                if (callback == null) throw new ArgumentNullException(nameof(callback));
+                if (_entry.Stopping) return false;
+                // Work accepted before teardown can still be queued when a new instance clears
+                // cancellation for this GUID. Only the exact originating registration may run it.
+                return _host.Scheduler.EnqueueMainThread(() => { if (!_entry.Stopping) callback(); },
+                    _entry.Metadata.Guid, ex => _host.HandleV4PluginFault(_entry, "EnqueueMainThread", ex));
+            }
         }
 
         private sealed class PluginStorageAdapter : IPluginStorageService

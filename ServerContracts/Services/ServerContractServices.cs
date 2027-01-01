@@ -187,6 +187,12 @@ namespace SailwindCoop.Server.Contracts
         void RegisterRpcAction(string actionName, Func<Dictionary<string, object>, Dictionary<string, object>> handler);
     }
 
+    /// <summary>
+    /// Scoped to one plugin registration, not its GUID. Timers must be registered on the server
+    /// thread and throw ObjectDisposedException once that registration begins stopping.
+    /// EnqueueMainThread accepts worker-thread callbacks; it returns false if stopping or full.
+    /// Work not yet dispatched is discarded on teardown, even if a replacement uses the same GUID.
+    /// </summary>
     public interface ISchedulerContract
     {
         IDisposable RunAfter(long delayMs, Action callback);

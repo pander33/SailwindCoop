@@ -101,6 +101,86 @@ internal static partial class Program
             "Server shutdown must not repeat cleanup of suspended plugins");
     }
 
+    private static void ScheduleAllPluginJobs(ISchedulerContract scheduler, Action callback)
+    {
+        Assert(scheduler.EnqueueMainThread(callback), "A live registration must accept main-thread work");
+        scheduler.RunAfter(1, callback);
+        scheduler.RunEvery(15, callback);
+        scheduler.RunEvery(15, _ => callback());
+    }
+
+    private static int CountDisposedTimerRejections(ISchedulerContract scheduler, Action callback)
+    {
+        int count = 0;
+        try { scheduler.RunAfter(1, callback); } catch (ObjectDisposedException) { count++; }
+        try { scheduler.RunEvery(15, callback); } catch (ObjectDisposedException) { count++; }
+        try { scheduler.RunEvery(15, _ => callback()); } catch (ObjectDisposedException) { count++; }
+        return count;
+    }
+
+    private static void TestPluginSchedulerCascade(string tempRoot)
+    {
+        var stops = new List<string>();
+        var provider = new DependencyLifetimePlugin("com.smoke.scheduler.provider", stops, faultCommand: "schedulerboom");
+        var required = new DependencyLifetimePlugin("com.smoke.scheduler.required", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid } });
+        var optional = new DependencyLifetimePlugin("com.smoke.scheduler.optional", stops,
+            new[] { new PluginDependencySpec { Guid = provider.Metadata.Guid, Optional = true } });
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "scheduler-cascade"), new NullTransport(), new ServerConfig { WorldId = "scheduler-cascade" }))
+        {
+            host.Scheduler.Pump(100);
+            int stoppedCalls = 0, optionalCalls = 0, nativeCalls = 0, rejectedDuringStop = 0;
+            ISchedulerContract providerScheduler = null, requiredScheduler = null;
+            provider.AfterLoad = ctx => ScheduleAllPluginJobs(providerScheduler = ctx.Scheduler, () => stoppedCalls++);
+            required.AfterLoad = ctx => ScheduleAllPluginJobs(requiredScheduler = ctx.Scheduler, () => stoppedCalls++);
+            optional.AfterLoad = ctx => ScheduleAllPluginJobs(ctx.Scheduler, () => optionalCalls++);
+            required.DuringStop = () =>
+            {
+                // A provider is already stopping while its consumer can still run synchronous cleanup.
+                rejectedDuringStop = CountDisposedTimerRejections(providerScheduler, () => stoppedCalls++);
+                host.Scheduler.Pump(120);
+            };
+            host.RegisterServerPluginV4(provider);
+            host.RegisterServerPluginV4(required);
+            host.RegisterServerPluginV4(optional);
+            host.Scheduler.RunAfter(1, () => nativeCalls++);
+            for (int i = 0; i <= PluginFaultGuard.DefaultMaxErrorsPerWindow; i++) host.ExecuteAdminCommand("schedulerboom");
+            int rejectedAfterStop = CountDisposedTimerRejections(requiredScheduler, () => stoppedCalls++);
+            bool queuedAfterStop = System.Threading.Tasks.Task.Run(() => requiredScheduler.EnqueueMainThread(() => stoppedCalls++)).GetAwaiter().GetResult();
+            host.Scheduler.Pump(140);
+            Assert(stops.Count == 2 && stops[0] == required.Metadata.Guid && stops[1] == provider.Metadata.Guid &&
+                host.IsV4Started(optional), "Required consumer must stop first and its optional neighbour must remain active");
+            Assert(rejectedDuringStop == 3 && rejectedAfterStop == 3 && !queuedAfterStop && stoppedCalls == 0,
+                $"Revoked scheduler dispatched work: timers rejected during/after stop={rejectedDuringStop}/{rejectedAfterStop}, enqueue={queuedAfterStop}, calls={stoppedCalls}");
+            Assert(optionalCalls == 6 && nativeCalls == 1, "Revoking one registration must not affect other plugins or native timers");
+        }
+    }
+
+    private static void TestPluginSchedulerReregistration(string tempRoot)
+    {
+        var stops = new List<string>();
+        const string guid = "com.smoke.scheduler.reuse";
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "scheduler-reregistration"), new NullTransport(), new ServerConfig { WorldId = "scheduler-reregistration" }))
+        {
+            host.Scheduler.Pump(100);
+            ISchedulerContract old = null;
+            int oldCalls = 0, newCalls = 0;
+            var first = new DependencyLifetimePlugin(guid, stops, failStart: true);
+            first.AfterLoad = ctx => ScheduleAllPluginJobs(old = ctx.Scheduler, () => oldCalls++);
+            bool failed = false;
+            try { host.RegisterServerPluginV4(first); } catch (InvalidOperationException) { failed = true; }
+            Assert(failed && first.StopCount == 1, "Incomplete first registration must be torn down");
+            var replacement = new DependencyLifetimePlugin(guid, stops);
+            replacement.AfterLoad = ctx => ScheduleAllPluginJobs(ctx.Scheduler, () => newCalls++);
+            host.RegisterServerPluginV4(replacement);
+            int rejected = CountDisposedTimerRejections(old, () => oldCalls++);
+            bool queued = System.Threading.Tasks.Task.Run(() => old.EnqueueMainThread(() => oldCalls++)).GetAwaiter().GetResult();
+            host.Scheduler.Pump(120);
+            Assert(rejected == 3 && !queued && oldCalls == 0 && newCalls == 4,
+                $"A GUID is not a registration: old rejected={rejected}, queued={queued}, old callbacks={oldCalls}, replacement callbacks={newCalls}");
+        }
+    }
+
     private static void TestPluginDiLoadContexts(string tempRoot)
     {
         string root = Path.Combine(tempRoot, "plugin-di-contexts");

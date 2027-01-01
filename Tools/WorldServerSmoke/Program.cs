@@ -1225,6 +1225,8 @@ internal static partial class Program
             Test("Plugin duplicate service registration preserves owner", TestPluginDuplicateServiceRegistration);
             Test("Plugin separately compiled DI contract diagnostics", () => TestPluginDiLoadContexts(tempRoot));
             Test("Plugin required dependency fault lifecycle", () => TestPluginRequiredDependencyFaultLifecycle(tempRoot));
+            Test("Plugin scheduler lifetime during dependency teardown", () => TestPluginSchedulerCascade(tempRoot));
+            Test("Plugin scheduler lifetime across registration with the same GUID", () => TestPluginSchedulerReregistration(tempRoot));
             Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
