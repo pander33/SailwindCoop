@@ -5291,22 +5291,25 @@ internal static partial class Program
                 return ack1.AssignedNetId;
             }
 
+            // Leopard state is vessel-scoped. The leader must actually simulate the named hull.
+            var leopard = host.Database.AddStarterVessel(207, Vector3.zero);
             uint net1 = Auth(50u, id1, "PeerA");
             uint net2 = Auth(51u, id2, "PeerB");
-            var bubble = host.Clusterer.CurrentBubbles.Values.First();
+            var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(net1));
+            Assert(bubble.SimulatedBoatIndices.Contains(leopard.BoatIndex), "Fixture leader must simulate the Leopard");
             uint leaderNet = bubble.LeaderNetId;
             uint leaderSid = leaderNet == net1 ? 50u : 51u;
             uint requesterSid = leaderSid == 50u ? 51u : 50u;
             uint requesterNet = leaderSid == 50u ? net2 : net1;
 
             // Seed bubble-scoped LeopardState from leader BEFORE third peer joins, then verify 3rd peer receives it before BubbleAssign
-            SendMsg(leaderSid, new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Flag = true, Index = 1 });
+            SendMsg(leaderSid, new LeopardStateMsg { BoatIndex = leopard.BoatIndex, Kind = LeopardEventKind.GunportState, Flag = true, Index = 1 });
             uint net3 = Auth(52u, id3, "PeerC");
             uint bystanderSid = 52u;
             uint bystanderNet = net3;
 
             int thirdLeopardIdx = cap.Sent.FindLastIndex(p => p.SessionId == bystanderSid && p.Msg is LeopardStateMsg lm &&
-                                                             lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
+                                                             lm.BoatIndex == leopard.BoatIndex && lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
             int thirdSpawnIdx = cap.Sent.FindLastIndex(p => p.SessionId == bystanderSid && p.Msg is SpawnGrantMsg);
             Assert(thirdLeopardIdx >= 0 && thirdSpawnIdx >= 0 && thirdLeopardIdx < thirdSpawnIdx,
                 $"Expected Leopard baseline before SpawnGrant on join (leopard={thirdLeopardIdx}, spawn={thirdSpawnIdx})");
@@ -5328,6 +5331,8 @@ internal static partial class Program
             rec4.SupportKind = SupportAnchorKind.Shore;
             rec4.SupportPos = new Vector3(4000f, 0f, 0f);
             uint net4 = Auth(53u, id4, "PeerD");
+            Assert(host.Sessions.ById[53u].Routing.BubbleId != host.Sessions.ById[leaderSid].Routing.BubbleId,
+                "The fourth peer must start in a different bubble before the merge");
             cap.Sent.Clear();
             SendMsg(53u, new PlayerStateMsg { NetId = net4, Frame = CoordFrame.World, Pos = new Vector3(5f, 0f, 0f), Rot = Quaternion.identity, Vel = Vector3.zero });
             long mergeMs = host.ClockMs + 500L;
@@ -5335,7 +5340,7 @@ internal static partial class Program
             host.Tick(mergeMs + 500L);
             int mergeAssignIdx = cap.Sent.FindLastIndex(p => p.SessionId == 53u && p.Msg is BubbleAssignMsg);
             int mergeLeopardIdx = cap.Sent.FindLastIndex(p => p.SessionId == 53u && p.Msg is LeopardStateMsg lm &&
-                                                             lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
+                                                             lm.BoatIndex == leopard.BoatIndex && lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
             Assert(mergeAssignIdx >= 0 && mergeLeopardIdx > mergeAssignIdx,
                 $"Expected BubbleAssign before SendBubbleScopedSidecars LeopardState on runtime merge (assign={mergeAssignIdx}, leopard={mergeLeopardIdx})");
             host.OnPeerDisconnected(53u, "merge-check-done");

@@ -119,7 +119,7 @@ namespace SailwindCoop.Net {
  public struct MarketEvent { public short Demand,Good; }
  public struct MarketChange { public short Port,Good; public float Delta; }
  public struct TradeMarketEffect { public short Port,Good; public float Supply; public int Traded; }
- public struct MissionEntry {}
+ public struct MissionEntry { public int OriginPort; }
  public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public sealed class EoMarketContinuation { public struct Clock {public short Port;} public Clock[] Clocks=Array.Empty<Clock>(); public bool IsValid(EconomyStateMsg message)=>message!=null; }
@@ -238,6 +238,8 @@ namespace SailwindCoop.Runtime {
     _loadingDedicatedStagedWorld, _dedicatedSlotSaved, _discardDedicatedWorldOnLoadEnd;
   internal DedicatedCargoPilotStub Dedicated;
   internal sealed class DedicatedCargoPilotStub {
+   internal bool SupportsAtomicMissionOffice;
+   internal ulong SessionId, WorldEpoch;
    internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes, SupportsCreditPayoff;
    internal CargoTradeStub CargoTrade;
    internal bool HasNativeShelfCooldown => false;
@@ -254,6 +256,15 @@ namespace SailwindCoop.Runtime {
  }
 }
 namespace SailwindCoop.Sync {
+ internal static class MissionPatches {
+  internal static int Refreshes;
+  internal static int OpenPortBoardOrigin()=>0;
+  internal static bool RefreshOpenPortBoard(MissionEntry accepted,bool personalReceipt=true,Func<bool> journalStillCurrent=null){
+   if(accepted.OriginPort!=0||personalReceipt||journalStillCurrent?.Invoke()!=true)throw new Exception("Invalid mission board refresh");
+   Refreshes++;
+   return true;
+  }
+ }
  public static class ItemOwnership {
     public static bool Allowed(Good item) => true;
     public static bool CanUseLocal(object item, string deny = null) => true;
@@ -398,7 +409,10 @@ public static class CompatChecks {
   office.GetData()[2]=1;office.GetData()[3]=3;Time.unscaledTime=10;sync.Tick();
   Check(net.Sent.OfType<EconomyStateMsg>().Single().Offices.Single().Goods[3]==3,"an exchange in the office is published");
 
+  CoopBehaviour.Instance=new CoopBehaviour{Dedicated=new CoopBehaviour.DedicatedCargoPilotStub{SupportsAtomicMissionOffice=true,SessionId=1,WorldEpoch=2}};
   sync=OfficeWorld(false,out net,out office);sync.OnEconomyState(Shelf(5,Row(3,1,0,2,1)));
+  Check(MissionPatches.Refreshes==1,"a changed office refreshes the open board after its goods have been applied");
+  CoopBehaviour.Instance=null;
   Check(office.GetData().SequenceEqual(new[]{1,0,2,1}) && office.Slot==3 && !sync.CanAdvanceOffice(office),"other players show the server's office and do not run it");
   net.Sent.Clear();sync.ReportContractTaken(new Mission{originPort=Port.ports[0],goodPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=171}},goodCount=2});
   var take=net.Sent.OfType<EconomyDeltaMsg>().Single();
