@@ -36,7 +36,8 @@ namespace SailwindCoop.Sync
         // A server slot may be assigned or withdrawn before any manifest/pose. It never becomes a
         // locally derived geometric alias during this join. This is negative evidence, not a grant.
         private readonly System.Collections.BitArray _worldVesselSlots = new System.Collections.BitArray(1 << 16);
-        private readonly Func<long> _currentJoinTicket;
+        // A retiring controller must never read or clear the replacement session's handovers.
+        private readonly DedicatedClientSession _owner;
         private long _worldVesselSlotsTicket;
         private readonly List<ushort> _simulatedBoats = new List<ushort>();
         // Reuse storage, never the hierarchy: refits and a new leader can change rope order.
@@ -104,16 +105,16 @@ namespace SailwindCoop.Sync
 
         public BubbleClientController(CoopSessionContext authority, BoatSync boats) : this(authority, boats, null) { }
 
-        internal BubbleClientController(CoopSessionContext authority, BoatSync boats, Func<long> currentJoinTicket)
+        internal BubbleClientController(CoopSessionContext authority, BoatSync boats, DedicatedClientSession owner)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _boats = boats;
-            _currentJoinTicket = currentJoinTicket;
+            _owner = owner;
         }
 
         private void SyncWorldVesselSlotsTicket()
         {
-            long ticket = _currentJoinTicket?.Invoke() ?? 0L;
+            long ticket = _owner?.JoinTicket ?? 0L;
             if (ticket == _worldVesselSlotsTicket) return;
             _worldVesselSlots.SetAll(false);
             _worldVesselSlotsTicket = ticket;
@@ -334,7 +335,7 @@ namespace SailwindCoop.Sync
             _slavedBoats.Remove(boatIndex);
             _pendingHandoverReleaseAt.Remove(boatIndex);
             _handoverHoldStartedAt.Remove(boatIndex);
-            Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(boatIndex);
+            _owner?.Handovers?.ClearFrozenTimestamp(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
             _pendingRelocatedPierMoorings.Remove(boatIndex);
             _coldWakeupMooringsHandled.Remove(boatIndex);
@@ -440,7 +441,7 @@ namespace SailwindCoop.Sync
                     {
                         if (ScopedAuthorityEnabled && _authority.IsScopedLeasePending(boatIdx))
                         {
-                            var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                            var handovers = _owner?.Handovers;
                             if (wasLeader && _authority.IsBubbleLeader && prevBubbleId == msg.BubbleId &&
                                 wasPreviouslySimulated && ShipyardSync.IsLocalPierPreview(boatIdx))
                                 handovers?.MarkContinuingPierPreview(boatIdx);
@@ -460,7 +461,7 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                        var handovers = _owner?.Handovers;
                         handovers?.ClearContinuingPierPreview(boatIdx);
                         handovers?.ClearFrozenTimestamp(boatIdx);
                         _pendingHandoverReleaseAt.Remove(boatIdx);
@@ -490,7 +491,7 @@ namespace SailwindCoop.Sync
                     }
                     _pendingHandoverReleaseAt.Remove(slaveIdx);
                     _handoverHoldStartedAt.Remove(slaveIdx);
-                    Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(slaveIdx);
+                    _owner?.Handovers?.ClearFrozenTimestamp(slaveIdx);
                     _pendingColdWakeupDeadlines.Remove(slaveIdx);
                     _pendingRelocatedPierMoorings.Remove(slaveIdx);
                     _coldWakeupMooringsHandled.Remove(slaveIdx);
@@ -503,7 +504,7 @@ namespace SailwindCoop.Sync
                 {
                     _pendingHandoverReleaseAt.Remove(prevSlave);
                     _handoverHoldStartedAt.Remove(prevSlave);
-                    Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(prevSlave);
+                    _owner?.Handovers?.ClearFrozenTimestamp(prevSlave);
                     if (ScopedAuthorityEnabled) _boats?.ReleaseOutOfBubbleToHorizonIdle(prevSlave);
                     else _boats?.DisengageSlave(prevSlave);
                 }
@@ -515,7 +516,7 @@ namespace SailwindCoop.Sync
                     ushort prevSim = prevSimulated[i];
                     if (!nextSimulated.Contains(prevSim))
                     {
-                        var handovers = Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers;
+                        var handovers = _owner?.Handovers;
                         handovers?.ClearContinuingPierPreview(prevSim);
                         handovers?.ClearFrozenTimestamp(prevSim);
                         ShipyardSync.CloseForHandover(prevSim);
@@ -558,7 +559,7 @@ namespace SailwindCoop.Sync
 
             bool isLeader = _authority.IsBubbleLeader;
             if (!isLeader)
-                Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearAllContinuingPierPreviews();
+                _owner?.Handovers?.ClearAllContinuingPierPreviews();
             bool roleChanged = !_hadLeaderState || _lastIsLeader != isLeader;
             bool leaderTargetChanged = !_hadLeaderState || _lastLeaderNetId != msg.LeaderNetId || _lastBubbleId != msg.BubbleId;
             _hadLeaderState = true;
@@ -655,14 +656,14 @@ namespace SailwindCoop.Sync
             // simply have cold-woken without any old writer. Never use this
             // compatibility fallback once a corresponding snapshot was received.
             if (_pendingHandoverReleaseAt.Count > 0 &&
-                Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsDeckHandoverFence != true)
+                _owner?.SupportsDeckHandoverFence != true)
             {
                 float now = SafeUnscaledTime();
                 List<ushort> releaseNow = null;
                 foreach (var kv in _pendingHandoverReleaseAt)
                 {
                     if (now - kv.Value >= 3.5f &&
-                        Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers.HasRetainedSnapshot(kv.Key) != true &&
+                        _owner?.Handovers.HasRetainedSnapshot(kv.Key) != true &&
                         !ShipyardSync.Suspended(kv.Key))
                         (releaseNow ?? (releaseNow = new List<ushort>())).Add(kv.Key);
                 }
@@ -672,7 +673,7 @@ namespace SailwindCoop.Sync
                     {
                         _pendingHandoverReleaseAt.Remove(releaseNow[i]);
                         _handoverHoldStartedAt.Remove(releaseNow[i]);
-                        Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers?.ClearFrozenTimestamp(releaseNow[i]);
+                        _owner?.Handovers?.ClearFrozenTimestamp(releaseNow[i]);
                         _boats?.DisengageSlave(releaseNow[i]);
                         ItemSync.Instance?.ReleaseHandoverDeckItems(BoatLocator.FindByIndex(releaseNow[i]), null);
                     }

@@ -310,7 +310,7 @@ namespace SailwindCoop.Runtime
             _clock = clock;
 
             Bootstrap = new ClientBootstrapSynthesizer { NativeProjectionError = CheckNativeProjection };
-            Bubbles = new BubbleClientController(_authority, _boats, () => JoinTicket);
+            Bubbles = new BubbleClientController(_authority, _boats, this);
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority, Bubbles.Lifecycle);
             WaveSlewer = new CrestPhaseSlewer(clock);

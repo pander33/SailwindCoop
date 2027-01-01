@@ -15,6 +15,7 @@ internal static class FastReconnectTests
     internal static void Run(Action<string, Action> test, Func<string> findRepoRoot,
         Func<string, string> resolveGameRootDir, Action<Action<Assembly>> withRuntime)
     {
+        HandoverSessionCleanupTests.Run(test, withRuntime);
         test("fast reconnect policy validates the world template and the 300 s window", () => {
             Assert(FastReconnectPolicy.MaxOfflineSeconds == 300.0, "unexpected MaxOfflineSeconds");
             Assert(FastReconnectPolicy.DedicatedTemplateMatches("AB1234", "ab1234") &&
