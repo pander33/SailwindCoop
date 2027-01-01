@@ -53,6 +53,10 @@ internal static partial class Program
             Get(plugin, "BoatDamageSync", "TakeDedicatedCaulkInput").ReturnType.Name == "Void" &&
             Calls(Get(plugin, "ItemSync", "IsCaulkHeldBy"), "LocalHand"),
             "classic runs native while both Dedicated roles request without spending");
+        var refusal = Get(plugin, "BoatDamageSync", "ExplainCaulkRefusal");
+        Assert(Calls(Get(plugin, "BoatDamageSync", "TakeDedicatedCaulkInput"), "ExplainCaulkRefusal") &&
+            Calls(refusal, "ShowNotification") && Calls(refusal, "LogWarning"),
+            "a hull that cannot take more oakum says so and logs why, instead of spending nothing silently");
         var authority = Get(plugin, "ItemSync", "ApplyDedicatedCaulk");
         Assert(At(authority, "DedicatedCaulkHull") < At(authority, "TrySpend") &&
             At(authority, "TryBegin") < At(authority, "TrySpend") &&
