@@ -8,12 +8,14 @@ namespace SailwindCoop.ModApi
 {
     internal static partial class ModApiRuntime
     {
-        private sealed class ModStateBindingPort : IModStateBindingPort
+        private sealed class ModStateBindingPort : IModStateBindingPort, IModStateBindingBodyPort
         {
             private readonly ModHandle _owner;
             internal ModStateBindingPort(ModHandle owner) { _owner = owner; }
 
             public bool IsAuthorityFor(ModStateKeyRef key) => IsInSession && _owner.Scopes.IsAuthorityFor(key);
+
+            public void RefreshVesselBody(ushort slot) => RefreshBindingVesselBody(slot);
 
             public bool IsLoaded(ModStateKeyRef key)
             {
@@ -29,6 +31,10 @@ namespace SailwindCoop.ModApi
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 if (coop == null || coop.Dedicated?.IsConnected != true) return Guid.Empty;
+                foreach (ModBindingWrite write in writes)
+                    if (write.Key.Scope == ModStateScope.Vessel &&
+                        (!TryResolveVesselId(write.Key.BoatIndex, out Guid mapped) || mapped != write.VesselId))
+                        return Guid.Empty;
                 return SubmitTransactionInternal(_owner, Guid.Empty, isSavedKey: false, tx =>
                 {
                     foreach (ModBindingWrite write in writes) tx.PutBound(write.Key, write.KeyId, write.Value, write.ExpectedRevision);
@@ -48,7 +54,14 @@ namespace SailwindCoop.ModApi
             owner.StateBindings.Bind(scope, keyId, binding);
             if (binding == null) return;
             CachedStateValue[] known; // The world may already have sent its values.
-            lock (Sync) known = owner.StateCache.Values.Where(v => v.Scope == scope && v.KeyId == keyId).ToArray();
+            lock (Sync)
+            {
+                if (scope == ModStateScope.Vessel)
+                    foreach (ushort boatIndex in EntityBridge.GetVesselBoatIndices(0))
+                        if (EntityBridge.TryResolveVesselId(boatIndex, out Guid vessel))
+                            owner.StateBindings.MapVessel(boatIndex, vessel, true);
+                known = owner.StateCache.Values.Where(v => v.Scope == scope && v.KeyId == keyId).ToArray();
+            }
             foreach (CachedStateValue value in known)
                 NotifyStateBinding(owner, new ModStateChangeEvent(value.Scope, value.KeyId, value.BoatIndex, value.VesselId, value.ItemId,
                     value.PlayerId, value.SceneKey, value.Revision, value.Deleted, value.FromServerPlugin, isBaseline: true, value.Value));
@@ -61,7 +74,15 @@ namespace SailwindCoop.ModApi
             ModStateKeyRef key;
             switch (ev.Scope)
             {
-                case ModStateScope.Vessel: key = ModStateKeyRef.Vessel(ev.BoatIndex); break;
+                case ModStateScope.Vessel:
+                    key = ModStateKeyRef.Vessel(ev.BoatIndex);
+                    if (ev.VesselId != Guid.Empty)
+                    {
+                        if (!TryResolveVesselId(ev.BoatIndex, out Guid mapped) || mapped != ev.VesselId) return;
+                        owner.StateBindings.MapVessel(ev.BoatIndex, ev.VesselId, true);
+                    }
+                    else if (TryResolveVesselId(ev.BoatIndex, out _)) return;
+                    break;
                 case ModStateScope.Item: key = ModStateKeyRef.Item(ev.ItemId); break;
                 case ModStateScope.Player: key = ModStateKeyRef.Player(ev.PlayerId); break;
                 case ModStateScope.Scene: key = ModStateKeyRef.Scene(ev.SceneKey); break;

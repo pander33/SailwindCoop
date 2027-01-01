@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using SailwindCoop.Sync;
 using UnityEngine;
@@ -9,6 +10,9 @@ namespace SailwindCoop.ModApi
         private static readonly ModVesselBodyWatches<Transform> VesselBodyWatches = new ModVesselBodyWatches<Transform>();
         private static readonly Dictionary<ushort, ModVesselBodyWatches<Transform>.Body> VisibleVessels =
             new Dictionary<ushort, ModVesselBodyWatches<Transform>.Body>();
+        private static readonly Dictionary<ushort, ModVesselBodyWatches<Transform>.Body> BindingVesselBodies =
+            new Dictionary<ushort, ModVesselBodyWatches<Transform>.Body>();
+        private static readonly HashSet<Guid> SeenBindingVesselBodies = new HashSet<Guid>();
         private static int _observedBoatEpoch;
         private static float _nextBodyRefresh;
         private static bool _refreshingBodies;
@@ -26,6 +30,14 @@ namespace SailwindCoop.ModApi
             {
                 _nextBodyRefresh = now + 0.5f;
                 CollectActiveVesselBodies();
+                // BindState must not depend on a mod subscribing to body-watch events.
+                List<ushort> missing = null;
+                foreach (var pair in BindingVesselBodies)
+                    if (!VisibleVessels.ContainsKey(pair.Key))
+                        (missing ?? (missing = new List<ushort>())).Add(pair.Key);
+                if (missing != null)
+                    foreach (ushort slot in missing) ForgetBindingVesselBody(slot);
+                foreach (var pair in VisibleVessels) ObserveBindingVesselBody(pair.Key, pair.Value);
                 VesselBodyWatches.Reconcile(VisibleVessels);
             }
             finally
@@ -33,6 +45,40 @@ namespace SailwindCoop.ModApi
                 VisibleVessels.Clear();
                 _refreshingBodies = false;
             }
+        }
+
+        private static void ForgetBindingVesselBody(ushort slot)
+        {
+            if (!BindingVesselBodies.TryGetValue(slot, out var previous)) return;
+            BindingVesselBodies.Remove(slot);
+            ForEachBinding(bindings => bindings.OnVesselBodyUnloaded(ModStateKeyRef.Vessel(slot), previous.Vessel));
+        }
+
+        private static void ObserveBindingVesselBody(ushort slot, ModVesselBodyWatches<Transform>.Body body)
+        {
+            if (BindingVesselBodies.TryGetValue(slot, out var previous) && previous.Same(body)) return;
+            ForgetBindingVesselBody(slot);
+            BindingVesselBodies[slot] = body;
+            bool replacement = !SeenBindingVesselBodies.Add(body.Vessel);
+            ForEachBinding(bindings => bindings.OnVesselBodyLoaded(ModStateKeyRef.Vessel(slot), replacement));
+        }
+
+        // A body can change between half-second polls. Check just this vessel before
+        // capturing a dirty binding, not the entire world or each mod's body watches.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void RefreshBindingVesselBody(ushort slot)
+        {
+            if (!IsInSession) return;
+            Transform hull = BoatLocator.FindByIndex(slot);
+            if (hull == null || !hull.gameObject.activeInHierarchy ||
+                !TryGetVesselInfo(slot, out Guid vessel, out int prefab, out bool clone))
+            {
+                ForgetBindingVesselBody(slot);
+                return;
+            }
+            Transform body = ResolveManifestBody(slot, prefab, clone, hull);
+            if (body == null) { ForgetBindingVesselBody(slot); return; }
+            ObserveBindingVesselBody(slot, new ModVesselBodyWatches<Transform>.Body(vessel, prefab, clone, body));
         }
 
         // Keep native Unity calls outside the SDK dispatch path when no game world is present.

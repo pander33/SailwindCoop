@@ -468,7 +468,12 @@ namespace SailwindCoop.ModApi
             {
                 if (EntityBridge.TryResolveVesselId(boatIdx, out Guid current) && current != e.EntityGuid)
                     return false; // A late delta cannot replace a lifecycle registration.
-                if (registerIfNew) EntityBridge.RegisterVessel(boatIdx, e.EntityGuid);
+                if (registerIfNew)
+                {
+                    EntityBridge.RegisterVessel(boatIdx, e.EntityGuid);
+                    foreach (var handle in OrderedHandles)
+                        handle.StateBindings.MapVessel(boatIdx, e.EntityGuid, true);
+                }
             }
             return true;
         }

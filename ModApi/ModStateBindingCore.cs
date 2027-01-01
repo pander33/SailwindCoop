@@ -9,6 +9,7 @@ namespace SailwindCoop.ModApi
     {
         internal ModStateKeyRef Key;
         internal ushort KeyId;
+        internal Guid VesselId;
         internal byte[] Value; // Null removes the entry.
         internal uint ExpectedRevision;
     }
@@ -23,6 +24,13 @@ namespace SailwindCoop.ModApi
         /// <summary>Counts an exception of the mod.</summary>
         void Fault(string site, Exception error);
         void Warn(string message);
+    }
+
+    // Optional game-side check of the actual body before a delayed Capture. Headless ports
+    // have no native bodies and do not implement this interface.
+    internal interface IModStateBindingBodyPort
+    {
+        void RefreshVesselBody(ushort slot);
     }
 
     /// <summary>
@@ -44,9 +52,11 @@ namespace SailwindCoop.ModApi
         {
             internal ModStateKeyRef Key;
             internal ushort KeyId;
-            public bool Equals(BoundKey other) => KeyId == other.KeyId && Key.Equals(other.Key);
+            internal Guid VesselId;
+            public bool Equals(BoundKey other) => KeyId == other.KeyId && VesselId == other.VesselId &&
+                (VesselId != Guid.Empty || Key.Equals(other.Key));
             public override bool Equals(object obj) => obj is BoundKey other && Equals(other);
-            public override int GetHashCode() => unchecked(Key.GetHashCode() * 397 ^ KeyId);
+            public override int GetHashCode() => unchecked((VesselId == Guid.Empty ? Key.GetHashCode() : VesselId.GetHashCode()) * 397 ^ KeyId);
         }
 
         private sealed class Entry
@@ -54,6 +64,8 @@ namespace SailwindCoop.ModApi
             internal ModStateKeyRef Key;
             internal ushort KeyId;
             internal ModStateBinding Binding;
+            internal Guid VesselId;
+            internal bool BodyApplyAfterReceipt;
 
             // The server's latest known value.
             internal uint Revision;
@@ -86,6 +98,8 @@ namespace SailwindCoop.ModApi
         private readonly IModStateBindingPort _port;
         private readonly Dictionary<uint, ModStateBinding> _bindings = new Dictionary<uint, ModStateBinding>();
         private readonly Dictionary<BoundKey, Entry> _entries = new Dictionary<BoundKey, Entry>();
+        private readonly Dictionary<ushort, Guid> _vesselBySlot = new Dictionary<ushort, Guid>();
+        private readonly Dictionary<Guid, ushort> _slotByVessel = new Dictionary<Guid, ushort>();
         private readonly HashSet<Entry> _toApply = new HashSet<Entry>();
         private readonly HashSet<Entry> _toWrite = new HashSet<Entry>();
         private readonly Dictionary<Guid, Request> _requests = new Dictionary<Guid, Request>();
@@ -134,6 +148,7 @@ namespace SailwindCoop.ModApi
             if (binding == null) _bindings.Remove(id); else _bindings[id] = binding;
         }
 
+        internal bool HasVesselBindings => _bindings.Keys.Any(id => id >> 16 == (uint)ModStateScope.Vessel);
         internal bool IsBound(ModStateScope scope, ushort keyId) => _bindings.ContainsKey(BindingId(scope, keyId));
 
         // A read-only view belonging to this registration. Rebinding the same key never revives an old view.
@@ -158,17 +173,91 @@ namespace SailwindCoop.ModApi
             {
                 double? cut = currentSessionClock();
                 if (key.Scope != scope || !cut.HasValue || !_bindings.TryGetValue(id, out var here) || here != owner) return null;
-                if (!_entries.TryGetValue(new BoundKey { Key = key, KeyId = keyId }, out var e))
+                if (!_entries.TryGetValue(Identity(key, keyId), out var e))
                     return Tuple.Create<byte[], bool>(null, false); // Nothing observed; a first write still compares revision zero.
-                if (e.Binding != owner || e.ApplyPending || e.UnknownFormat || e.AwaitsServerValue ||
+                if (e.Binding != owner || e.ApplyPending || e.UnknownFormat || e.AwaitsServerValue || e.BodyApplyAfterReceipt ||
                     (e.Exists && !(cut.Value >= e.WrittenHours))) return null;
                 return Tuple.Create(e.Exists ? (byte[])e.Data.Clone() : null, e.Dirty || e.InFlight);
             };
         }
 
+        private BoundKey Identity(ModStateKeyRef key, ushort keyId)
+        {
+            Guid vessel = Guid.Empty;
+            if (key.Scope == ModStateScope.Vessel) _vesselBySlot.TryGetValue(key.BoatIndex, out vessel);
+            return new BoundKey { Key = key, KeyId = keyId, VesselId = vessel };
+        }
+
+        private static BoundKey Identity(Entry entry) =>
+            new BoundKey { Key = entry.Key, KeyId = entry.KeyId, VesselId = entry.VesselId };
+
+        private bool HasCurrentAlias(Entry entry) => entry.VesselId == Guid.Empty ||
+            (_vesselBySlot.TryGetValue(entry.Key.BoatIndex, out Guid vessel) && vessel == entry.VesselId);
+
+        // A slot is only a local address. Keep confirmed values and pending receipts by GUID.
+        internal void MapVessel(ushort slot, Guid vessel, bool retirePrevious)
+        {
+            if (slot == 0 || vessel == Guid.Empty) return;
+            if (_vesselBySlot.TryGetValue(slot, out Guid old) && old == vessel) return;
+            if (old != Guid.Empty) UnmapVessel(slot, old, retirePrevious);
+            // Anonymous legacy values are not proof for a newly identified vessel.
+            RemoveVesselEntries(slot, Guid.Empty);
+            if (_slotByVessel.TryGetValue(vessel, out ushort prior) && prior != slot)
+                UnmapVessel(prior, vessel, false);
+            _vesselBySlot[slot] = vessel;
+            _slotByVessel[vessel] = slot;
+            if (!HasVesselBindings) return;
+            foreach (Entry entry in _entries.Values)
+                if (entry.VesselId == vessel)
+                {
+                    entry.Key = ModStateKeyRef.Vessel(slot);
+                    ReprojectVessel(entry);
+                }
+        }
+
+        internal void UnmapVessel(ushort slot, Guid vessel, bool retire)
+        {
+            if (_vesselBySlot.TryGetValue(slot, out Guid mapped) && mapped == vessel)
+                _vesselBySlot.Remove(slot);
+            if (_slotByVessel.TryGetValue(vessel, out ushort current) && current == slot)
+                _slotByVessel.Remove(vessel);
+            if (retire) { RemoveVesselEntries(slot, vessel); return; }
+            if (!HasVesselBindings) return;
+            foreach (Entry entry in _entries.Values)
+                if (entry.VesselId == vessel && entry.Key.BoatIndex == slot)
+                {
+                    // Capture on the old slot is no longer safe. An already-submitted
+                    // transaction remains owned by this GUID, including its receipt.
+                    Forget(entry);
+                    _toApply.Remove(entry);
+                    entry.ApplyPending = false;
+                    entry.Key = ModStateKeyRef.Vessel(0);
+                }
+        }
+
+        private void RemoveVesselEntries(ushort slot, Guid vessel)
+        {
+            if (!HasVesselBindings) return;
+            foreach (var pair in _entries.Where(p => p.Key.Key.Scope == ModStateScope.Vessel &&
+                (vessel != Guid.Empty ? p.Value.VesselId == vessel :
+                    p.Value.VesselId == Guid.Empty && p.Value.Key.BoatIndex == slot)).ToArray())
+            {
+                _entries.Remove(pair.Key);
+                _toApply.Remove(pair.Value);
+                Forget(pair.Value);
+            }
+        }
+
+        private void ReprojectVessel(Entry entry)
+        {
+            Forget(entry);
+            if (entry.InFlight) entry.BodyApplyAfterReceipt = true;
+            else if (entry.Revision != 0 && !entry.UnknownFormat && !entry.AwaitsServerValue) RequestApply(entry);
+        }
+
         private bool SameCut(Entry entry, uint revision) =>
-            _entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out var here) &&
-            ReferenceEquals(here, entry) && here.Revision == revision;
+            _entries.TryGetValue(Identity(entry), out var here) &&
+            ReferenceEquals(here, entry) && here.Revision == revision && HasCurrentAlias(entry);
 
         private bool CanCaptureAt(Entry entry, uint revision) => SameCut(entry, revision) &&
             !entry.ApplyPending && !entry.UnknownFormat && !entry.AwaitsServerValue && !entry.InFlight;
@@ -211,7 +300,7 @@ namespace SailwindCoop.ModApi
             if (_inCallback > 0 || !IsBound(key.Scope, keyId) || !_port.IsAuthorityFor(key)) return false;
             Entry entry = GetOrAdd(key, keyId);
             // The owner must have taken over the stored value before changing it.
-            if (entry.ApplyPending || entry.UnknownFormat || entry.AwaitsServerValue) return false;
+            if (entry.ApplyPending || entry.UnknownFormat || entry.AwaitsServerValue || entry.BodyApplyAfterReceipt) return false;
             Schedule(entry, WriteSeconds);
             return true;
         }
@@ -280,9 +369,34 @@ namespace SailwindCoop.ModApi
         internal void OnObjectLoaded(ModStateKeyRef key)
         {
             foreach (uint id in _bindings.Keys)
-                if (id >> 16 == (uint)key.Scope && _entries.TryGetValue(new BoundKey { Key = key, KeyId = (ushort)id }, out Entry entry) &&
-                    entry.Exists && !entry.UnknownFormat && !entry.Dirty && !entry.InFlight)
-                    RequestApply(entry);
+                if (id >> 16 == (uint)key.Scope && _entries.TryGetValue(Identity(key, (ushort)id), out Entry entry))
+                {
+                    if (entry.VesselId != Guid.Empty && entry.InFlight)
+                        entry.BodyApplyAfterReceipt = true;
+                    else if ((entry.Exists || (entry.VesselId != Guid.Empty && entry.Revision != 0)) &&
+                        !entry.UnknownFormat && !entry.AwaitsServerValue && !entry.Dirty && !entry.InFlight) RequestApply(entry);
+                }
+        }
+
+        internal void OnVesselBodyUnloaded(ModStateKeyRef key, Guid vessel)
+        {
+            if (!_vesselBySlot.TryGetValue(key.BoatIndex, out Guid mapped) || mapped != vessel) return;
+            foreach (uint id in _bindings.Keys)
+                if (id >> 16 == (uint)ModStateScope.Vessel &&
+                    _entries.TryGetValue(Identity(key, (ushort)id), out Entry entry))
+                {
+                    Forget(entry); // A later Capture must not read the previous body's dirty mark.
+                    if (entry.InFlight) entry.BodyApplyAfterReceipt = true;
+                }
+        }
+
+        internal void OnVesselBodyLoaded(ModStateKeyRef key, bool replacement)
+        {
+            if (!replacement) { OnObjectLoaded(key); return; }
+            foreach (uint id in _bindings.Keys)
+                if (id >> 16 == (uint)ModStateScope.Vessel &&
+                    _entries.TryGetValue(Identity(key, (ushort)id), out Entry entry) && entry.VesselId != Guid.Empty)
+                    ReprojectVessel(entry);
         }
 
         internal void OnAuthorityChanged(ModStateKeyRef key, bool granted)
@@ -330,7 +444,7 @@ namespace SailwindCoop.ModApi
 
         private void TryApply(Entry entry)
         {
-            if (!entry.ApplyPending || !_toApply.Contains(entry)) return; // An earlier callback changed it.
+            if (!entry.ApplyPending || !_toApply.Contains(entry) || !HasCurrentAlias(entry)) return; // An earlier callback changed it.
             // A timer baseline/delta uses a different lane from WorldClockState. Never present
             // that value (or let a new authority overwrite it) against an earlier confirmed cut.
             // New revisions, tombstones and EndSession already replace/forget this exact entry.
@@ -338,8 +452,9 @@ namespace SailwindCoop.ModApi
             bool ordered = entry.Binding.WaitForWriteClock;
             uint revision = entry.Revision;
             bool loaded = false;
+            ModStateKeyRef applyKey = entry.Key;
             bool canChecked = Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key));
-            if (ordered && (!SameCut(entry, revision) || !_toApply.Contains(entry))) return;
+            if ((ordered || entry.VesselId != Guid.Empty) && (!SameCut(entry, revision) || !_toApply.Contains(entry) || !entry.Key.Equals(applyKey))) return;
             if (!canChecked)
             {
                 entry.NextApply = _now + FaultRetrySeconds;
@@ -351,14 +466,15 @@ namespace SailwindCoop.ModApi
                 return;
             }
             // The read view stays unavailable throughout an ordered callback, including on failure.
-            entry.ApplyPending = ordered;
+            bool fenced = ordered || entry.VesselId != Guid.Empty;
+            entry.ApplyPending = fenced;
             _toApply.Remove(entry);
             byte[] data = (byte[])entry.Data?.Clone();
             double elapsed = data == null ? 0.0 : Math.Max(0.0, _hours - entry.WrittenHours);
             bool applied = Guarded(entry.Binding, "State.Apply", b => b.Apply(entry.Key, data, elapsed));
-            if (ordered)
+            if (fenced)
             {
-                if (!SameCut(entry, revision) || _toApply.Contains(entry)) return;
+                if (!SameCut(entry, revision) || _toApply.Contains(entry) || !entry.Key.Equals(applyKey)) return;
                 if (applied) { entry.ApplyPending = false; return; }
             }
             else if (applied || entry.ApplyPending) return;
@@ -376,13 +492,16 @@ namespace SailwindCoop.ModApi
             int bytes = 0;
             foreach (Entry entry in entries)
             {
+                if (entry.VesselId != Guid.Empty && _port is IModStateBindingBodyPort bodyPort && HasCurrentAlias(entry))
+                    bodyPort.RefreshVesselBody(entry.Key.BoatIndex);
                 uint revision = entry.Revision;
                 bool ordered = entry.Binding.WaitForWriteClock;
-                if (ordered && (!entry.Dirty || !CanCaptureAt(entry, revision))) continue;
+                ModStateKeyRef capturedKey = entry.Key;
+                if ((ordered || entry.VesselId != Guid.Empty) && (!entry.Dirty || !CanCaptureAt(entry, revision))) continue;
                 Forget(entry); // A change reported from now on needs another write.
                 byte[] data = null;
                 if (!Guarded(entry.Binding, "State.Capture", b => data = b.Capture(entry.Key))) continue;
-                if (ordered && !CanCaptureAt(entry, revision)) continue;
+                if ((ordered || entry.VesselId != Guid.Empty) && (!CanCaptureAt(entry, revision) || !entry.Key.Equals(capturedKey))) continue;
                 if (data == null && !entry.Exists) continue;
                 if (data != null && data.Length > MaxDataBytes)
                 {
@@ -391,12 +510,12 @@ namespace SailwindCoop.ModApi
                     continue;
                 }
                 byte[] value = data != null ? EncodeEnvelope(flushCut ?? _hours, data) : null;
-                if (!ordered) { entry.InFlight = true; entry.Sent = value; }
+                if (!ordered && entry.VesselId == Guid.Empty) { entry.InFlight = true; entry.Sent = value; }
                 bytes += value?.Length ?? HeaderBytes;
                 sent.Add(entry);
-                if (ordered) (orderedCuts ?? (orderedCuts = new List<KeyValuePair<int, uint>>()))
+                if (ordered || entry.VesselId != Guid.Empty) (orderedCuts ?? (orderedCuts = new List<KeyValuePair<int, uint>>()))
                     .Add(new KeyValuePair<int, uint>(sent.Count - 1, revision));
-                writes.Add(new ModBindingWrite { Key = entry.Key, KeyId = entry.KeyId, Value = value, ExpectedRevision = entry.Exists ? entry.Revision : 0u });
+                writes.Add(new ModBindingWrite { Key = entry.Key, KeyId = entry.KeyId, VesselId = entry.VesselId, Value = value, ExpectedRevision = entry.Exists ? entry.Revision : 0u });
             }
             // A later mod Capture in the same batch can synchronously tear down/rebind an earlier
             // key or deliver a newer revision. Do not book a stale clock-ordered capture as in flight.
@@ -404,7 +523,7 @@ namespace SailwindCoop.ModApi
             {
                 int i = orderedCuts[cut].Key;
                 Entry e = sent[i];
-                if (!CanCaptureAt(e, orderedCuts[cut].Value))
+                if (!CanCaptureAt(e, orderedCuts[cut].Value) || !e.Key.Equals(writes[i].Key))
                 {
                     bytes -= writes[i].Value?.Length ?? HeaderBytes;
                     writes.RemoveAt(i); sent.RemoveAt(i);
@@ -435,7 +554,7 @@ namespace SailwindCoop.ModApi
             {
                 Entry entry = record.Entries[i];
                 entry.InFlight = false;
-                if (!_entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out Entry current) || current != entry) continue;
+                if (!_entries.TryGetValue(Identity(entry), out Entry current) || current != entry) continue;
                 uint? revision = revisions != null && i < revisions.Length ? revisions[i] : (uint?)null;
                 bool applied = status == OperationReceiptStatus.Applied || status == OperationReceiptStatus.DuplicateCached;
                 // Deltas do not carry the writer's id. Until this receipt, an identical remote
@@ -476,6 +595,12 @@ namespace SailwindCoop.ModApi
                         Repeat(entry);
                         break;
                 }
+                if (entry.BodyApplyAfterReceipt)
+                {
+                    entry.BodyApplyAfterReceipt = false;
+                    Forget(entry);
+                    if (HasCurrentAlias(entry) && entry.Revision != 0 && !entry.UnknownFormat && !entry.AwaitsServerValue) RequestApply(entry);
+                }
             }
         }
 
@@ -483,8 +608,8 @@ namespace SailwindCoop.ModApi
 
         private void Repeat(Entry entry)
         {
-            if (entry.ApplyPending || entry.AwaitsServerValue || entry.UnknownFormat) return; // A newer value arrived meanwhile.
-            if (_port.IsAuthorityFor(entry.Key))
+            if (!HasCurrentAlias(entry) || entry.ApplyPending || entry.AwaitsServerValue || entry.UnknownFormat) return; // A newer value or alias arrived meanwhile.
+            if (HasCurrentAlias(entry) && _port.IsAuthorityFor(entry.Key))
             {
                 Schedule(entry, WriteSeconds);
                 return;
@@ -498,6 +623,8 @@ namespace SailwindCoop.ModApi
         internal void EndSession()
         {
             _entries.Clear();
+            _vesselBySlot.Clear();
+            _slotByVessel.Clear();
             _toApply.Clear();
             _toWrite.Clear();
             _requests.Clear();
@@ -509,9 +636,9 @@ namespace SailwindCoop.ModApi
 
         private Entry GetOrAdd(ModStateKeyRef key, ushort keyId)
         {
-            var id = new BoundKey { Key = key, KeyId = keyId };
+            var id = Identity(key, keyId);
             if (!_entries.TryGetValue(id, out Entry entry))
-                _entries[id] = entry = new Entry { Key = key, KeyId = keyId, Binding = _bindings[BindingId(key.Scope, keyId)] };
+                _entries[id] = entry = new Entry { Key = key, KeyId = keyId, Binding = _bindings[BindingId(key.Scope, keyId)], VesselId = id.VesselId };
             return entry;
         }
 
