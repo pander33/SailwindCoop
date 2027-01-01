@@ -315,6 +315,9 @@ namespace SailwindCoop.Sync
                     else if (ev == EvBark) Call(_dBark, dog);
                     else if (ev == EvHowl)
                     {
+                        // This event comes from the native solitude-call timer,
+                        // not pirate warnings. Native UpdateVoice guards sleep.
+                        if (!FurstMateAudioPolicy.ShouldReplaySolitudeHowl(GameState.sleeping)) return;
                         var far = _dFar.GetValue(dog) as AudioSource;
                         var clip = Call(_sClip, null, name) as AudioClip;
                         if (far != null && clip != null) far.PlayOneShot(clip, (float)_dVolume.GetValue(dog, null));

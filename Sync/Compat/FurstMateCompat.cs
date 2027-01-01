@@ -13,7 +13,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Shares pets from Dixiecapt's FurstMate 0.9.6. Reflection bindings follow the released DLL.
+    /// Shares pets from Dixiecapt's FurstMate. Reflection bindings checked against released 0.9.6 and 0.9.9 DLLs.
     /// The WorldServer bubble leader runs pet AI. Guests render relayed poses and send interactions through WorldServer.
     /// Missing bindings disable pet synchronization.
     /// </summary>
@@ -691,6 +691,17 @@ namespace SailwindCoop.Sync
                 try { SendPoses(); } catch (Exception e) { Plugin.Logger.LogWarning("[FurstMateCompat] Pose send failed: " + e.Message); }
             }
         }
+    }
+
+    // Pure playback policy; only guest presentation calls it, never native AI
+    // or a leader's original audio. Preserve petting pant and pirate warnings.
+    internal static class FurstMateAudioPolicy
+    {
+        internal static bool ShouldReplayDogLoop(bool sleeping, bool petting, bool stormy, bool severe, string sound) =>
+            !string.IsNullOrEmpty(sound) &&
+            !(sleeping && !petting && (stormy || severe) && string.Equals(sound, "pant", StringComparison.Ordinal));
+
+        internal static bool ShouldReplaySolitudeHowl(bool sleeping) => !sleeping;
     }
 
     internal static class FurstMatePacket

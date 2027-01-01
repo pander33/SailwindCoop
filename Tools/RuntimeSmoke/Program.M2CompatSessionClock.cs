@@ -42,6 +42,12 @@ internal static partial class Program
         Require(pets, "Tick", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
         Require(pets, "OnAuthorityChanged", "FurstMateCompat", "PendingWorldMatchesCurrentScope");
         Require(pets, "OnWorld", "FurstMateCompat", "CapturePendingWorldScope");
+        Require(pets, "DrivePet", "FurstMateAudioPolicy", "ShouldReplayDogLoop");
+        Require(pets, "OnEvent", "FurstMateAudioPolicy", "ShouldReplaySolitudeHowl");
+        foreach (var method in new[] { "DrivePet", "OnEvent" })
+            Assert(Find(pets, method).Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                f.DeclaringType.Name == "GameState" && f.Name == "sleeping"),
+                "replicated dog audio respects local sleep, not only the simulator's sleep");
         Assert(!Find(pets, "Tick").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
             i.Operand is FieldReference f && f.Name == "_dogPurchaseWorld"),
             "provisional purchase world is not installed without the server's canonical frame");
@@ -73,6 +79,19 @@ internal static partial class Program
 
         WithRuntimeAssembly(asm =>
         {
+            var audioPolicy = asm.GetType("SailwindCoop.Sync.FurstMateAudioPolicy", true);
+            var dogLoop = audioPolicy.GetMethod("ShouldReplayDogLoop", BindingFlags.Static | BindingFlags.NonPublic);
+            var howl = audioPolicy.GetMethod("ShouldReplaySolitudeHowl", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Loop(bool sleeping, bool petting, bool stormy, bool severe, string sound) =>
+                (bool)dogLoop.Invoke(null, new object[] { sleeping, petting, stormy, severe, sound });
+            Assert(!Loop(true, false, true, false, "pant") && !Loop(true, false, false, true, "pant"),
+                "a sleeping follower does not replay the awake simulator's storm or severe-weather pant");
+            Assert(Loop(false, false, true, true, "pant") && Loop(true, true, true, true, "pant") &&
+                Loop(true, false, false, false, "pant") && Loop(true, false, true, true, "growl") &&
+                !Loop(false, false, false, false, ""),
+                "awake pant, petting pant, non-storm loops and pirate warnings retain their existing policy");
+            Assert(!(bool)howl.Invoke(null, new object[] { true }) && (bool)howl.Invoke(null, new object[] { false }),
+                "the old direct solitude-howl playback observes the same local sleep condition as the vendor");
             var classifier = asm.GetType("SailwindCoop.Net.FurstMatePurchaseOutcome", true)
                 .GetMethod("IsWitnessed", BindingFlags.Static | BindingFlags.NonPublic);
             bool Witnessed(bool success, string result) => (bool)classifier.Invoke(null, new object[] { success, result });
