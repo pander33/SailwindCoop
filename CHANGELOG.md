@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [0.21.0] - 2027-01-01
 
-- **Protocol 158:** update the Dedicated server, host, and all clients together.
+- **Everyone must update:** update the Dedicated server, host, and all clients together.
 - **Caulking and wind:** interrupted caulking requests no longer leave the current ship simulator waiting indefinitely; the client explains why a repair cannot be applied, including when a hull is already caulked. Wind no longer interpolates toward the previous bubble leader after a change of simulator. Weather and wind can still change between bubbles.
 - **Mod API and SDK:** improved persistent vessel state, client callback cleanup, server plugin dependency lifetimes, and SDK package verification for mod authors.
 - **In-game admin help tickets & centered banners:** players on Dedicated servers can submit help requests directly from **Escape -> Co-op -> Request admin help**<!--full--> (with automatic client log and diagnostic attachment on the full edition)<!--/full-->, and operator notices/warnings now appear as a prominent non-blocking centered HUD banner.
