@@ -138,7 +138,7 @@ namespace SailwindCoop.Sync
             public bool CutterActive;
             public readonly LeopardCutterOrder CutterOrder = new LeopardCutterOrder();
             // A confirmed lifecycle may arrive before the cutter body itself can be constructed.
-            public LeopardStateMsg ConfirmedCutter;
+            public readonly LeopardCutterProjection CutterProjection = new LeopardCutterProjection();
             public bool WasSimulator;
             public uint SimulationTransfer;
             public ulong CutterLastWireTick;
@@ -459,11 +459,8 @@ namespace SailwindCoop.Sync
                 }
                 ReleaseCutterSlave(ctx);
                 ctx.HostSnapshotSent = false;
-                if (ctx.WasSimulator)
-                {
+                if (ctx.WasSimulator && ctx.CutterProjection.TryClear())
                     ctx.CutterOrder.Reset();
-                    ctx.ConfirmedCutter = null;
-                }
                 ctx.WasSimulator = false;
                 ctx.SimulationTransfer = 0;
                 ctx.LastLocalOarMask = 0;
@@ -1168,12 +1165,13 @@ namespace SailwindCoop.Sync
                         ctx.WasSimulator = simulates;
                         ctx.SimulationTransfer = transfer;
                         ctx.HostSnapshotSent = false;
-                        ctx.CutterOrder.Reset();
-                        ctx.ConfirmedCutter = null;
+                        if (!simulates && ctx.CutterProjection.TryClear())
+                            ctx.CutterOrder.Reset();
                     }
                     if (simulates)
                     {
                         if (ctx.SlavedCutterBody != null) ReleaseCutterSlave(ctx);
+                        if (!EnsureConfirmedCutterProjected(ctx)) continue;
                         if (!ctx.HostSnapshotSent && !SessionGateway.IsDedicatedCatchingUp)
                             TrySendInitialSnapshot(ctx);
                         TickHostCutter(ctx, dt);
@@ -1209,12 +1207,10 @@ namespace SailwindCoop.Sync
 
             bool cutterActive = IsCutterActive(ctx);
             if (cutterActive && !ctx.IsClone) EnsureCanonicalCutterStreamable(ctx, true);
-            var cutter = cutterActive ? EnsureCutter(ctx) : ctx.Cutter;
-            Vector3 real = cutterActive && cutter != null ? CoordSpace.LocalToReal(cutter.transform.position) : Vector3.zero;
-            Quaternion rot = cutterActive && cutter != null ? cutter.transform.rotation : Quaternion.identity;
-
+            if (!TryCaptureCutterPose(ctx, cutterActive, out var real, out var rot)) return;
+            if (!BroadcastCutterToggle(ctx, cutterActive)) return;
             ctx.HostSnapshotSent = true;
-            BroadcastCutterToggle(ctx, cutterActive);
+            if (ctx.CutterProjection.TryClear()) ctx.CutterOrder.Reset();
             Send(new LeopardStateMsg
             {
                 Kind = LeopardEventKind.Snapshot,
@@ -1230,7 +1226,7 @@ namespace SailwindCoop.Sync
 
         private static void TickHostCutter(ShipContext ctx, float dt)
         {
-            if (!IsCutterActive(ctx) || !SimulatesLeopard(ctx)) return;
+            if (!ctx.HostSnapshotSent || !IsCutterActive(ctx) || !SimulatesLeopard(ctx)) return;
             var cutter = EnsureCutter(ctx);
             if (cutter == null || !cutter.activeInHierarchy) return;
             var clock = Clock;
@@ -1268,21 +1264,27 @@ namespace SailwindCoop.Sync
             }, DeliveryMethod.Unreliable);
         }
 
+        private static bool EnsureConfirmedCutterProjected(ShipContext ctx)
+        {
+            var confirmed = ctx.CutterProjection.Confirmed;
+            if (confirmed == null) return true;
+            // An absent hoisted canonical cutter is safe. Bind it if native loading provides it later.
+            if (!confirmed.Flag && !ctx.IsClone && ctx.Cutter == null) EnsureCutter(ctx);
+            bool needsProjection = ctx.CutterProjection.Pending || (confirmed.Flag
+                ? ctx.Cutter == null || !ctx.Cutter.activeInHierarchy || !IsCutterActive(ctx)
+                : IsCutterActive(ctx) || ctx.Cutter != null && ctx.Cutter.activeSelf);
+            if (!needsProjection) return true;
+            ctx.CutterProjection.BeginRetry();
+            if (Time.unscaledTime < ctx.NextCutterProjectionAt) return false;
+            ctx.NextCutterProjectionAt = Time.unscaledTime + 0.25f;
+            return ctx.CutterProjection.Complete(ApplyClientCutter(ctx, confirmed.Flag,
+                new Vector3(confirmed.X, confirmed.Y, confirmed.Z),
+                new Quaternion(confirmed.Rx, confirmed.Ry, confirmed.Rz, confirmed.Rw), ctx.CutterOrder.TransitionTick));
+        }
+
         private static void TickClientCutter(ShipContext ctx)
         {
-            var confirmed = ctx.ConfirmedCutter;
-            if (confirmed != null && Time.unscaledTime >= ctx.NextCutterProjectionAt)
-            {
-                bool needsProjection = confirmed.Flag
-                    ? ctx.Cutter == null || !ctx.Cutter.activeInHierarchy || !IsCutterActive(ctx)
-                    : IsCutterActive(ctx) || ctx.Cutter != null && ctx.Cutter.activeSelf || !ctx.IsClone && ctx.Cutter == null;
-                if (needsProjection)
-                {
-                    ctx.NextCutterProjectionAt = Time.unscaledTime + 0.25f;
-                    ApplyClientCutter(ctx, confirmed.Flag, new Vector3(confirmed.X, confirmed.Y, confirmed.Z),
-                        new Quaternion(confirmed.Rx, confirmed.Ry, confirmed.Rz, confirmed.Rw), ctx.CutterOrder.TransitionTick);
-                }
-            }
+            if (!EnsureConfirmedCutterProjected(ctx)) return;
             bool cutterActive = IsCutterActive(ctx);
             var cutter = ctx.Cutter;
             if (!cutterActive || cutter == null || !cutter.activeInHierarchy)
@@ -1388,11 +1390,13 @@ namespace SailwindCoop.Sync
                     return false;
                 }
 
+                if (!_applying && Active && !SimulatesLeopard(ctx)) return false;
+
                 // For cloned Leopards, handle group toggle locally without letting GunportController touch #207.
                 if (ctx.IsClone)
                 {
                     ToggleCloneGunportGroup(ctx, group, allowAudio: true);
-                    if (Host && Active)
+                    if (!_applying && Host && Active && SimulatesLeopard(ctx))
                     {
                         var first = FirstLiveTrapdoor(GunportList(ctx, group));
                         if (first != null)
@@ -1422,7 +1426,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!__runOriginal || !Host || !Active || __instance == null) return;
+                if (_applying || !__runOriginal || !Host || !Active || __instance == null) return;
                 if (_fRecursive != null && (bool)_fRecursive.GetValue(null)) return;
                 int group = GunportGroupOf(__instance.name);
                 if (group < 0) return;
@@ -1490,9 +1494,9 @@ namespace SailwindCoop.Sync
                 var ctx = __instance != null ? TryGetShipContext(__instance.transform) : null;
                 if (ctx == null) return true;
                 if (!_applying && Active && !CanControlLeopard(ctx)) return false;
-                if (_applying || !ClientActive) return true;
+                if (_applying || !ClientActive) return _applying || !Active || SimulatesLeopard(ctx);
                 int idx = IndexOfCarriage(ctx, __instance);
-                if (idx < 0 || idx > 255) return true;
+                if (idx < 0 || idx > 255) return !Active || SimulatesLeopard(ctx);
                 Send(new LeopardStateMsg
                 {
                     Kind = LeopardEventKind.CarriageReq,
@@ -1505,16 +1509,17 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[LeopardCompat] PreCarriageActivate: " + e.Message); return true; }
         }
 
-        private static void PreCarriageMove(Component __instance, out CarriageMoveState __state)
+        private static bool PreCarriageMove(Component __instance, out CarriageMoveState __state)
         {
             __state = default;
             try
             {
-                if (__instance == null) return;
+                if (__instance == null) return true;
                 var ctx = TryGetShipContext(__instance.transform);
+                if (ctx != null && !_applying && Active && !SimulatesLeopard(ctx)) return false;
                 if (ctx != null && ctx.IsClone)
                     __state.Scope = EnterShipScope(ctx.Ship, ctx.WalkCol);
-                if (!Host || !Active || ctx == null) return;
+                if (!Host || !Active || ctx == null) return true;
                 if (_fCarriageMoving != null)
                     __state.WasMoving = (bool)_fCarriageMoving.GetValue(__instance);
                 int idx = IndexOfCarriage(ctx, __instance);
@@ -1522,16 +1527,17 @@ namespace SailwindCoop.Sync
                     __state.WasReady = (bool)_fCannonReady.GetValue(ctx.Cannons[idx]);
             }
             catch { __state = default; }
+            return true;
         }
 
-        private static void PostCarriageMove(Component __instance, CarriageMoveState __state)
+        private static void PostCarriageMove(Component __instance, CarriageMoveState __state, bool __runOriginal)
         {
             try
             {
-                if (!Host || !Active || __instance == null || __state.WasMoving) return;
+                if (!__runOriginal || _applying || !Host || !Active || __instance == null || __state.WasMoving) return;
                 if (!(bool)_fCarriageMoving.GetValue(__instance)) return;
                 var ctx = TryGetShipContext(__instance.transform);
-                if (ctx == null) return;
+                if (ctx == null || !SimulatesLeopard(ctx)) return;
                 int idx = IndexOfCarriage(ctx, __instance);
                 if (idx < 0 || idx > 255) return;
                 // Pull() synchronously sets cannon.ready = false before Move() returns, so derive
@@ -1578,7 +1584,7 @@ namespace SailwindCoop.Sync
                 if (!_applying && ClientActive)
                 {
                     int idx = IndexOfCannon(ctx, __instance);
-                    if (idx < 0 || idx > 255) return true;
+                    if (idx < 0 || idx > 255) return !Active || SimulatesLeopard(ctx);
                     Send(new LeopardStateMsg
                     {
                         Kind = LeopardEventKind.CannonFireReq,
@@ -1588,6 +1594,7 @@ namespace SailwindCoop.Sync
                     });
                     return false;
                 }
+                if (!_applying && Active && !SimulatesLeopard(ctx)) return false;
                 if (ctx.IsClone) __state = EnterShipScope(ctx.Ship, ctx.WalkCol);
                 return true;
             }
@@ -1632,29 +1639,31 @@ namespace SailwindCoop.Sync
             catch { return true; }
         }
 
-        private static void PreCannonFire(Component __instance, out CannonFireState __state)
+        private static bool PreCannonFire(Component __instance, out CannonFireState __state)
         {
             __state = default;
             try
             {
-                if (__instance == null) return;
+                if (__instance == null) return true;
                 var ctx = TryGetShipContext(__instance.transform);
+                if (ctx != null && !_applying && Active && !SimulatesLeopard(ctx)) return false;
                 if (ctx != null && ctx.IsClone)
                     __state.Scope = EnterShipScope(ctx.Ship, ctx.WalkCol);
                 if (Host && Active && _fCannonFiring != null)
                     __state.WasFiring = (bool)_fCannonFiring.GetValue(__instance);
             }
             catch { __state = default; }
+            return true;
         }
 
-        private static void PostCannonFire(Component __instance, CannonFireState __state)
+        private static void PostCannonFire(Component __instance, CannonFireState __state, bool __runOriginal)
         {
             try
             {
-                if (!Host || !Active || __instance == null || __state.WasFiring) return;
+                if (!__runOriginal || _applying || !Host || !Active || __instance == null || __state.WasFiring) return;
                 if (!(bool)_fCannonFiring.GetValue(__instance)) return;
                 var ctx = TryGetShipContext(__instance.transform);
-                if (ctx == null) return;
+                if (ctx == null || !SimulatesLeopard(ctx)) return;
                 int idx = IndexOfCannon(ctx, __instance);
                 if (idx < 0 || idx > 255) return;
                 Send(new LeopardStateMsg
@@ -1687,7 +1696,7 @@ namespace SailwindCoop.Sync
                     });
                     return false;
                 }
-                if (Active && !SimulatesLeopard(ctx)) return false;
+                if (!_applying && Active && (!SimulatesLeopard(ctx) || !EnsureConfirmedCutterProjected(ctx))) return false;
                 if (ctx.IsClone)
                 {
                     LaunchCloneCutter(ctx);
@@ -1716,7 +1725,7 @@ namespace SailwindCoop.Sync
                     });
                     return false;
                 }
-                if (Active && !SimulatesLeopard(ctx)) return false;
+                if (!_applying && Active && (!SimulatesLeopard(ctx) || !EnsureConfirmedCutterProjected(ctx))) return false;
                 if (ctx.IsClone)
                 {
                     HoistCloneCutter(ctx);
@@ -1794,13 +1803,15 @@ namespace SailwindCoop.Sync
             if (Host && Active) BroadcastCutterToggle(ctx, false);
         }
 
-        private static void BroadcastCutterToggle(ShipContext ctx, bool nowActive)
+        private static bool BroadcastCutterToggle(ShipContext ctx, bool nowActive)
         {
             ctx.CutterHasSentPose = false;
             ctx.CutterSendAccum = 0f;
-            var cutter = ctx.Cutter;
-            Vector3 real = cutter != null ? CoordSpace.LocalToReal(cutter.transform.position) : Vector3.zero;
-            Quaternion rot = cutter != null ? cutter.transform.rotation : Quaternion.identity;
+            if (!TryCaptureCutterPose(ctx, nowActive, out var real, out var rot))
+            {
+                ctx.HostSnapshotSent = false;
+                return false;
+            }
             Send(new LeopardStateMsg
             {
                 Kind = LeopardEventKind.CutterState,
@@ -1810,6 +1821,19 @@ namespace SailwindCoop.Sync
                 Rx = rot.x, Ry = rot.y, Rz = rot.z, Rw = rot.w,
                 BoatIndex = WireBoat(ctx.BoatIndex),
             });
+            return true;
+        }
+
+        private static bool TryCaptureCutterPose(ShipContext ctx, bool active, out Vector3 real, out Quaternion rot)
+        {
+            real = Vector3.zero;
+            rot = Quaternion.identity;
+            if (!active) return true;
+            var cutter = EnsureCutter(ctx);
+            if (cutter == null || !cutter.activeInHierarchy || !CoordSpace.Ready) return false;
+            real = CoordSpace.LocalToReal(cutter.transform.position);
+            rot = cutter.transform.rotation;
+            return IsFinite(real) && IsFinite(rot);
         }
 
         private static void EnsureCanonicalCutterStreamable(ShipContext ctx, bool active)
@@ -2067,6 +2091,7 @@ namespace SailwindCoop.Sync
                     break;
                 case LeopardEventKind.CutterLaunchReq:
                 {
+                    if (!EnsureConfirmedCutterProjected(ctx)) break;
                     if (ctx.IsClone) LaunchCloneCutter(ctx);
                     else
                     {
@@ -2078,6 +2103,7 @@ namespace SailwindCoop.Sync
                 }
                 case LeopardEventKind.CutterHoistReq:
                 {
+                    if (!EnsureConfirmedCutterProjected(ctx)) break;
                     if (ctx.IsClone) HoistCloneCutter(ctx);
                     else
                     {
@@ -2333,13 +2359,13 @@ namespace SailwindCoop.Sync
             bool accepted = snapshot ? ctx.CutterOrder.ApplySnapshot(msg.Flag) :
                 ctx.CutterOrder.ApplyTransition(msg.Flag, msg.ReadyMask);
             if (!accepted) return;
-            ctx.ConfirmedCutter = CutterCut(msg, ctx.CutterOrder.TransitionTick);
-            ApplyClientCutter(ctx, msg.Flag, pos, rot, ctx.CutterOrder.TransitionTick);
+            ctx.CutterProjection.Confirm(CutterCut(msg, ctx.CutterOrder.TransitionTick));
+            ctx.CutterProjection.Complete(ApplyClientCutter(ctx, msg.Flag, pos, rot, ctx.CutterOrder.TransitionTick));
         }
 
         private static void ApplyClientCutterPose(ShipContext ctx, ulong tickRaw, Vector3 realPos, Quaternion rot)
         {
-            if (ctx == null || !IsFinite(realPos) || !IsFinite(rot) || !ctx.CutterOrder.Known || !ctx.CutterOrder.Active) return;
+            if (ctx == null || ctx.CutterProjection.Pending || !IsFinite(realPos) || !IsFinite(rot) || !ctx.CutterOrder.Known || !ctx.CutterOrder.Active) return;
             var cutter = ctx.Cutter;
             if (cutter == null || !IsCutterActive(ctx) || !cutter.activeInHierarchy || !ctx.CutterOrder.AcceptPose(tickRaw)) return;
             EngageCutterSlave(ctx, cutter);
@@ -2355,9 +2381,9 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ApplyClientCutter(ShipContext ctx, bool active, Vector3 realPos, Quaternion rot, ulong confirmedTick)
+        private static bool ApplyClientCutter(ShipContext ctx, bool active, Vector3 realPos, Quaternion rot, ulong confirmedTick)
         {
-            if (ctx == null) return;
+            if (ctx == null) return false;
             var ship = ctx.Ship;
             var cutter = active || !ctx.IsClone ? EnsureCutter(ctx) : ctx.Cutter;
 
@@ -2370,14 +2396,15 @@ namespace SailwindCoop.Sync
                 if (rope != null) rope.gameObject.SetActive(active);
             }
 
-            if (cutter == null) return;
+            if (cutter == null) return !active;
 
             if (active)
             {
+                if (!CoordSpace.Ready || !IsFinite(realPos) || !IsFinite(rot)) return false;
                 EnsureCanonicalCutterStreamable(ctx, true);
                 cutter.SetActive(true);
-                if (IsFinite(realPos) && IsFinite(rot) && realPos != Vector3.zero)
-                    cutter.transform.SetPositionAndRotation(CoordSpace.RealToLocal(realPos), rot);
+                if (!cutter.activeInHierarchy) return false;
+                cutter.transform.SetPositionAndRotation(CoordSpace.RealToLocal(realPos), rot);
                 var horizon = cutter.transform.Find("boat cutter")?.GetComponent<BoatHorizon>();
                 if (horizon != null && _fBoatHorizonCooldown != null)
                     _fBoatHorizonCooldown.SetValue(horizon, 0f);
@@ -2388,7 +2415,7 @@ namespace SailwindCoop.Sync
                     ctx.CutterPlayback.Reset();
                     ctx.CutterLatestTick = long.MinValue;
                     var clock = Clock;
-                    if (clock != null && IsFinite(realPos) && IsFinite(rot) && realPos != Vector3.zero)
+                    if (clock != null && IsFinite(realPos) && IsFinite(rot))
                     {
                         long tick = confirmedTick != 0 ? (long)confirmedTick : clock.ServerTick;
                         ctx.CutterNet.Push(tick, realPos, rot);
@@ -2407,6 +2434,7 @@ namespace SailwindCoop.Sync
                     CoopBehaviour.Instance?.Teleport?.Request();
                 cutter.SetActive(false);
             }
+            return true;
         }
     }
 }
