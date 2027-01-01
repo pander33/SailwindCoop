@@ -33,7 +33,7 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    and relevant `docs/`), and update the version/protocol number in all of these, every time:
    - `Plugin.cs` — `Version`;
    - `manifest.json` — `version_number` (`pack.ps1` refuses a mismatch);
-   - `Server/SailwindCoop.Server.csproj` — `<Version>`, and `Server/Program.cs` fallback version string;
+   - `Server/SailwindCoop.Server.csproj` — `<Version>`, `Server/Cli/ServerCliOptions.cs` fallback version string, `ServerContracts/SailwindCoop.Server.Contracts.csproj` — `<Version>`, and `ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj` — `<Version>`;
    - `CHANGELOG.md` — rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; if the protocol changed, the
      first line says that everyone must update;
    - `README.md` — `Current version`, `Requirements` (protocol), installation and troubleshooting version/protocol lines, and the overlay title example;

@@ -216,7 +216,7 @@ default and changes only your own screen (<code>Coop.ShowPlayerNames</code>).</l
 <li>The Co-op page keeps your last server on top as <strong>Join again</strong>; all other servers and friends are
 under <strong>Servers</strong>. Turn the pages of a long list with <strong>&lt; Prev</strong> / <strong>Next &gt;</strong> or the mouse wheel.</li>
 <li>Press <strong>F8</strong> (the <strong>Co-op menu</strong> key) to open the <strong>Sailwind Co-op</strong> window, organized into <strong>Session</strong>, <strong>Crew</strong> (with portraits), <strong>Voice</strong>, and <strong>Settings</strong> tabs for joining again, teams, <strong>Teleport to boat</strong>, voice, settings and diagnostics. The Co-op page shows <strong>More (F8)</strong> for the same window.</li>
-<li><strong>Updates:</strong> when a newer release is available on GitHub or a server runs a different SailwindCoop version, the <strong>Full edition</strong> can download and stage the update from GitHub and prompt <strong>Restart game now</strong> (only trusting official releases). On the <strong>Thunderstore edition</strong>, switch to the matching version in your mod manager and restart the game.</li>
+<li><strong>Updates &amp; version switching:</strong> when a newer release is available on GitHub or a server runs a different SailwindCoop version (including LAN/Steam rows marked <code>(ver)</code> or a version-mismatch refusal), the 3D <strong>Co-op</strong> page and F8 menu explain the mismatch; the <strong>Full edition</strong> can switch to that official GitHub release in either direction (updating the plugin and <code>SailwindCoop.Patcher</code> together) and prompt <strong>Restart game now</strong> (on Wine/Proton, restart manually through your launcher or Steam). On the <strong>Thunderstore edition</strong>, switch to the matching version in your mod manager and restart the game.</li>
 <li>Joining from a loaded personal world asks for confirmation and saves that world first. The
 received template loads into the hidden Co-op slot, <code>slot6.save</code>. Ordinary save slots stay
 untouched.</li>
@@ -731,6 +731,13 @@ differing ones, from the Dedicated server. Available while the server has sharin
 list and placed into <code>BepInEx/plugins</code>; the session then ends and <strong>the game must be restarted</strong>
 before joining again. New mods go to new folders; a differing mod is updated in place only when
 its folder or file has no unrelated or excluded plugins.</li>
+<li><strong>Match server mods</strong> (full edition with <code>SailwindCoop.Patcher</code>) - when a strict server refuses
+extra mods (<code>UnknownModPolicy = Refuse</code>), restarts the game with those extra plugins temporarily
+suppressed in memory (combined with downloads when needed) without deleting or renaming files in
+your mod pack or <strong>Dizzy Mod Synchronizer</strong>. While active, a <strong>SERVER MOD MODE ACTIVE</strong> notice
+appears in the 3D Co-op menu and F8 with <strong>Restore all mods &amp; restart</strong> (a normal next launch also
+restores your full mod pack automatically). Hosting (<code>Host this game</code>) is paused while server mod
+mode is active.</li>
 <li><strong>Join anyway</strong> is available for advisory differences. It does not override required mods or
 enforced simulation settings; match the listed requirements and reconnect.</li>
 <li><strong>Cancel</strong> - do not join.</li>
@@ -754,9 +761,11 @@ worlds keeps using it.</li>
 which server. Delete the folder to remove the mod.</li>
 <li><code>ModSyncExclude</code> does not override server requirements. It lists optional plugins to skip when comparing mods or
 offering them to other players. By default it holds the XUnity translator, and <code>SailwindCoop</code> also
-automatically skips <code>BuiltInExcludes</code> (<code>HelmVR</code>, <code>DropSafety</code>, <code>EasySweeper</code>, <code>ReceiptAlert</code>,
-<code>Voyage Recorder</code>, and <code>New Beginnings</code>); add other personal or server-only mods to
-<code>ModSyncExclude</code> as needed.</li>
+automatically skips <code>BuiltInExcludes</code> (<code>HelmVR</code>, <code>UUVR</code> / <code>raicuparta.uuvr-legacy</code>,
+<code>DropSafety</code>, <code>EasySweeper</code>, <code>ReceiptAlert</code>, <code>Voyage Recorder</code>, and
+<code>New Beginnings</code>); add other personal or server-only mods to <code>ModSyncExclude</code> as needed.
+Known client-only mods (including <code>HelmVR</code>, <code>UUVR</code>, <code>FreeCamera</code>, and local
+HUD/performance tweaks) are also allowed automatically on strict <code>UnknownModPolicy = Refuse</code> servers.</li>
 <li>Server operators (full edition): a Dedicated server shares its listed mods by default (<code>ShareMods</code>
 in <code>server.config.json</code>). Set it to <code>false</code> there to turn sharing off, and share only mods whose
 authors allow redistribution.</li>

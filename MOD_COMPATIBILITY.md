@@ -140,6 +140,7 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 - **Deep Ports** (`0.3`) — deterministic startup harbor terrain/mesh swap; compatible when installed in `BepInEx/plugins/Deep Ports/` on every player (hardcoded asset bundle path).
 - **ModSaveBackups** (`1.2.0`) — sidecar backup library for `SailwindModdingHelper.ModSave`; safe by itself, though sidecar files are not streamed with the world save (each consumer mod needs its own adapter, such as `Player Home`).
 - **Drop Safety** (`0.1.3`) — personal drop/pickup safety guards; excluded from `ModSync` (`BuiltInExcludes`).
+- **UUVR** (`raicuparta.uuvr-legacy`) — local VR companion mod (commonly paired with `HelmVR`); excluded from `ModSync` (`BuiltInExcludes`) and allowed as a client-only mod even when `UnknownModPolicy = "Refuse"`.
 - **Easy Sweeper** (`0.1.5`) — personal junk sweep QoL mod; excluded from `ModSync` (`BuiltInExcludes`).
 - **Receipt Alert** (`0.1.2`) — local UI notification for printed merchant receipts; excluded from `ModSync` (`BuiltInExcludes`).
 - **Scrambled Seas World Generator** — `ModCatalog.IsScrambledSeasExport` ignores `scramble_*` and `scrambled-seas-*` exported files plus `islandCoords` and `islandCoords_prev` during Scrambled Seas manifest checks.

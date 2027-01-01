@@ -130,7 +130,10 @@ BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder fr
 add this repository. Its catalog also lists a different mod named **SailwindCoop**
 (`DiamondMiner99/sailwind-coop`). The two cannot play together and use the same folder, so keep
 only one of them in a pack. Start the game with the synchronizer's **Play** button: after a
-vanilla start the mods are off and there is no **Co-op** button.
+vanilla start the mods are off and there is no **Co-op** button. When a strict server refuses extra
+mods from your pack, **Match server mods** can temporarily suppress them in memory via
+`SailwindCoop.Patcher` without changing files in your synchronizer pack, and the 3D **Co-op** menu
+can switch SailwindCoop releases in place when a server runs another version.
 
 Do not mix a manual install with a mod manager profile.
 <!--/full-->
@@ -200,8 +203,9 @@ in the file. The ones most often changed:
   (protocol **158**) and Sailwind **1.0.7**. Allow `SailwindCoop.Server` through the server
   firewall; over the internet, forward UDP 7777 and set `PublicEndpoint` in `server.config.json`.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
-  after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
-  appears on screen at start, it reports the game version or the startup error.
+  after a start showing `Sailwind Open World & Co-op`) and that `SailwindCoop.dll` is in
+  `BepInEx/plugins/SailwindCoop/`. If a notice appears on screen at start, it reports the game
+  version or the startup error.
 - **Other players appear as simple capsules:** modular NPC sailors (`npc:auto`) build automatically
   from the game's shared NPC template once the world finishes loading, and retry every few seconds
   if the template was not ready yet.

@@ -4,9 +4,19 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
+- **Protocol 158:** update the Dedicated server, host, and all clients together.
 - **Pier mooring on boat recovery & teleports:** recovering a boat to a port (and admin port moves/rescues) now moors small and medium hulls at a free surveyed pier berth instead of anchoring offshore, avoiding unowned `FOR SALE` starter boats and waiting for island scenes to load before attaching ropes. Large hulls (Ganja, Jong) and ports with all berths occupied continue anchoring safely at surveyed anchorages.
 - **In-game admin help tickets & centered banners:** players on Dedicated servers can submit help requests directly from **Escape -> Co-op -> Request admin help**<!--full--> (with automatic client log and diagnostic attachment on the full edition)<!--/full-->, and operator notices/warnings now appear as a prominent non-blocking centered HUD banner.
 - **Sunk-boat cargo, shop buys & private World Pack owners:** fixed sunk boats losing cargo in multiplayer, kept bought items sold after rejoin and unblocked stalled guest purchases, enabled `MissionTimerMode` on Dedicated servers, and restored private World Pack owners' balances and fleets without duplicate starter grants.
+<!--full-->
+- **Match server mods & Dizzy Mod Synchronizer:** when a strict server refuses extra client mods (`UnknownModPolicy = Refuse`), the full edition offers **Match server mods** to temporarily suppress those plugins in memory via `SailwindCoop.Patcher` without modifying or deleting modpack files on disk. While active, **SERVER MOD MODE ACTIVE** offers **Restore all mods & restart** (a normal restart also restores the full modpack, and hosting is paused until restored).
+- **3D Co-op menu version switching:** LAN/Steam rows marked `(ver)` and version-mismatch refusals now open a 3D menu explanation that can switch to the server's official GitHub release in either direction (updating the plugin and patcher together, with manual restart guidance on Wine/Proton).
+<!--/full-->
+<!--thunderstore:
+- **3D Co-op menu version mismatch guidance:** LAN/Steam rows marked `(ver)` and version-mismatch refusals now open a 3D menu explanation naming the server version to install in your mod manager.
+-->
+- **Client-only mods & display name:** known client-only mods (including `UUVR` / `raicuparta.uuvr-legacy` alongside `HelmVR`) are separated from server mod requirements and allowed even on strict `UnknownModPolicy = Refuse` servers. The BepInEx plugin display name is now **Sailwind Open World & Co-op**.
+- **Remote NPC ships in bubbles:** vanilla NPC ships now activate and remain visible when any remote player in the bubble approaches them, even while the bubble leader is farther away.
 - **Hiding a loaded ship (server admins):** quarantine, trash and purge in the web panel now ask what to do with the items aboard: move them to the pier of the nearest port, or keep them with the ship. The panel has to be updated too.
 - **Easier server administration in the web panel (needs the updated panel):** a list of what needs attention, a ship table with place, last activity, items and condition, ship access for the owner or the whole crew, a trash for items that works without a server stop, missions with lost cargo that can be repaired, counted as delivered or cancelled, and a history of ordinary ship and player events in `logs/world-history/` (admin operations are not recorded).
 - Load a solo save and choose **Co-op → Host this game** to host. The **Host a world** and **From Solo...** menus have been removed. Existing world folders stay on disk. An intact, unfinished copy from the old import menu no longer blocks hosting that slot.
@@ -20,7 +30,6 @@ All notable user-facing changes are documented in this file.
 - **Cargo and hung items stay where you left them:** crates left on a pier no longer jump away or sink when another player sails off, and items on a ship's deck and hooks keep their places after others sail out of range and come back. The same applies to hooks, lamps and other wall items ashore.
 - **Crate contents and shared drinks:** items stored in a crate no longer become unreachable when the crate itself is removed, and taking quick sips while sailing with others is no longer refused with "The item is not ready to use".
 - **Easier troubleshooting (server admins):** the Dedicated server now notes why an item disappeared and which player simulated each ship in `logs/world-diagnostics/`. The file is limited to 4 MB plus one older copy. A player's own log now says when a ship they simulate loses its physics.
-- **Protocol 158:** update the Dedicated server, host, and all clients together.
 
 ## [0.20.2] - 2026-12-29
 

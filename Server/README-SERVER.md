@@ -470,7 +470,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 The server receives the names and versions of each player's mods, but it cannot tell what a mod does. A mod counts as unknown when it is not in `MOD_COMPATIBILITY.md`, does not use the Mod API, and is not in `RequiredModGuids`, the mods recorded by `PinFirstClientMods`, your shared client mods or `ApprovedModGuids`. Unknown does not mean broken: most HUD, sound and visual mods are harmless.
 
 - The log has one line for each joining player with unknown mods. `players` and the web panel show them too. When a player sees a different world, check these mods first.
-- `Refuse` also stops harmless mods that nobody has checked yet. Add those you trust to `ApprovedModGuids`, then run `reload-mods`. Players who are already online stay connected.
+- `Refuse` also stops harmless mods that nobody has checked yet. Known client-only mods (such as `HelmVR`, `UUVR`, `FreeCamera`, `ConfigurationManager`, and local HUD/performance tweaks) are automatically allowed without listing them. Add other mods you trust to `ApprovedModGuids`, then run `reload-mods`. Players on the full edition with `SailwindCoop.Patcher` can also use **Match server mods** to temporarily disable refused extra plugins in memory without editing their mod pack. Players who are already online stay connected.
 - `Ask` asks once per server until the player closes the game. It relies on the player's client: a client without this feature joins without the question.
 - A misspelled `UnknownModPolicy` counts as `Refuse`, and the log says so.
 - The list comes from the player's PC. This setting prevents accidents, not cheating.
@@ -594,7 +594,9 @@ By default (or when `--config <file>` is passed), `server.config.json`, `logs/` 
 
 - `server.config.json` — written via atomic `.tmp` swap (`AtomicSaveFile.Write`, rotating `.bak` fallback on replace).
 - `server_identity.key` — the server's permanent private key, see [Server key](#server-key).
-- `logs/server.log`, `logs/server.prev.log`, `logs/server.status.json` — rotated logs and periodic atomic JSON status telemetry.
+- `logs/server.log`, `logs/server.prev.log`, `logs/server.status.json` — rotated server logs and periodic atomic JSON status telemetry.
+- `logs/world-history/` — compact history of ordinary ship and player events for the web panel (admin actions are not recorded here).
+- `logs/world-diagnostics/<world id>.jsonl` (and `.prev`) — size-limited diagnostics (up to 4 MB plus one older copy) recording why items disappeared, vessel simulation leader changes, and preparation timeouts.
 - `server_plugins/` — optional `.NET 10` `ISailwindServerPlugin` DLLs (when `EnableServerPlugins` is `true`).
 
 Inside `WorldDirectory`:

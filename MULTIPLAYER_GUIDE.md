@@ -77,11 +77,14 @@ updatable mods from the server. The title of the status overlay shows the editio
   **Session** (joining again, **Teleport to boat**), **Crew** (portraits and teams), **Voice** and
   **Settings** (with diagnostics). The Co-op page shows **More (F8)** for the same window.
 <!--full-->
-- **Updates:** when a newer release is on GitHub, or a server runs another SailwindCoop version, the
-  full edition offers to download it and then **Restart game now**. It takes only the official
-  releases of this repository.
+- **Updates & version switching:** when a newer release is on GitHub, or a server runs another
+  SailwindCoop version (including LAN/Steam rows marked `(ver)` or a version-mismatch refusal), the
+  3D **Co-op** page and F8 menu explain the mismatch and offer to switch to that official GitHub
+  release in either direction (updating the plugin and `SailwindCoop.Patcher` together), then
+  **Restart game now** (on Wine/Proton, restart manually through your launcher or Steam). It takes
+  only the official releases of this repository.
 <!--/full-->
-<!--thunderstore: - **Updates:** switch to the version of the server in your mod manager and restart the game.-->
+<!--thunderstore: - **Updates:** LAN/Steam rows marked `(ver)` and version-mismatch refusals explain which version the server runs; switch to that version in your mod manager and restart the game.-->
 - Joining from a loaded personal world asks for confirmation and saves that world first. The
   received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay
   untouched.
@@ -610,6 +613,13 @@ enabled.
   list and placed into `BepInEx/plugins`; the session then ends and **the game must be restarted**
   before joining again. New mods go to new folders; a differing mod is updated in place only when
   its folder or file has no unrelated or excluded plugins.
+- **Match server mods** (full edition with `SailwindCoop.Patcher`) - when a strict server refuses
+  extra mods (`UnknownModPolicy = Refuse`), restarts the game with those extra plugins temporarily
+  suppressed in memory (combined with downloads when needed) without deleting or renaming files in
+  your mod pack or **Dizzy Mod Synchronizer**. While active, a **SERVER MOD MODE ACTIVE** notice
+  appears in the 3D Co-op menu and F8 with **Restore all mods & restart** (a normal next launch also
+  restores your full mod pack automatically). Hosting (`Host this game`) is paused while server mod
+  mode is active.
 <!--/full-->
 - **Join anyway** is available for advisory differences. It does not override required mods or
   enforced simulation settings; match the listed requirements and reconnect.
@@ -639,9 +649,11 @@ Details:
   worlds keeps using it.
 - `ModSyncExclude` does not override server requirements. It lists optional plugins to skip when comparing mods<!--full--> or
   offering them to other players<!--/full-->. By default it holds the XUnity translator, and `SailwindCoop` also
-  automatically skips `BuiltInExcludes` (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`,
-  `Voyage Recorder`, and `New Beginnings`); add other personal or server-only mods to
-  `ModSyncExclude` as needed.
+  automatically skips `BuiltInExcludes` (`HelmVR`, `UUVR` / `raicuparta.uuvr-legacy`, `DropSafety`,
+  `EasySweeper`, `ReceiptAlert`, `Voyage Recorder`, and `New Beginnings`); add other personal or
+  server-only mods to `ModSyncExclude` as needed. Known client-only mods (including `HelmVR`,
+  `UUVR`, `FreeCamera`, and local HUD/performance tweaks) are also allowed automatically on strict
+  `UnknownModPolicy = Refuse` servers.
 <!--full-->
 - Server operators (full edition): a Dedicated server shares its listed mods by default (`ShareMods`
   in `server.config.json`). Set it to `false` there to turn sharing off, and share only mods whose
