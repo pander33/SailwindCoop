@@ -12,6 +12,93 @@ internal static class VanillaBerthResetTests
     public static void Run(Action<string, Action> test)
     {
         MooringPhysicsTests.Run(test);
+        test("native boat materials: unified BoatCloneMaterials coordinates paint, dirt, sail, and rope lifecycle", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var manager = dll.MainModule.GetType("SailwindCoop.Sync.DynamicBoatCloneManager");
+            var materials = dll.MainModule.GetType("SailwindCoop.Sync.BoatCloneMaterials");
+            var paint = dll.MainModule.GetType("SailwindCoop.Sync.BoatClonePaint");
+            var dirt = dll.MainModule.GetType("SailwindCoop.Sync.BoatCloneDirt");
+            var pool = dll.MainModule.GetType("SailwindCoop.Sync.BoatPrototypePool");
+            var dirtPatches = dll.MainModule.GetType("SailwindCoop.Sync.DirtPatches");
+            var dirtSync = dll.MainModule.GetType("SailwindCoop.Sync.DirtSync");
+            var sailPatches = dll.MainModule.GetType("SailwindCoop.Sync.SailColorLifecyclePatches");
+            var ropePatches = dll.MainModule.GetType("SailwindCoop.Sync.RopeMaterialIsolationPatches");
+            var coop = dll.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var mooringSync = dll.MainModule.GetType("SailwindCoop.Sync.MooringSync");
+
+            Require(materials != null && paint != null && dirt != null && sailPatches != null && ropePatches != null,
+                "Boat material lifecycle types missing");
+
+            foreach (var path in new[] { "CloneTemplateCore", "CloneFromPrototype" })
+            {
+                var build = Method(manager, path);
+                Require(CalledBefore(build, "PrepareClone", "CacheClone") && Calls(build, "ReleaseBeforeDestroy"),
+                    path + " must prepare clone materials before mod caches and release inactive copies on failure");
+            }
+            var ensureProto = Method(manager, "EnsurePrototypeCaptured");
+            Require(Calls(ensureProto, "PreparePrototype") && Calls(ensureProto, "ReleaseBeforeDestroy"),
+                "Prototype capture must detach saved paint/dirt and release on failure");
+            Require(Calls(Method(pool, "Clear"), "ReleaseBeforeDestroy"),
+                "Clearing prototype pool must release any prototype-owned materials");
+
+            var prepareProto = Method(materials, "PreparePrototype");
+            Require(Calls(prepareProto, "StripInherited") && Calls(prepareProto, "RestoreDefaults") &&
+                    Calls(prepareProto, "DetachSavedTextures"),
+                "PreparePrototype must strip inherited components, restore stock paint, and detach template dirt textures");
+
+            var prepareClone = Method(materials, "PrepareClone");
+            Require(CalledBefore(prepareClone, "RestoreDefaults", "Isolate") && Calls(prepareClone, "Attach"),
+                "PrepareClone must restore defaults before isolating paint and attaching dirt owner");
+
+            var releaseAll = Method(materials, "ReleaseBeforeDestroy");
+            Require(Calls(releaseAll, "ReleaseBeforeDestroy") && Calls(releaseAll, "ReleaseMaterialsUnder") &&
+                    Calls(releaseAll, "ClearOverridesUnder"),
+                "BoatCloneMaterials.ReleaseBeforeDestroy must release paint, dirt, sail materials, and rope overrides");
+
+            var writes = Method(paint, "Isolate").Body.Instructions.Where(i => i.OpCode == OpCodes.Stfld &&
+                i.Operand is FieldReference f && f.DeclaringType.Name == "BoatCustomColors" &&
+                i.Previous.Operand is MethodReference call && call.Name == "Copy");
+            Require(new HashSet<string>(writes.Select(i => ((FieldReference)i.Operand).Name)).SetEquals(new[] {
+                "paintedTrimMat", "paintedMainHullMat", "paintedMainHullExtraMat",
+                "paintedUpperHullMat", "paintedRoofMat", "paintedMastMat" }),
+                "A shared color material lets the last loaded vessel repaint earlier clones");
+
+            var destroyClone = Method(manager, "DestroyCloneEntry");
+            Require(Calls(destroyClone, "ReleaseBeforeDestroy") && Calls(destroyClone, "RemoveVessel"),
+                "DestroyCloneEntry must release clone materials and unbind destroyed cleanables from DirtSync");
+            Require(Calls(Method(paint, "OnDestroy"), "Release") && Calls(Method(paint, "Release"), "Destroy"),
+                "BoatClonePaint must free its paint materials");
+            Require(Calls(Method(dirt, "OnDestroy"), "Release") && Calls(Method(dirt, "Release"), "Destroy") &&
+                    Calls(Method(dirt, "PrepareBeforeCleanableStart"), "TrackOwned") &&
+                    Calls(Method(dirt, "FinishAfterCleanableStart"), "Destroy"),
+                "BoatCloneDirt must isolate Start, clean unwanted extra-slot clones, and destroy owned dirt resources");
+            Require(Calls(Method(dirtPatches, "PreCleanableStart"), "PrepareBeforeCleanableStart") &&
+                    Calls(Method(dirtPatches, "PostCleanableStart"), "FinishAfterCleanableStart") &&
+                    Method(dirtSync, "RemoveVessel") != null,
+                "DirtPatches Start hooks and DirtSync.RemoveVessel must be wired");
+
+            // Sail color lifecycle and rope material isolation hooks
+            Require(Method(sailPatches, "PreChangeSailColor") != null &&
+                    Method(sailPatches, "PostChangeSailColor") != null &&
+                    Method(sailPatches, "PostFurl") != null &&
+                    Method(sailPatches, "PostUnfurl") != null,
+                "SailColorLifecyclePatches hooks missing");
+            Require(Method(ropePatches, "PreWinchUpdateMaterial") != null &&
+                    Method(ropePatches, "PreWinchAttachToController") != null &&
+                    Method(ropePatches, "PreAdjusterAwake") != null &&
+                    Method(ropePatches, "PostAdjusterAwake") != null &&
+                    Method(ropePatches, "PostAdjusterOnPickup") != null &&
+                    Method(ropePatches, "PostAdjusterUpdate") != null,
+                "RopeMaterialIsolationPatches hooks missing");
+            Require(Calls(Method(mooringSync, "ResetAdjusterVisual"), "ClearRendererOverride"),
+                "MooringSync.ResetAdjusterVisual must clear rope property-block overrides");
+            Require(coop.Methods.Any(m => m.HasBody && (Calls(m, "Apply") || m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.Name == "SailColorLifecyclePatches" && mr.Name == "Apply"))) &&
+                    coop.Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.Name == "RopeMaterialIsolationPatches" && mr.Name == "Apply")),
+                "CoopBehaviour must install SailColorLifecyclePatches and RopeMaterialIsolationPatches");
+        });
         test("mooring wake: SetHidden installs stateful prefix and postfix, same-dock leader apply rebinds in place", TestWakeHooks);
         test("mooring handover: deferred snapshots replace stale dock and ship links even when empty",
             () => Program.WithRuntimeAssembly(TestDeferredLinks));

@@ -446,6 +446,52 @@ namespace SailwindCoop.Sync
             surface.Revision = msg.Revision; surface.Png = png; // No interaction diagnostics for state/echo/baseline.
             return true;
         }
+        internal void RemoveVessel(GameObject body, IEnumerable<int> sceneIndices)
+        {
+            if (body != null)
+            {
+                var cleanables = body.GetComponentsInChildren<CleanableObject>(true);
+                for (int i = 0; i < cleanables.Length; i++)
+                {
+                    var c = cleanables[i];
+                    if (c == null) continue;
+                    if (_byTarget.TryGetValue(c, out var surface))
+                    {
+                        _byTarget.Remove(c);
+                        if (_surfaces.TryGetValue(surface.Key, out var current) && ReferenceEquals(current, surface))
+                            _surfaces.Remove(surface.Key);
+                        _incoming.Remove(surface.Key);
+                        _pendingRefitCleans.Remove(surface.Key);
+                    }
+                }
+            }
+            if (sceneIndices == null) return;
+            var removedIds = new HashSet<int>(sceneIndices);
+            if (removedIds.Count == 0) return;
+
+            var surfaceKeys = new List<long>();
+            foreach (var kv in _surfaces)
+            {
+                if (removedIds.Contains((int)(kv.Key >> 32)))
+                    surfaceKeys.Add(kv.Key);
+            }
+            for (int i = 0; i < surfaceKeys.Count; i++)
+            {
+                long key = surfaceKeys[i];
+                if (_surfaces.TryGetValue(key, out var surface) && !ReferenceEquals(surface.Target, null))
+                    _byTarget.Remove(surface.Target);
+                _surfaces.Remove(key);
+            }
+
+            var incomingKeys = new List<long>();
+            foreach (var key in _incoming.Keys)
+                if (removedIds.Contains((int)(key >> 32))) incomingKeys.Add(key);
+            for (int i = 0; i < incomingKeys.Count; i++)
+                _incoming.Remove(incomingKeys[i]);
+
+            _pendingRefitCleans.RemoveWhere(key => removedIds.Contains((int)(key >> 32)));
+        }
+
         public void Clear()
         {
             _surfaces.Clear(); _byTarget.Clear(); _incoming.Clear(); _pendingRefitCleans.Clear();

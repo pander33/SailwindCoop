@@ -112,6 +112,9 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            foreach (var proto in _prototypes.Values)
+                if (proto != null && proto.Body != null)
+                    BoatCloneMaterials.ReleaseBeforeDestroy(proto.Body);
             _stockRigs.Clear();
             _prototypes.Clear();
             _vanillaHomePoses.Clear();

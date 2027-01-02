@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
 
                 // 1. Instantiate pristine hull body inside inactive prototype container.
                 protoBody = UnityEngine.Object.Instantiate(templateBody, container.transform);
+                BoatCloneMaterials.PreparePrototype(protoBody, templateBody);
                 protoBody.name = templateBody.name;
                 int bodyChildIdx = protoBody.transform.GetSiblingIndex();
 
@@ -288,6 +289,7 @@ namespace SailwindCoop.Sync
             catch (Exception ex)
             {
                 Plugin.Logger?.LogWarning("[BoatClone] Failed to capture pristine prototype for #" + prefabIndex + ": " + ex.Message);
+                BoatCloneMaterials.ReleaseBeforeDestroy(protoBody);
                 if (container != null)
                     UnityEngine.Object.Destroy(container);
             }

@@ -963,6 +963,7 @@ namespace SailwindCoop.Sync
             _ = cc;
             LeopardCompat.OnCloneRemoved(entry.SceneIndex);
             HouseDoorSync.Instance?.RemoveVessel((ushort)entry.SceneIndex, entry.VesselId);
+            DirtSync.Instance?.RemoveVessel(entry.Body, entry.Registered?.Keys);
             EvacuateAndDisembarkVessel(
                 (ushort)entry.SceneIndex,
                 entry.Body != null ? entry.Body.transform : null,
@@ -1016,6 +1017,7 @@ namespace SailwindCoop.Sync
             {
                 BoatColorsCompat.ReleaseClone(entry.Body);
                 entry.Body.SetActive(false);
+                BoatCloneMaterials.ReleaseBeforeDestroy(entry.Body);
                 UnityEngine.Object.Destroy(entry.Body);
             }
         }
@@ -1131,6 +1133,7 @@ namespace SailwindCoop.Sync
 
             _clones.Clear();
             RigRetryAfter.Clear();
+            RopeMaterialIsolationPatches.Clear();
             _nextOverflowChildSlot = OverflowChildSlotStart;
             PruneHorizonSwitcher(removedHorizons);
             // A clone may have occupied the original bollards until its destruction.

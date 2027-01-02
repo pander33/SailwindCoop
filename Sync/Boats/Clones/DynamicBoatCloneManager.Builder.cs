@@ -58,6 +58,7 @@ namespace SailwindCoop.Sync
                 if (clonedSaveable == null)
                     throw new InvalidOperationException("Prototype hull missing SaveableObject.");
                 ClearBoatPhysicsPaused(clonedSaveable);
+                BoatCloneMaterials.PrepareClone(clonedBody, null, fromPrototype: true);
                 BoatColorsCompat.CacheClone(clonedSaveable, proto.PrefabIndex, cloneSceneIndex);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
@@ -210,6 +211,7 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger?.LogError("[BoatClone] Failed to clone prototype=" + proto.PrefabIndex +
                     " into sceneIndex=" + cloneSceneIndex + ": " + ex);
+                BoatCloneMaterials.ReleaseBeforeDestroy(clonedBody);
                 if (clonedAnchorObj != null) UnityEngine.Object.Destroy(clonedAnchorObj);
                 if (clonedWalkColObj != null) UnityEngine.Object.Destroy(clonedWalkColObj);
                 if (clonedBody != null) UnityEngine.Object.Destroy(clonedBody);
@@ -377,6 +379,7 @@ namespace SailwindCoop.Sync
                 // A live template can be held by Showroom or BoatSync. Instantiate
                 // copies the disabled switcher and its public paused flag too.
                 ClearBoatPhysicsPaused(clonedSaveable);
+                BoatCloneMaterials.PrepareClone(clonedBody, templateBody, fromPrototype: false);
                 BoatColorsCompat.CacheClone(clonedSaveable, templatePrefabIndex, cloneSceneIndex);
                 clonedSaveable.sceneIndex = cloneSceneIndex;
                 clonedSaveable.extraSetting = false;
@@ -662,6 +665,7 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger?.LogError("[BoatClone] Failed to clone template=" + templatePrefabIndex +
                     " into sceneIndex=" + cloneSceneIndex + ": " + ex);
+                BoatCloneMaterials.ReleaseBeforeDestroy(clonedBody);
                 if (clonedAnchorObj != null) UnityEngine.Object.Destroy(clonedAnchorObj);
                 if (clonedWalkColObj != null) UnityEngine.Object.Destroy(clonedWalkColObj);
                 if (clonedBody != null) UnityEngine.Object.Destroy(clonedBody);

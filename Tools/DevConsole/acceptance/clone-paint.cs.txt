@@ -1,0 +1,54 @@
+// devrun.ps1 -File Tools/DevConsole/acceptance/clone-paint.cs.txt
+// Run at the title screen of a disposable prepare-acceptance-copies build.
+// Only the two temporary renderers below are painted.
+if (GameState.playing || !System.Text.RegularExpressions.Regex.IsMatch(Application.productName, "^Sw[0-9a-f]{5}[A-E]$") ||
+    System.IO.Path.GetFileName(Application.persistentDataPath) != Application.productName || !PrefabsDirectory.instance)
+    throw new InvalidOperationException("Requires an isolated acceptance copy at the title screen.");
+
+var helper = typeof(CoopBehaviour).Assembly.GetType("SailwindCoop.Sync.BoatClonePaint", true);
+void Call(string name, params object[] args) =>
+    helper.GetMethod(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, args);
+var root = new GameObject("ClonePaintTest");
+root.SetActive(false);
+var stock = new Material(Shader.Find("Standard"));
+var paint = new Material(stock);
+Material instance = null;
+GameObject copy = null;
+try
+{
+    var source = new GameObject("Template");
+    source.transform.SetParent(root.transform, false);
+    var renderer = source.AddComponent<MeshRenderer>();
+    renderer.sharedMaterial = stock;
+    var colors = source.AddComponent<BoatCustomColors>();
+    colors.trims = colors.upperHulls = colors.roofs = colors.masts = colors.mainHullsExtra = new MeshRenderer[0];
+    colors.mainHulls = new[] { renderer };
+    colors.paintedMainHullMat = paint;
+    root.SetActive(true);
+    colors.ApplyColor(1, 2);
+    var before = paint.color;
+    instance = renderer.material; // Force a private renderer material while slot 1 is painted.
+    if (instance == paint) throw new Exception("Renderer did not instantiate the paint.");
+
+    root.SetActive(false);
+    copy = UnityEngine.Object.Instantiate(source, root.transform);
+    Call("RestoreDefaults", copy, source);
+    Call("Isolate", copy);
+    root.SetActive(true);
+    var clone = copy.GetComponent<BoatCustomColors>();
+    clone.LoadColors(new[] { -1, 11, -1, -1, -1 });
+    if (clone.paintedMainHullMat == paint || paint.color != before ||
+        clone.mainHulls[0].sharedMaterial != clone.paintedMainHullMat)
+        throw new Exception("Paint leaked between hulls.");
+    clone.ApplyColor(1, -1);
+    if (clone.mainHulls[0].sharedMaterial != stock || renderer.sharedMaterial != instance)
+        throw new Exception("Reset inherited the template's render color or changed the template.");
+    return "PASS independent hull paint and stock reset after Renderer.material";
+}
+finally
+{
+    UnityEngine.Object.Destroy(root);
+    UnityEngine.Object.Destroy(instance);
+    UnityEngine.Object.Destroy(paint);
+    UnityEngine.Object.Destroy(stock);
+}

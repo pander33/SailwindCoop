@@ -566,6 +566,8 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.VoiceOpenMic.SettingChanged += OnCoopGuideSettingEvent;
             PatchHealth.Install("Charts", () => ChartPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Dirt textures", () => DirtPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Sail color lifecycle", () => SailColorLifecyclePatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Rope materials", () => RopeMaterialIsolationPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Shipyard refit", () => ShipyardRefitPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Wind orb carry", () => OrbCarryPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("House doors", () => HouseDoorPatches.Apply(_harmony), patchFault);

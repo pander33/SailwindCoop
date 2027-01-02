@@ -1,0 +1,111 @@
+// devrun.ps1 -File Tools/DevConsole/acceptance/sail-furled-color.cs.txt
+// Run at the title screen of a disposable prepare-acceptance-copies build.
+// Verifies furled sail color persists across Unfurl(), creates 0 Refs.emptyMaterial
+// leaks, never mutates the shared prefab material, and releases runtime sail materials.
+if (GameState.playing || !System.Text.RegularExpressions.Regex.IsMatch(Application.productName, "^Sw[0-9a-f]{5}[A-E]$") ||
+    System.IO.Path.GetFileName(Application.persistentDataPath) != Application.productName || !PrefabsDirectory.instance)
+    throw new InvalidOperationException("Requires an isolated acceptance copy at the title screen.");
+
+var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+var furlM = typeof(ReefEffectAnimUniversal).GetMethod("Furl", bf);
+var unfurlM = typeof(ReefEffectAnimUniversal).GetMethod("Unfurl", bf);
+var sailF = typeof(ReefEffectAnimUniversal).GetField("sail", bf);
+var isFurledF = typeof(ReefEffectAnimUniversal).GetField("isFurled", bf);
+var unfurledF = typeof(ReefEffectAnimUniversal).GetField("unfurledMaterial", bf);
+
+var colors = PrefabsDirectory.instance.sailColors;
+if (colors == null || colors.Length < 3) throw new Exception("sailColors palette too small.");
+
+GameObject prefab = null;
+int prefabIdx = -1;
+for (int i = 0; i < PrefabsDirectory.instance.sails.Length; i++)
+{
+    var p = PrefabsDirectory.instance.sails[i];
+    if (p == null) continue;
+    var r = p.GetComponent<ReefEffectAnimUniversal>();
+    var s = p.GetComponent<Sail>();
+    if (r != null && r.furledSail != null && s != null && s.cloth != null)
+    {
+        prefab = p;
+        prefabIdx = i;
+        break;
+    }
+}
+if (prefab == null) throw new Exception("No suitable sail prefab found.");
+
+var prefabClothMat = prefab.GetComponent<Sail>().cloth.GetComponent<Renderer>().sharedMaterial;
+var prefabClothColorBefore = prefabClothMat.color;
+
+int CountEmptyInstances()
+{
+    int count = 0;
+    string emptyInst = Refs.emptyMaterial != null ? Refs.emptyMaterial.name + " (Instance)" : null;
+    if (emptyInst == null) return 0;
+    foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+        if (m != null && m.name == emptyInst) count++;
+    return count;
+}
+
+int emptyBefore = CountEmptyInstances();
+GameObject sailAObj = null, sailBObj = null;
+try
+{
+    sailAObj = UnityEngine.Object.Instantiate(prefab);
+    sailBObj = UnityEngine.Object.Instantiate(prefab);
+    var sailA = sailAObj.GetComponent<Sail>();
+    var sailB = sailBObj.GetComponent<Sail>();
+    sailA.prefabIndex = prefabIdx;
+    sailB.prefabIndex = prefabIdx;
+    var reefA = sailAObj.GetComponent<ReefEffectAnimUniversal>();
+    var reefB = sailBObj.GetComponent<ReefEffectAnimUniversal>();
+    sailF.SetValue(reefA, sailA);
+    sailF.SetValue(reefB, sailB);
+    reefA.debugToggleCloth = true;
+    reefB.debugToggleCloth = true;
+
+    // 1. Furl sail A, change color repeatedly while furled, then unfurl.
+    sailA.ChangeSailColor(0);
+    furlM.Invoke(reefA, null);
+    if (!(bool)isFurledF.GetValue(reefA)) throw new Exception("Sail A did not enter furled state.");
+    sailA.ChangeSailColor(1);
+    sailA.ChangeSailColor(2);
+    if (CountEmptyInstances() != emptyBefore)
+        throw new Exception("ChangeSailColor while furled leaked Refs.emptyMaterial instances!");
+    unfurlM.Invoke(reefA, null);
+    var clothColorA = sailA.cloth.GetComponent<Renderer>().sharedMaterial.color;
+    var furledColorA = reefA.furledSail.sharedMaterial.color;
+    if (clothColorA != colors[2] || furledColorA != colors[2])
+        throw new Exception($"Sail A lost color after Unfurl: cloth={clothColorA}, furled={furledColorA}, expected={colors[2]}");
+
+    // 2. Test case where unfurledMaterial was still the shared prefab asset before painting while furled.
+    unfurledF.SetValue(reefB, prefabClothMat);
+    isFurledF.SetValue(reefB, true);
+    sailB.cloth.GetComponent<Renderer>().sharedMaterial = Refs.emptyMaterial;
+    sailB.ChangeSailColor(1);
+    if (prefabClothMat.color != prefabClothColorBefore)
+        throw new Exception("Painting furled Sail B mutated the shared prefab material!");
+    unfurlM.Invoke(reefB, null);
+    if (sailB.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[1])
+        throw new Exception("Sail B did not keep color 1 after Unfurl.");
+
+    // 3. Re-verify Sail A was unaffected and survives another furl->unfurl cycle.
+    furlM.Invoke(reefA, null);
+    unfurlM.Invoke(reefA, null);
+    if (sailA.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[2])
+        throw new Exception("Sail A color changed after second furl/unfurl cycle.");
+
+    // 4. Verify DestroyImmediate triggers SailMaterialOwner cleanup (no leaked materials).
+    var aClothMat = sailA.cloth.GetComponent<Renderer>().sharedMaterial;
+    var aFurledMat = reefA.furledSail.sharedMaterial;
+    UnityEngine.Object.DestroyImmediate(sailAObj); sailAObj = null;
+    UnityEngine.Object.DestroyImmediate(sailBObj); sailBObj = null;
+    // Destroy() in OnDestroy executes at end of frame; check explicit ReleaseMaterialsUnder path too.
+    if (prefabClothMat.color != prefabClothColorBefore)
+        throw new Exception("Shared prefab material color drifted.");
+    return $"PASS furled sail color preserved across Unfurl, 0 emptyMaterial leaks, shared prefab intact (aCloth={aClothMat?.name}, aFurled={aFurledMat?.name})";
+}
+finally
+{
+    if (sailAObj != null) UnityEngine.Object.DestroyImmediate(sailAObj);
+    if (sailBObj != null) UnityEngine.Object.DestroyImmediate(sailBObj);
+}

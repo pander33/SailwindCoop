@@ -1,0 +1,108 @@
+// devrun.ps1 -File Tools/DevConsole/acceptance/rope-materials.cs.txt
+// Run at the title screen of a disposable prepare-acceptance-copies build.
+// Verifies independent UV offsets for simultaneous GPButtonRopeWinch and
+// MooringRopeLengthAdjuster activity via MaterialPropertyBlock, and 0 pullMaterial
+// leaks from MooringRopeLengthAdjuster.Awake().
+if (GameState.playing || !System.Text.RegularExpressions.Regex.IsMatch(Application.productName, "^Sw[0-9a-f]{5}[A-E]$") ||
+    System.IO.Path.GetFileName(Application.persistentDataPath) != Application.productName)
+    throw new InvalidOperationException("Requires an isolated acceptance copy at the title screen.");
+
+var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+var bfs = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+
+// 1. Two GPButtonRopeWinch instances active simultaneously
+var allWinches = Resources.FindObjectsOfTypeAll<GPButtonRopeWinch>();
+GPButtonRopeWinch w1 = null, w2 = null;
+var ropeEffectF = typeof(GPButtonRopeWinch).GetField("ropeEffect", bf);
+var isClickedF = typeof(GoPointerButton).GetField("isClicked", bf);
+var updateMatM = typeof(GPButtonRopeWinch).GetMethod("UpdateMaterial", bf);
+
+foreach (var w in allWinches)
+{
+    if (w == null || !w.gameObject.scene.IsValid() || w.rope == null) continue;
+    var lr = ropeEffectF.GetValue(w) as LineRenderer;
+    if (lr == null || lr.sharedMaterial == null) continue;
+    if (w1 == null) w1 = w;
+    else if (lr != (ropeEffectF.GetValue(w1) as LineRenderer)) { w2 = w; break; }
+}
+if (w1 == null || w2 == null) throw new Exception("Could not find two live GPButtonRopeWinch instances.");
+
+var lr1 = ropeEffectF.GetValue(w1) as LineRenderer;
+var lr2 = ropeEffectF.GetValue(w2) as LineRenderer;
+float origLen1 = w1.rope.currentLength, origLen2 = w2.rope.currentLength;
+bool origClick1 = (bool)isClickedF.GetValue(w1), origClick2 = (bool)isClickedF.GetValue(w2);
+var sharedBefore1 = lr1.sharedMaterial;
+var sharedBefore2 = lr2.sharedMaterial;
+try
+{
+    w1.rope.currentLength = 1.2f;
+    w2.rope.currentLength = 3.45f;
+    isClickedF.SetValue(w1, true);
+    isClickedF.SetValue(w2, true);
+    updateMatM.Invoke(w1, null);
+    updateMatM.Invoke(w2, null);
+
+    var b1 = new MaterialPropertyBlock();
+    var b2 = new MaterialPropertyBlock();
+    lr1.GetPropertyBlock(b1);
+    lr2.GetPropertyBlock(b2);
+    float off1 = b1.GetVector("_MainTex_ST").z;
+    float off2 = b2.GetVector("_MainTex_ST").z;
+    if (Mathf.Abs(off1 - 12f) > 0.01f || Mathf.Abs(off2 - 34.5f) > 0.01f)
+        throw new Exception($"Winch UV offsets interfered: off1={off1}, off2={off2}");
+    if (lr1.sharedMaterial != sharedBefore1 || lr2.sharedMaterial != sharedBefore2)
+        throw new Exception("Winch switched sharedMaterial instead of using MaterialPropertyBlock.");
+
+    // Release and confirm property block clears
+    isClickedF.SetValue(w1, false);
+    isClickedF.SetValue(w2, false);
+    updateMatM.Invoke(w1, null);
+    updateMatM.Invoke(w2, null);
+    lr1.GetPropertyBlock(b1);
+    if (!b1.isEmpty) throw new Exception("Winch property block was not cleared on release.");
+}
+finally
+{
+    w1.rope.currentLength = origLen1;
+    w2.rope.currentLength = origLen2;
+    isClickedF.SetValue(w1, origClick1);
+    isClickedF.SetValue(w2, origClick2);
+    updateMatM.Invoke(w1, null);
+    updateMatM.Invoke(w2, null);
+}
+
+// 2. MooringRopeLengthAdjuster static pullMaterial stability & OnPickup sharedMaterial isolation
+var adjDefF = typeof(MooringRopeLengthAdjuster).GetField("defaultMaterial", bfs);
+var adjPullF = typeof(MooringRopeLengthAdjuster).GetField("pullMaterial", bfs);
+var adjDefBefore = adjDefF.GetValue(null) as Material;
+var adjPullBefore = adjPullF.GetValue(null) as Material;
+if (adjDefBefore == null || adjPullBefore == null || adjDefBefore == adjPullBefore)
+    throw new Exception($"Invalid adjuster static materials: default={adjDefBefore}, pull={adjPullBefore}");
+
+MooringRopeLengthAdjuster sampleAdj = null;
+var ropeEffectLineF = typeof(RopeEffect).GetField("lineRenderer", bf);
+foreach (var a in Resources.FindObjectsOfTypeAll<MooringRopeLengthAdjuster>())
+{
+    if (a == null || !a.gameObject.scene.IsValid() || !a.gameObject.activeInHierarchy ||
+        a.mooringRope == null || a.boatAttachment == null) continue;
+    var re = a.GetComponent<RopeEffect>();
+    if (re != null && ropeEffectLineF.GetValue(re) != null) { sampleAdj = a; break; }
+}
+if (sampleAdj == null) throw new Exception("No active MooringRopeLengthAdjuster with initialized RopeEffect found.");
+
+var awakeM = typeof(MooringRopeLengthAdjuster).GetMethod("Awake", bf);
+awakeM.Invoke(sampleAdj, null);
+var adjPullAfter = adjPullF.GetValue(null) as Material;
+if (adjPullAfter != adjPullBefore)
+    throw new Exception("MooringRopeLengthAdjuster.Awake replaced static pullMaterial (leak regression)!");
+
+var adjLr = sampleAdj.GetComponent<LineRenderer>();
+sampleAdj.OnPickup();
+if (adjLr.sharedMaterial != adjDefBefore)
+    throw new Exception("MooringRopeLengthAdjuster.OnPickup left LineRenderer on shared pullMaterial!");
+
+// Restore adjuster visual cleanly
+var resetMethod = typeof(MooringSync).GetMethod("ResetAdjusterVisual", bfs);
+resetMethod.Invoke(null, new object[] { sampleAdj });
+
+return "PASS independent winch UV property blocks, adjuster Awake non-leak, adjuster OnPickup/ResetAdjusterVisual isolation";

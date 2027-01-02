@@ -580,7 +580,11 @@ namespace SailwindCoop.Sync
             ItemComponents.Set(adjuster, "returnSequencePlaying", false);
             var material = typeof(MooringRopeLengthAdjuster).GetField("defaultMaterial", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as Material;
             var lr = adjuster.GetComponent<LineRenderer>();
-            if (material != null && lr != null) lr.sharedMaterial = material;
+            if (lr != null)
+            {
+                if (material != null) lr.sharedMaterial = material;
+                RopeMaterialIsolationPatches.ClearRendererOverride(lr);
+            }
         }
         internal bool HasAnotherRopeHolder(PickupableBoatMooringRope rope)
         {

@@ -9,6 +9,7 @@ namespace SailwindCoop.Sync
     internal static class DirtPatches
     {
         private struct Stroke { internal bool Active; internal bool Color; }
+        private struct CleanableStartState { internal BoatCloneDirt Owner; internal Material[] PreservedExtraSlots; }
         private static readonly AccessTools.FieldRef<Cleaner, ShipItem> CleanerItemRef = InitFieldRef<ShipItem>("item");
         private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerStaticBroomRef = InitFieldRef<Renderer>("staticBroom");
         private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerSkinnedBroomRef = InitFieldRef<Renderer>("skinnedBroom");
@@ -35,6 +36,8 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(MasterPainter), "PaintObject", new[] { typeof(CleanableObject), typeof(Vector2), typeof(Texture) }, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreStroke)), postfix: Callback(nameof(PostStroke))));
             hooks.Install(typeof(MasterPainter), "ApplyCoat", new[] { typeof(CleanableObject), typeof(Texture), typeof(float) }, m => harmony.Patch(m, prefix: Callback(nameof(PreCoat))));
+            hooks.Install(typeof(CleanableObject), "Start", Type.EmptyTypes, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreCleanableStart)), postfix: Callback(nameof(PostCleanableStart))));
             hooks.Install(typeof(CleanableObject), "ApplyNewDirtTexture", new[] { typeof(Texture) }, m => harmony.Patch(m, postfix: Callback(nameof(PostTexture))));
             hooks.Install(typeof(CleanableObject), "CleanFully", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreClean))));
             PatchHealth.Report("Dirt textures", hooks);
@@ -150,6 +153,25 @@ namespace SailwindCoop.Sync
         private static bool PreCoat(CleanableObject paintedObject)
             => PatchGuard.Prefix(() => !(DirtSync.Instance?.IsClient == true && GameState.playing && !GameState.currentlyLoading &&
                 !InteractionContext.Suppressed && DirtSync.Registered(paintedObject)), Report);
+        private static void PreCleanableStart(CleanableObject __instance, out CleanableStartState __state)
+        {
+            __state = default(CleanableStartState);
+            try
+            {
+                if (__instance == null) return;
+                var owner = __instance.GetComponentInParent<BoatCloneDirt>();
+                if (owner == null) return;
+                owner.PrepareBeforeCleanableStart(__instance, out var preserved);
+                __state = new CleanableStartState { Owner = owner, PreservedExtraSlots = preserved };
+            }
+            catch (Exception e) { Report(e); }
+        }
+        private static void PostCleanableStart(CleanableObject __instance, CleanableStartState __state)
+        {
+            if (__state.Owner == null || __instance == null) return;
+            try { __state.Owner.FinishAfterCleanableStart(__instance, __state.PreservedExtraSlots); }
+            catch (Exception e) { Report(e); }
+        }
         private static void PostTexture(CleanableObject __instance) => PatchGuard.Run(() => DirtSync.Instance?.TextureChanged(__instance), Report);
         private static bool PreClean(CleanableObject __instance) => PatchGuard.Prefix(() => !(DirtSync.Instance?.CleanFully(__instance) ?? false), Report);
     }
