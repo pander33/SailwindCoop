@@ -50,6 +50,8 @@ internal sealed class SaveablePrefab : NativeObject { public int prefabIndex; }
 internal sealed class PrefabsDirectory : NativeObject
 {
     internal static PrefabsDirectory instance;
+    internal bool CurrentScene = true;
+    internal bool IsInActiveScene() => CurrentScene;
     internal GameObject[] directory = new GameObject[900];
     internal ShipItem[] shipItems = new ShipItem[900];
 }
@@ -280,6 +282,51 @@ internal static class Program
                 started.directory[10]==vanilla&&started.shipItems[10]==vanilla.Item&&
                 !SharedPrefabRegistry.HasLegacyBindings(mod)&&SharedPrefabRegistry.ImportedLegacyMaps(new[]{930,10}).Length==0&&
                 Map("fixture.reclaimed",Item("Reclaimed",930))!=0;
+        });
+        Check("early prefix survives resize and reload without replaying aliases, native or conflicting slots",()=>{
+            var d=new PrefabsDirectory();
+            PrefabsDirectory.instance=null;
+            Action<object,PrefabsDirectory> patch=(other,instance)=>{};
+            const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
+            var hooks=typeof(PrefabsDirectoryPatches);
+            object Observe(Delegate method, params object[] values)
+            {
+                object[] args={method.Method,values,null};
+                hooks.GetMethod("OnModPrefabPatchPrefix",flags).Invoke(null,args);
+                return args[2];
+            }
+            Action<object> untyped=other=>{};
+            if(Observe(untyped,d)!=null)return false;
+            var state=Observe(patch,new PrefabsDirectory(),d);
+            if(state==null)return false;
+            Array.Resize(ref d.directory,950);
+            var early=d.directory[944]=Item("Early",944);
+            var error=new InvalidOperationException();
+            PrefabsDirectory.instance=new PrefabsDirectory { CurrentScene=false };
+            if(hooks.GetMethod("OnModPrefabPatchFinalizer",flags).Invoke(null,new[]{patch.Method,state,error})!=error||
+                Observe(untyped,d)!=null||
+                PrefabsDirectoryPatches.ObservedOwner(944,early)!="")return false;
+            d.directory[945]=early;
+            d.directory[946]=Item("Managed",946);
+            d.directory[947]=Item("Destroyed",947);
+            d.directory[948]=Item("Conflict",948);
+            d.directory[949]=Item("Occupied",949);
+            d.directory[10]=Item("Native",10);
+            PrefabsDirectory.instance=d;
+            Complete(d,Begin(d));
+            d.shipItems[948]=new ShipItem();
+            SailwindCoop.WorldServer.VanillaItemCatalog.Items[10]=new object();
+            try { PrefabsDirectoryPatches.CaptureThirdPartyPrefabsBeforeSceneReload(d); }
+            finally { SailwindCoop.WorldServer.VanillaItemCatalog.Items.Remove(10); }
+            d.directory[947].Destroyed=true;
+            if(!SharedPrefabRegistry.ReserveWorldContent("fixture.managed",new[]{946}))return false;
+            var fresh=PrefabsDirectory.instance=new PrefabsDirectory { directory=new GameObject[950] };
+            var replacement=fresh.directory[949]=Item("Replacement",949);
+            Complete(fresh,Begin(fresh));
+            return fresh.directory[944]==early&&fresh.shipItems[944]==early.Item&&
+                PrefabsDirectoryPatches.ObservedOwner(944,early)==""&&fresh.directory[10]==null&&
+                fresh.directory[945]==null&&fresh.directory[946]==null&&fresh.directory[947]==null&&
+                fresh.directory[948]==null&&fresh.directory[949]==replacement;
         });
         Check("scene reload rebinds alive templates into recreated PrefabsDirectory and refuses corrupted ones",()=>{
             var a=Item("KeepA",940); var b=Item("KeepB",941);

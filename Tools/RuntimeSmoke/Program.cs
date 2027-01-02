@@ -332,6 +332,7 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         Test("Client saved item prefab attribution and inventory digest", VerifyPrefabInventory);
+        Test("Prefab inventory TestUnknownPatchMaskAndEarlyStart", TestUnknownPatchMaskAndEarlyStart);
         Test("Canonical saved item prefab aliases preserve title and gameplay admission", VerifyCanonicalPrefabAliases);
         if (args.Contains("--boat-slots-only"))
         {

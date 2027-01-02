@@ -57,6 +57,8 @@ namespace SailwindCoop.Sync
             if (!string.IsNullOrWhiteSpace(registered)) return registered.Trim();
             var componentOwner = SingleOwner(components);
             if (!string.IsNullOrEmpty(componentOwner)) return componentOwner;
+            // Only a missing observation (null) permits guessing from the remaining patches.
+            if (observed != null && string.IsNullOrWhiteSpace(observed)) return "";
             if (!IsIgnoredOwner(observed))
                 return observed.Trim();
             return SingleOwner(patches);

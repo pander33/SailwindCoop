@@ -6,6 +6,7 @@ using BepInEx.Bootstrap;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace SailwindCoop.Sync
 {
@@ -36,6 +37,12 @@ namespace SailwindCoop.Sync
 
         internal static bool Ready => SharedPrefabRegistry.IsReady(PrefabsDirectory.instance) &&
             PrefabsDirectory.instance.directory.Length > 1;
+
+        internal static bool IsInActiveScene(this PrefabsDirectory directory)
+        {
+            var scene = directory.gameObject.scene;
+            return scene.IsValid() && scene.isLoaded && scene == SceneManager.GetActiveScene();
+        }
 
         private static bool TryFindPlugin(string guid, out string canonicalGuid, out BepInEx.PluginInfo info)
         {
@@ -98,12 +105,13 @@ namespace SailwindCoop.Sync
                 var item = prefab.GetComponent<ShipItem>();
                 var saved = prefab.GetComponent<SaveablePrefab>();
                 if (item == null || saved == null || PrefabInventoryBuilder.IsCanonicalAlias(slots, id, saved.prefabIndex)) continue;
+                // Preserve both missing (null) and ambiguous ("") observations through owner selection.
+                string observed = PrefabsDirectoryPatches.ObservedOwner(id, prefab);
                 string owner = PrefabInventoryBuilder.Owner(
                     SharedPrefabRegistry.BoundOwner(id, prefab),
                     PluginOwners(prefab.GetComponentsInChildren<Component>(true)
                         .Where(c => c != null).Select(c => c.GetType().Assembly)),
-                    patches,
-                    PrefabsDirectoryPatches.ObservedOwner(id, prefab));
+                    patches, observed);
                 rows.Add(new PrefabInventoryBuilder.Row
                 {
                     Slot = id, SavedId = saved.prefabIndex, Component = item.GetType().FullName,

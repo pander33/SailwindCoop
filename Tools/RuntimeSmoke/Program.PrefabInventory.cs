@@ -159,7 +159,7 @@ internal static partial class Program
         dir[803] = outerPost;
         state.EndFrame(outerFrame, "Outer.StartPostfix", dir, isVanilla);
 
-        Assert(state.ObservedOwner(53, vanilla) == "", "vanilla slot is ignored");
+        Assert(state.ObservedOwner(53, vanilla) == null, "vanilla slot is ignored");
         Assert(state.ObservedOwner(801, outerPre) == "com.mod.outer", "outer pre-nested slot keeps outer owner");
         Assert(state.ObservedOwner(802, innerItem) == "com.mod.inner", "nested inner slot is not overwritten by outer finalizer");
         Assert(state.ObservedOwner(803, outerPost) == "com.mod.outer", "outer post-nested slot gets outer owner");
@@ -198,7 +198,7 @@ internal static partial class Program
 
         // Destroyed Unity-style templates must never match ObservedOwner (including null == destroyed).
         outerPre.Alive = false;
-        Assert(state.ObservedOwner(801, outerPre) == "" && state.ObservedOwner(801, null) == "",
+        Assert(state.ObservedOwner(801, outerPre) == null && state.ObservedOwner(801, null) == null,
             "destroyed or null template never matches ObservedOwner");
 
         // Scene-reload restore records surviving owner cleanly.
@@ -206,6 +206,94 @@ internal static partial class Program
         state.SetObservedOwner(806, restored, "com.raddude.betterfishing");
         Assert(state.ObservedOwner(806, restored) == "com.raddude.betterfishing",
             "SetObservedOwner restores surviving prefab attribution");
+    }
+
+    private sealed class FakePrefabDirectory
+    {
+        internal FakeTemplate[] Slots = new FakeTemplate[3];
+    }
+
+    private static void TestUnknownPatchMaskAndEarlyStart()
+    {
+        var state = new PrefabPatchObserverState<string, FakeTemplate>(t => t != null && t.Alive, null);
+        Assert(state.MethodOwner("missing") == null, "unregistered methods have no owner record");
+        foreach (string unknown in new[] { "", "  ", null, "B" })
+        {
+            foreach (bool unknownFirst in new[] { true, false })
+            {
+                string method = "Populate" + unknownFirst + ":" + (unknown ?? "null");
+                Assert(state.RegisterMethodOwner(method, unknownFirst ? unknown : "A") &&
+                    !state.RegisterMethodOwner(method, unknownFirst ? "A" : unknown) &&
+                    !state.RegisterMethodOwner(method, "A") && state.MethodOwner(method) == "",
+                    "a shared method stays ambiguous regardless of registration order");
+            }
+        }
+        state.RegisterMethodOwner("Start", "A");
+        state.RegisterMethodOwner("Start", " a ");
+        Assert(state.MethodOwner("Start") == "A", "case-only duplicates preserve the original GUID");
+        var current = new FakePrefabDirectory();
+        var stale = new FakePrefabDirectory();
+        Action<object, FakePrefabDirectory> typed = (other, directory) => { };
+        Action<object> untyped = other => { };
+        FakePrefabDirectory Resolve(Delegate patch, FakePrefabDirectory singleton, params object[] args) =>
+            PrefabPatchObserverState<string, FakeTemplate>.ResolveDirectory(patch.Method, args, singleton,
+                candidate => ReferenceEquals(candidate, current));
+        Assert(Resolve(untyped, null, current) == null && Resolve(untyped, stale, current) == null &&
+            Resolve(untyped, current, stale) == current && Resolve(typed, current, stale, null) == null &&
+            Resolve(typed, stale, stale, current) == current,
+            "only a declared directory argument or a live matching singleton may supply the baseline");
+        var early = Resolve(typed, null, stale, current);
+        Assert(early == current, "Start prefix before singleton assignment uses the declared argument");
+        var outer = state.BeginFrame(early.Slots, true, null, early);
+        early.Slots[1] = new FakeTemplate();
+        state.RegisterMethodOwner("Populate", " ");
+        var inner = state.BeginFrame(early.Slots, true, null, early);
+        Array.Resize(ref early.Slots, 5);
+        early.Slots[3] = new FakeTemplate();
+        var slots = ((FakePrefabDirectory)inner.Directory).Slots;
+        state.EndFrame(inner, "Populate", slots, null);
+        state.EndFrame(outer, "Start", ((FakePrefabDirectory)outer.Directory).Slots, null);
+        var patches = new[] { "A" };
+        string observed = state.ObservedOwner(3, slots[3]);
+        Assert(state.ObservedOwner(1, slots[1]) == "A" && observed == "" &&
+            PrefabInventoryBuilder.Owner(null, null, patches, observed) == "" &&
+            PrefabInventoryBuilder.Owner(null, null, patches, state.ObservedOwner(3, new FakeTemplate())) == "A",
+            "unknown nested writes mask only the exact slot and template even with one remaining patch owner");
+        Assert(PrefabInventoryBuilder.Owner("API", new[] { "C" }, patches, observed) == "API" &&
+            PrefabInventoryBuilder.Owner(null, new[] { "C" }, patches, observed) == "C",
+            "exact binding and unambiguous component take precedence over a masked write");
+
+        var failed = state.BeginFrame(slots, true, null);
+        state.MarkActiveFramesAmbiguous();
+        slots[2] = new FakeTemplate();
+        state.EndFrame(failed, "Start", slots, null);
+        Assert(state.ObservedOwner(2, slots[2]) == "", "failed nested detour cannot give a slot to the outer patch");
+        var enclosing = state.BeginFrame(slots, true, null);
+        var throwing = state.BeginFrame(slots, true, null);
+        slots[4] = new FakeTemplate();
+        try { state.EndFrame(throwing, "Populate", slots, _ => throw new InvalidOperationException()); }
+        catch (InvalidOperationException) { }
+        state.EndFrame(enclosing, "Start", slots, null);
+        Assert(state.ObservedOwner(4, slots[4]) == "", "failed observation masks the enclosing writer");
+        var next = state.BeginFrame(slots, true, null);
+        slots[4] = new FakeTemplate();
+        state.EndFrame(next, "Start", slots, null);
+        Assert(state.ObservedOwner(4, slots[4]) == "A" && !throwing.Baseline.ContainsKey(4),
+            "a throwing frame is removed and cannot participate in subsequent observations");
+
+        var reloaded = new PrefabPatchObserverState<string, FakeTemplate>(t => t != null && t.Alive, null);
+        reloaded.SetObservedOwner(3, slots[3], observed);
+        slots[2] = slots[3];
+        var plan = System.Reflection.Assembly.LoadFrom(ItemReliabilityTests.PluginPath())
+            .GetType("SailwindCoop.Sync.PrefabsDirectoryPatches", true)
+            .GetMethod("PlanThirdPartyRestore", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var restored = (int[])plan.Invoke(null, new object[] {
+            new[] { 1, 2, 3, 4 },
+            (Func<int, bool>)(id => !PrefabInventoryBuilder.IsCanonicalAlias(slots, id, id == 2 ? 3 : id)),
+            (Func<int, bool>)(id => id == 1), (Func<int, bool>)(id => id != 4)
+        });
+        Assert(restored.SequenceEqual(new[] { 3 }) && reloaded.ObservedOwner(3, slots[3]) == "",
+            "reload preserves the ambiguous item and excludes managed, alias and occupied slots");
     }
 
     private static void VerifyPrefabsDirectoryObserverWiring()
@@ -217,7 +305,8 @@ internal static partial class Program
                 .Select(i => ((MethodReference)i.Operand).Name).ToList();
 
         var apply = patches.Methods.Single(m => m.Name == "Apply");
-        Assert(CallNames(apply).Contains("add_sceneLoaded"),
+        Assert(CallNames(apply).Contains("add_sceneLoaded") && CallNames(apply).Contains("AttachPrefabPatchObservers") &&
+            CallNames(patches.Methods.Single(m => m.Name == "OnSceneLoaded")).Contains("AttachPrefabPatchObservers"),
             "PrefabsDirectoryPatches.Apply must subscribe SceneManager.sceneLoaded to attach observers before Start");
 
         var attach = patches.Methods.Single(m => m.Name == "AttachPrefabPatchObservers");
@@ -230,7 +319,12 @@ internal static partial class Program
 
         var prefix = patches.Methods.Single(m => m.Name == "OnModPrefabPatchPrefix");
         var finalizer = patches.Methods.Single(m => m.Name == "OnModPrefabPatchFinalizer");
-        Assert(CallNames(prefix).Contains("BeginFrame") && CallNames(finalizer).Contains("EndFrame"),
+        Assert(CallNames(prefix).Contains("BeginFrame") && CallNames(prefix).Contains("ResolveDirectory") &&
+            CallNames(finalizer).Contains("EndFrame") && finalizer.ReturnType.FullName == "System.Exception" &&
+            !finalizer.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "instance"),
             "observer prefix/finalizer must delegate frame/null-baseline/nesting tracking to PrefabPatchObserverState");
+        var capture = patches.Methods.Single(m => m.Name == "CaptureThirdPartyPrefabsBeforeSceneReload");
+        Assert(!patches.Fields.Any(f => f.Name == "NativeSlots") && CallNames(capture).Contains("get_Items") &&
+            CallNames(capture).Contains("IsManagedIndex"), "early Start writes are filtered by catalog and managed IDs");
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 
 namespace SailwindCoop.Sync
 {
@@ -16,10 +17,13 @@ namespace SailwindCoop.Sync
         internal sealed class Frame
         {
             internal readonly Dictionary<int, TTemplate> Baseline;
+            internal readonly object Directory;
+            internal bool Ambiguous;
 
-            internal Frame(Dictionary<int, TTemplate> baseline)
+            internal Frame(Dictionary<int, TTemplate> baseline, object directory)
             {
                 Baseline = baseline;
+                Directory = directory;
             }
         }
 
@@ -53,8 +57,8 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal bool RegisterMethodOwner(TMethod method, string ownerGuid)
         {
-            if (method == null || string.IsNullOrWhiteSpace(ownerGuid)) return false;
-            string trimmed = ownerGuid.Trim();
+            if (method == null) return false;
+            string trimmed = ownerGuid?.Trim() ?? "";
             if (_methodOwners.TryGetValue(method, out string existing))
             {
                 if (!string.IsNullOrEmpty(existing) &&
@@ -68,27 +72,23 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal void UnregisterMethodOwner(TMethod method)
-        {
-            if (method != null) _methodOwners.Remove(method);
-        }
-
         internal string MethodOwner(TMethod method) =>
-            method != null && _methodOwners.TryGetValue(method, out string owner) ? owner : "";
+            method != null && _methodOwners.TryGetValue(method, out string owner) ? owner : null;
 
+        // null = no observation for this template; "" = an observed write with no reliable owner.
         internal string ObservedOwner(int id, TTemplate template)
         {
-            if (!_isAlive(template)) return "";
+            if (!_isAlive(template)) return null;
             return _observedSlotOwners.TryGetValue(id, out var row) &&
                    _isAlive(row.Template) &&
                    _sameTemplate(row.Template, template)
                 ? row.OwnerGuid
-                : "";
+                : null;
         }
 
         internal void SetObservedOwner(int id, TTemplate template, string ownerGuid)
         {
-            if (id <= 0 || id > ushort.MaxValue || !_isAlive(template) || string.IsNullOrWhiteSpace(ownerGuid))
+            if (id <= 0 || id > ushort.MaxValue || !_isAlive(template) || ownerGuid == null)
                 return;
             _observedSlotOwners[id] = new ObservedSlotOwner
             {
@@ -97,12 +97,32 @@ namespace SailwindCoop.Sync
             };
         }
 
+        // A runtime value in an object/state parameter is not evidence of a directory argument.
+        internal static TDirectory ResolveDirectory<TDirectory>(MethodBase method, object[] args,
+            TDirectory singleton, Func<TDirectory, bool> isCurrent) where TDirectory : class
+        {
+            var parameters = method.GetParameters();
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var type = parameters[i].ParameterType;
+                if ((type.IsByRef ? type.GetElementType() : type) != typeof(TDirectory)) continue;
+                return !parameters[i].IsOut && args != null && i < args.Length ? args[i] as TDirectory : null;
+            }
+            return isCurrent(singleton) ? singleton : null;
+        }
+
+        internal void MarkActiveFramesAmbiguous()
+        {
+            foreach (var active in _activeFrames) active.Ambiguous = true;
+        }
+
         /// <summary>
         /// Captures the pre-patch non-vanilla slot baseline and pushes an active frame.
         /// When <paramref name="directoryPresent"/> is <c>false</c>, returns <c>null</c> without
         /// pushing a frame so <see cref="EndFrame"/> will not assume an empty baseline.
         /// </summary>
-        internal Frame BeginFrame(TTemplate[] directory, bool directoryPresent, Func<int, bool> isVanilla)
+        internal Frame BeginFrame(TTemplate[] directory, bool directoryPresent, Func<int, bool> isVanilla,
+            object instance = null)
         {
             if (!directoryPresent) return null;
             var baseline = new Dictionary<int, TTemplate>();
@@ -115,7 +135,7 @@ namespace SailwindCoop.Sync
                     if (_isAlive(template)) baseline[i] = template;
                 }
             }
-            var frame = new Frame(baseline);
+            var frame = new Frame(baseline, instance);
             _activeFrames.Add(frame);
             return frame;
         }
@@ -125,9 +145,12 @@ namespace SailwindCoop.Sync
             if (frame == null) return;
             try
             {
-                if (directory == null) return;
-                string ownerGuid = MethodOwner(method);
-                bool hasOwner = !string.IsNullOrEmpty(ownerGuid);
+                if (directory == null)
+                {
+                    MarkActiveFramesAmbiguous();
+                    return;
+                }
+                string ownerGuid = frame.Ambiguous ? "" : MethodOwner(method) ?? "";
                 for (int i = 1; i < directory.Length && i <= ushort.MaxValue; i++)
                 {
                     if (isVanilla != null && isVanilla(i)) continue;
@@ -138,28 +161,20 @@ namespace SailwindCoop.Sync
                         _sameTemplate(prev, template))
                         continue;
 
-                    if (hasOwner)
-                    {
-                        _observedSlotOwners[i] = new ObservedSlotOwner
-                        {
-                            OwnerGuid = ownerGuid,
-                            Template = template,
-                        };
-                    }
-                    else
-                    {
-                        // Written by a shared/ambiguous patch method: clear any stale attribution
-                        // and hide the slot from enclosing frames so outer patches do not claim it.
-                        _observedSlotOwners.Remove(i);
-                    }
+                    SetObservedOwner(i, template, ownerGuid);
 
                     for (int f = 0; f < _activeFrames.Count; f++)
                     {
                         var active = _activeFrames[f];
-                        if (!ReferenceEquals(active, frame))
+                        if (!ReferenceEquals(active, frame) && ReferenceEquals(active.Directory, frame.Directory))
                             active.Baseline[i] = template;
                     }
                 }
+            }
+            catch
+            {
+                MarkActiveFramesAmbiguous();
+                throw;
             }
             finally
             {
