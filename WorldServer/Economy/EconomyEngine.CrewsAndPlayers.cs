@@ -1771,6 +1771,16 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.ItemCommitted:
                     ApplyItem(WorldDatabase.ReadItem(br, 7));
                     break;
+                case CrewMutationSubOp.ItemCommittedCartV1:
+                {
+                    var item = WorldDatabase.ReadItem(br, 7);
+                    if (!_db.IsDurableCommandWorld || WorldServerHost.CargoCarrierIndex(item) < 0 ||
+                        stream.Length - stream.Position != 16)
+                        throw new InvalidDataException("Invalid committed cart placement or owner length.");
+                    item.CargoCarrierOwnerPlayerId = new Guid(br.ReadBytes(16));
+                    ApplyItem(item, cartOwnerRecorded: true);
+                    break;
+                }
                 case CrewMutationSubOp.AdminItemMove:
                     ApplyAdminItemMove(br);
                     break;
@@ -1850,6 +1860,25 @@ namespace SailwindCoop.WorldServer
             {
                 if (item == null || !_db.AllowsPrefab(item.PrefabIndex))
                     throw new InvalidDataException("Cannot journal an unknown world item prefab.");
+                if (item.ItemId == 0) throw new InvalidDataException("Invalid journaled item.");
+                if (WorldServerHost.CargoCarrierIndex(item) >= 0)
+                {
+                    // The first WST8 reader already rejected unknown CrewMutation sub-ops.
+                    // Earlier layouts have no such guarantee. Never downgrade a cart to 57.
+                    if (!_db.IsDurableCommandWorld || _wal?.CanWriteDurableCommands != true)
+                        throw new InvalidOperationException("Committing a cart requires a verified writable WST8 world.");
+                    CommitCrewMutation(Guid.Empty, CrewMutationSubOp.ItemCommittedCartV1, nowUtcMs, w =>
+                    {
+                        WorldDatabase.WriteItem(w, item, 7);
+                        w.Write(item.CargoCarrierOwnerPlayerId.ToByteArray());
+                    }, () => ApplyItem(item, cartOwnerRecorded: true));
+                    return;
+                }
+                if (item.CargoCarrierOwnerPlayerId != Guid.Empty)
+                {
+                    item = item.Clone();
+                    item.CargoCarrierOwnerPlayerId = Guid.Empty;
+                }
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.ItemCommitted, nowUtcMs,
                     w => WorldDatabase.WriteItem(w, item, 7), () => ApplyItem(item));
             }
@@ -1858,6 +1887,12 @@ namespace SailwindCoop.WorldServer
         private void ApplyItem(ItemRecord item, bool cartOwnerRecorded = false)
         {
             if (item.ItemId == 0) throw new InvalidDataException("Invalid journaled item.");
+            // Only historical cart facts may infer a personal owner. Recorded zero is authoritative.
+            if (WorldServerHost.CargoCarrierIndex(item) < 0)
+                item.CargoCarrierOwnerPlayerId = Guid.Empty;
+            else if (_replayingWal && !cartOwnerRecorded && item.CargoCarrierOwnerPlayerId == Guid.Empty &&
+                item.AccessMode == ItemAccessMode.Personal)
+                item.CargoCarrierOwnerPlayerId = item.OwnerPlayerId;
             _db.Items[item.ItemId] = item;
             if (item.ItemId < 0x80000000u && item.ItemId >= _db.NextItemId) _db.NextItemId = item.ItemId + 1u;
             if (!_replayingWal) return;
@@ -1868,18 +1903,6 @@ namespace SailwindCoop.WorldServer
             if (item.Placement == ItemPlacementKind.PlayerBelt && _db.Players.TryGetValue(item.HolderPlayerId, out var holder) &&
                 item.SlotKey < holder.BeltItemIds.Length)
                 RestoreBeltSlot(item, holder);
-            if (WorldServerHost.CargoCarrierIndex(item) >= 0)
-            {
-                // Old facts had no cart owner; keep their documented personal-owner migration.
-                // An owner explicitly recorded by newer facts, including empty, is authoritative.
-                if (!cartOwnerRecorded && item.CargoCarrierOwnerPlayerId == Guid.Empty &&
-                    item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != Guid.Empty)
-                    item.CargoCarrierOwnerPlayerId = item.OwnerPlayerId;
-            }
-            else
-            {
-                item.CargoCarrierOwnerPlayerId = Guid.Empty;
-            }
         }
 
         internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)

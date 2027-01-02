@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using SailwindCoop.Net;
 using SailwindCoop.Server.Contracts;
 using SailwindCoop.Sync;
@@ -1239,6 +1240,168 @@ internal static partial class Program
                 Check(h);
             }, Check);
         }
+    }
+
+    private static void TestCommittedCartWalBeforeCheckpoint(string root)
+    {
+        const long now = 1800000000000;
+        string dir = Path.Combine(root, "committed-cart");
+        var db = WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
+        db.InitializeDurableCommandWorld(DurableWorldFeatures.None);
+        Guid player = Guid.NewGuid(), depositor = Guid.NewGuid();
+        var actor = db.GetOrCreatePlayerWithOptions(player, "Buyer", "", false, true);
+        actor.Currencies[0] = 100;
+        db.GetOrCreatePlayerWithOptions(depositor, "Guest", "", false, true);
+        ItemRecord Row(uint id, ItemAccessMode mode = ItemAccessMode.Public) => new ItemRecord
+        {
+            ItemId = id, PrefabIndex = 55, Placement = ItemPlacementKind.WorldShore, SceneKey = "inv:101",
+            LocalPos = new Vector3(1, 2, 3), LocalRot = Quaternion.identity, AccessMode = mode,
+            OwnerPlayerId = mode == ItemAccessMode.Personal ? player : Guid.Empty,
+            OwnerCrewId = mode == ItemAccessMode.Crew ? actor.CrewId : Guid.Empty,
+            CargoCarrierOwnerPlayerId = mode == ItemAccessMode.Personal ? Guid.Empty : depositor,
+        };
+        void Check(WorldDatabase state, bool checkpoint = false)
+        {
+            Assert(state.Items[4300].CargoCarrierOwnerPlayerId == depositor &&
+                state.Items[4301].CargoCarrierOwnerPlayerId == depositor, "public and crew cart depositor");
+            // CCO1 stores only non-empty IDs. Its legacy Personal migration still runs on checkpoint load.
+            Assert(state.Items[4302].CargoCarrierOwnerPlayerId == (checkpoint ? player : Guid.Empty),
+                "explicit empty owner overrides inference during WAL replay");
+            Assert(state.Items[4303].CargoCarrierOwnerPlayerId == Guid.Empty, "ordinary row has no stale cart owner");
+            Assert(state.Items[4304].CargoCarrierOwnerPlayerId == depositor && state.Players[player].Currencies[0] == 98,
+                "trade tag 25 still records its depositor and debit");
+        }
+        using (var cp = new CheckpointWriter(dir))
+        {
+            cp.AcquireWorldLock();
+            cp.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
+            cp.EnsureTemplate();
+            cp.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+            using var wal = new WalJournal(dir);
+            wal.OpenAndScan(0, out _);
+            wal.BindDurableCommandGate(() => cp.HasDurableCommandLayout && cp.CurrentGeneration > 0, () => db.RequiredDurableFeatures);
+            var engine = new EconomyEngine(db, wal, new ReceiptCache());
+            engine.CommitItem(Row(4300), now);
+            engine.CommitItem(Row(4301, ItemAccessMode.Crew), now);
+            engine.CommitItem(Row(4302, ItemAccessMode.Personal), now);
+            var ordinary = Row(4303);
+            ordinary.SceneKey = "";
+            engine.CommitItem(ordinary, now);
+            var paid = db.Items[4304] = Row(4304);
+            Assert(engine.CommitItemTrade(player, new WalletDeltaMsg
+            {
+                TradeId = Guid.NewGuid(), Delta = new[] { -2 }, TradeItems = new[] { paid.ItemId },
+            }, new[] { paid }, new[] { paid }, now, () => true), "cart trade committed");
+        } // flushed journal only, no final checkpoint
+
+        string previous = Environment.GetEnvironmentVariable("SAILWIND_CART_BASELINE_DLL");
+        if (!string.IsNullOrWhiteSpace(previous))
+            CheckPreviousCartReader(Path.GetFullPath(previous), dir);
+        var cut = PortableWorldTransfer.ReadSnapshot(dir, new ServerConfig { WorldId = db.WorldId });
+        Check(cut.Database);
+        Check(db);
+        Assert(cut.ThroughOperationId == 5 && cut.Manifest.LastOperationId == 0, "strict transfer recovered all five facts");
+        using (var cp = new CheckpointWriter(dir))
+        {
+            cp.AcquireWorldLock();
+            Assert(cp.TryLoadLatestValid(out var cold, out _, out _), "original cart checkpoint");
+            using var wal = new WalJournal(dir);
+            wal.OpenAndScan(cold.LastOperationId, out var records);
+            var engine = new EconomyEngine(cold, wal, new ReceiptCache());
+            Assert(records.Count == 5 && records.Take(3).All(r => r.Facts[0] == 11 && r.Facts[1] == 75) &&
+                records[3].Facts[1] == 57 && records[4].Facts[0] == 25, "distinct cart, ordinary and trade formats");
+            var facts = records[0].Facts;
+            void Reject(byte[] invalid, WalOpKind kind = WalOpKind.CrewMutation)
+            {
+                uint next = cold.NextItemId;
+                var revision = cold.DomainRevision;
+                try { engine.ApplyWalReplay(new WalRecord { OperationId = 1, OpKind = (ushort)kind, Facts = invalid }); }
+                catch (InvalidDataException)
+                {
+                    Assert(cold.LastOperationId == 0 && cold.DomainRevision == revision && cold.NextItemId == next &&
+                        !cold.Items.ContainsKey(4300) && !cold.Items.ContainsKey(4303), "refusal precedes reducer");
+                    return;
+                }
+                throw new Exception("accepted invalid committed cart facts");
+            }
+            Reject(facts.Take(facts.Length - 1).ToArray());
+            Reject(facts.Append((byte)0).ToArray());
+            Reject(new byte[] { 11, 255 });
+            Reject(facts, WalOpKind.WalletDelta);
+            var offCart = records[3].Facts.Concat(new byte[16]).ToArray();
+            offCart[1] = 75;
+            Reject(offCart);
+            foreach (var record in records) engine.ApplyWalReplay(record);
+            Check(cold);
+            Assert(cold.LastOperationId == 5, "normal recovery reached the transfer watermark");
+            cp.WriteCheckpoint(cold, Array.Empty<OperationReceiptRecord>());
+            Assert(cp.TryLoadLatestValid(out var reopened, out _, out _), "second cart checkpoint");
+            Check(reopened, checkpoint: true);
+
+            // Historical 57 had no owner suffix. Only Personal can be migrated.
+            foreach (var record in records.Take(3))
+            {
+                var legacy = record.Facts.Take(record.Facts.Length - 16).ToArray();
+                legacy[1] = 57;
+                engine.ApplyWalReplay(new WalRecord { OperationId = cold.LastOperationId + 1,
+                    OpKind = (ushort)WalOpKind.CrewMutation, Facts = legacy });
+            }
+            Assert(cold.Items[4300].CargoCarrierOwnerPlayerId == Guid.Empty &&
+                cold.Items[4301].CargoCarrierOwnerPlayerId == Guid.Empty &&
+                cold.Items[4302].CargoCarrierOwnerPlayerId == player, "legacy 57 migration");
+        }
+        foreach (bool legacy in new[] { false, true })
+        {
+            string path = Path.Combine(root, "closed-cart-" + legacy);
+            var closed = legacy ? WorldDatabase.CreateDefault("") : db.CloneSnapshot();
+            closed.LastOperationId = 0;
+            using (var wal = new WalJournal(path))
+            {
+                wal.OpenAndScan(0, out _);
+                wal.BindDurableCommandGate(() => legacy, () => closed.RequiredDurableFeatures);
+                bool refused = false;
+                try { new EconomyEngine(closed, wal, new ReceiptCache()).CommitItem(Row(4310), now); }
+                catch (InvalidOperationException) { refused = true; }
+                Assert(refused && closed.LastOperationId == 0 && wal.LastOperationId == 0 && !closed.Items.ContainsKey(4310),
+                    "legacy layout or closed gate refuses before append");
+            }
+            Assert(WalJournal.ScanReadOnlyForTransfer(path, 0).Count == 0, "no rejected frame on disk");
+        }
+    }
+
+    // Load the pre-75 server and let its own checkpoint, WAL and economy readers process a copied cut.
+    private static void CheckPreviousCartReader(string binary, string source)
+    {
+        string copy = source + "-old-reader";
+        CopyLayoutDirectory(source, copy);
+        var context = new OldServerContext(binary);
+        try
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var assembly = context.LoadFromAssemblyPath(binary);
+            Type Old(Type type) => assembly.GetType(type.FullName, true);
+            object[] args = { copy, null, null, null };
+            Assert((bool)Old(typeof(CheckpointWriter)).GetMethod("TryLoadCurrentValidReadOnly", flags).Invoke(null, args),
+                "previous reader accepts the WST8 checkpoint");
+            object db = args[1];
+            var watermark = db.GetType().GetField(nameof(WorldDatabase.LastOperationId));
+            var records = (System.Collections.IList)Old(typeof(WalJournal)).GetMethod("ScanReadOnlyForTransfer", flags)
+                .Invoke(null, new object[] { copy, 0UL, false });
+            Assert(records.Count == 5 && (ulong)watermark.GetValue(db) == 0, "previous scanner sees the same WAL cut");
+            object cache = Activator.CreateInstance(Old(typeof(ReceiptCache)), 16384, 24);
+            var engine = Activator.CreateInstance(Old(typeof(EconomyEngine)), BindingFlags.NonPublic | BindingFlags.Instance,
+                null, new object[] { db, cache, false, true }, null);
+            try { engine.GetType().GetMethod(nameof(EconomyEngine.ApplyWalReplay)).Invoke(engine, new[] { records[0] }); }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException error &&
+                error.Message.Contains("unsupported facts format"))
+            {
+                Assert((ulong)watermark.GetValue(db) == 0, "previous reader must not advance past unknown facts");
+                Console.WriteLine("Previous server refused cart sub-op 75 at watermark 0");
+                return;
+            }
+            throw new Exception("Previous server accepted committed cart facts");
+        }
+        finally { context.Unload(); }
     }
 
     private static void TestPaidCartTradeCrash(string root, bool shared)
