@@ -9,7 +9,7 @@ namespace SailwindCoop.Sync
     internal static class DirtPatches
     {
         private struct Stroke { internal bool Active; internal bool Color; }
-        private struct CleanableStartState { internal BoatCloneDirt Owner; internal Material[] PreservedExtraSlots; }
+        private struct CleanableStartState { internal BoatCloneDirt Owner; internal Material[] PreservedExtraSlots; internal Material PreviousDirtMaterial; }
         private static readonly AccessTools.FieldRef<Cleaner, ShipItem> CleanerItemRef = InitFieldRef<ShipItem>("item");
         private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerStaticBroomRef = InitFieldRef<Renderer>("staticBroom");
         private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerSkinnedBroomRef = InitFieldRef<Renderer>("skinnedBroom");
@@ -163,8 +163,8 @@ namespace SailwindCoop.Sync
                 if (__instance == null) return;
                 var owner = __instance.GetComponentInParent<BoatCloneDirt>();
                 if (owner == null) return;
-                owner.PrepareBeforeCleanableStart(__instance, out var preserved);
-                __state = new CleanableStartState { Owner = owner, PreservedExtraSlots = preserved };
+                owner.PrepareBeforeCleanableStart(__instance, out var preserved, out var previousDm);
+                __state = new CleanableStartState { Owner = owner, PreservedExtraSlots = preserved, PreviousDirtMaterial = previousDm };
             }
             catch (Exception e) { Report(e); }
         }
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
         {
             if (__state.Owner != null && __instance != null)
             {
-                try { __state.Owner.FinishAfterCleanableStart(__instance, __state.PreservedExtraSlots); }
+                try { __state.Owner.FinishAfterCleanableStart(__instance, __state.PreservedExtraSlots, __state.PreviousDirtMaterial); }
                 catch (Exception e) { Report(e); }
             }
             return __exception;

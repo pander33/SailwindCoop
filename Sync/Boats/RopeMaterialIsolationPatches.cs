@@ -214,7 +214,7 @@ namespace SailwindCoop.Sync
                 if (__instance == null) return;
                 var lr = ReadAdjusterRenderer(__instance);
                 var defMat = AdjusterDefaultMatField?.GetValue(null) as Material;
-                if (lr != null && defMat != null)
+                if (lr != null && defMat != null && defMat.HasProperty(MainTexStId))
                     lr.sharedMaterial = defMat;
             }
             catch (Exception e) { Report(e); }

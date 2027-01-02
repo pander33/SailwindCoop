@@ -181,7 +181,7 @@ namespace SailwindCoop.Sync
 
                 var unfurledMat = ReadUnfurledMaterial(reef);
                 var clothR = GetClothRenderer(__instance);
-                bool clothLive = clothR != null && clothR.sharedMaterial != Refs.emptyMaterial;
+                bool clothLive = clothR != null && clothR.sharedMaterial != null && clothR.sharedMaterial != Refs.emptyMaterial;
                 if (unfurledMat != null && unfurledMat != Refs.emptyMaterial)
                 {
                     bool clothSharedUnfurled = clothLive && clothR.sharedMaterial == unfurledMat;

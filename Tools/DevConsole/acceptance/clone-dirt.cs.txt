@@ -90,6 +90,8 @@ try
         var cloneBody = GetCloneBody(slot);
         foreach (var c in cloneBody.GetComponentsInChildren<CleanableObject>(true))
         {
+            var r = c.GetComponent<Renderer>();
+            Material preStartSlot1 = (r != null && r.sharedMaterials.Length > 1) ? r.sharedMaterials[1] : null;
             if (dmField.GetValue(c) == null) cleanStart.Invoke(c, null);
             var dm = dmField.GetValue(c) as Material;
             if (dm == null || dm.mainTexture == null)
@@ -97,12 +99,16 @@ try
             foreach (var kv in origDirtTexIds)
                 if (dm.mainTexture.GetInstanceID() == kv.Value)
                     throw new Exception($"Clone #{slot} still shares dirt texture with original {kv.Key.name}");
-            // Verify slot-1 material was restored to the exact pre-Start material (no leaked slot-1 clone).
-            var r = c.GetComponent<Renderer>();
-            if (r != null && r.sharedMaterials.Length > 1 && r.sharedMaterials[1] != null &&
-                origSlot1ByBoatAndName.TryGetValue(prefab + ":" + c.name, out int expectedSlot1) &&
-                r.sharedMaterials[1].GetInstanceID() != expectedSlot1)
-                throw new Exception($"Clone #{slot} cleanable {c.name} leaked a new slot-1 instance: got={r.sharedMaterials[1].GetInstanceID()}, expected={expectedSlot1}");
+            // Verify slot-1 material was restored to the exact pre-Start stock asset (no leaked slot-1 clone
+            // and no leftover "(Instance)" inherited from the live template's CleanableObject.Start).
+            if (preStartSlot1 != null)
+            {
+                var afterSlot1 = r.sharedMaterials[1];
+                if (afterSlot1 != preStartSlot1)
+                    throw new Exception($"Clone #{slot} cleanable {c.name} leaked a new slot-1 instance: got={afterSlot1?.GetInstanceID()}, expected={preStartSlot1.GetInstanceID()}");
+                if (afterSlot1 != null && afterSlot1.name.EndsWith(" (Instance)", StringComparison.Ordinal))
+                    throw new Exception($"Clone #{slot} cleanable {c.name} inherited a template '(Instance)' slot-1 material: {afterSlot1.name}");
+            }
         }
     }
 
@@ -139,6 +145,8 @@ try
         foreach (var c in cloneBody.GetComponentsInChildren<CleanableObject>(true))
         {
             if (dmField.GetValue(c) == null) cleanStart.Invoke(c, null);
+            // Repeated Start() on an already-isolated cleanable must not leak the previous dirt material.
+            cleanStart.Invoke(c, null);
             var dm = dmField.GetValue(c) as Material;
             if (dm == null || dm.mainTexture == null) throw new Exception("Fallback clone missing dirt material/tex");
         }

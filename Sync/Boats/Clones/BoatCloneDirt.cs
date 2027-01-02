@@ -126,9 +126,10 @@ namespace SailwindCoop.Sync
             clonedBody.AddComponent<BoatCloneDirt>();
         }
 
-        internal void PrepareBeforeCleanableStart(CleanableObject cleanable, out Material[] preservedExtraSlots)
+        internal void PrepareBeforeCleanableStart(CleanableObject cleanable, out Material[] preservedExtraSlots, out Material previousDirtMaterial)
         {
             preservedExtraSlots = null;
+            previousDirtMaterial = null;
             if (_released || cleanable == null) return;
 
             var renderer = cleanable.GetComponent<Renderer>();
@@ -145,7 +146,11 @@ namespace SailwindCoop.Sync
 
             // If this cleanable was already isolated on an earlier Start(), keep its owned
             // dirt texture intact while still preserving extra slots against Renderer.materials.
-            if (_ownedCleanables.Contains(cleanable)) return;
+            if (_ownedCleanables.Contains(cleanable))
+            {
+                previousDirtMaterial = ReadDirtMaterial(cleanable);
+                return;
+            }
 
             // Instantiate once here so vanilla CleanableObject.Start() reuses this exact
             // material instance, with mainTexture detached without destroying the template's.
@@ -157,13 +162,20 @@ namespace SailwindCoop.Sync
             TrackOwned(cleanable, dirtMat);
         }
 
-        internal void FinishAfterCleanableStart(CleanableObject cleanable, Material[] preservedExtraSlots)
+        internal void FinishAfterCleanableStart(CleanableObject cleanable, Material[] preservedExtraSlots, Material previousDirtMaterial)
         {
             if (_released || cleanable == null) return;
 
             var actualDm = ReadDirtMaterial(cleanable);
             if (actualDm != null)
                 TrackOwned(cleanable, actualDm);
+
+            if (previousDirtMaterial != null && actualDm != null && previousDirtMaterial != actualDm &&
+                _ownedMaterials.Remove(previousDirtMaterial) && !BoatClonePaint.Owns(gameObject, previousDirtMaterial))
+            {
+                previousDirtMaterial.mainTexture = null;
+                Destroy(previousDirtMaterial);
+            }
 
             if (preservedExtraSlots == null || preservedExtraSlots.Length == 0) return;
 

@@ -39,7 +39,9 @@ namespace SailwindCoop.Sync
                     var slots = part.sharedMaterials;
                     if (slots.Length == 0) continue;
                     int slot = slots.Length == 1 ? 0 : 1; // BoatCustomColors.ApplyMaterial
-                    if (!painted && slots[slot] != paint) continue;
+                    var current = slots[slot];
+                    bool instanced = current != null && current.name.EndsWith(" (Instance)", System.StringComparison.Ordinal);
+                    if (!painted && current != paint && !instanced) continue;
                     original ??= typeof(BoatCustomColors).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)
                         ?.GetValue(source) as Material;
                     if (original == null)
@@ -47,6 +49,7 @@ namespace SailwindCoop.Sync
                         Plugin.Logger?.LogWarning("[BoatClone] Missing stock paint material: " + field);
                         return;
                     }
+                    if (current == original) continue;
                     slots[slot] = original;
                     part.sharedMaterials = slots;
                 }
