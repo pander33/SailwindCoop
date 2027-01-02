@@ -81,6 +81,8 @@ namespace SailwindCoop.Sync
             typeof(GPButtonRopeWinch).GetField("ropeEffect", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo WinchPullMatField =
             typeof(GPButtonRopeWinch).GetField("pullMaterial", BindingFlags.Static | BindingFlags.NonPublic);
+        private static readonly FieldInfo WinchDefaultMatField =
+            typeof(GPButtonRopeWinch).GetField("defaultMaterial", BindingFlags.Static | BindingFlags.NonPublic);
         private static readonly FieldInfo ButtonIsClickedField =
             typeof(GoPointerButton).GetField("isClicked", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo ButtonStickyClickedByField =
@@ -175,13 +177,18 @@ namespace SailwindCoop.Sync
                 if (lr == null) return false;
 
                 int id = lr.GetInstanceID();
-                bool active = __instance.rope != null && (ReadIsClicked(__instance) || ReadStickyClickedBy(__instance) != null);
+                bool nativeActive = ReadIsClicked(__instance) || ReadStickyClickedBy(__instance) != null;
+                bool active = __instance.rope != null && nativeActive;
                 if (WinchFallbacks.ContinueFallback(id, lr, active)) return true;
+                var mat = lr.sharedMaterial;
+                var pull = WinchPullMatField?.GetValue(null) as Material;
+                bool exactNativePull = pull != null && mat == pull;
+                // Cleanup or rebind may have retired the cycle before the native resting frame.
+                // Never lease the static pull or override a foreign renderer assignment.
+                if (WinchFallbackCycles<LineRenderer>.NeedsRestingRecovery(nativeActive, exactNativePull)) return true;
                 if (active)
                 {
-                    var mat = lr.sharedMaterial;
-                    // A rebind can leave the static pull installed.
-                    if (mat == null || !mat.HasProperty(MainTexStId) || mat == (WinchPullMatField?.GetValue(null) as Material))
+                    if (mat == null || !mat.HasProperty(MainTexStId) || exactNativePull)
                     {
                         ClearRendererOverride(lr);
                         BindOwner(lr, id);
@@ -342,11 +349,25 @@ namespace SailwindCoop.Sync
             lease.Owned.mainTextureOffset = new Vector2(st.z, st.w);
         }
 
+        private static void RestoreNativePull(LineRenderer lr)
+        {
+            try
+            {
+                if (lr == null) return;
+                var pull = WinchPullMatField?.GetValue(null) as Material;
+                var resting = WinchDefaultMatField?.GetValue(null) as Material;
+                // Only restore the exact native fallback material we left installed.
+                // Do not write to the material itself or replace an intervening foreign material.
+                if (pull != null && resting != null && resting != pull && lr.sharedMaterial == pull)
+                    lr.sharedMaterial = resting;
+            }
+            catch (Exception e) { Report(e); }
+        }
         internal static void ClearRendererOverride(LineRenderer lr)
         {
             if (lr == null) return;
             int id = lr.GetInstanceID();
-            WinchFallbacks.Remove(id, lr);
+            if (WinchFallbacks.Remove(id, lr)) RestoreNativePull(lr);
             if (!OverriddenRenderers.TryGetValue(id, out var lease)) return;
             OverriddenRenderers.Remove(id);
             lease.Release();
@@ -370,7 +391,7 @@ namespace SailwindCoop.Sync
 
         internal static void Clear()
         {
-            WinchFallbacks.Clear();
+            WinchFallbacks.Clear(RestoreNativePull);
             if (OverriddenRenderers.Count == 0) return;
             foreach (var lease in OverriddenRenderers.Values)
             {

@@ -10,6 +10,7 @@ internal static class BoatMaterialLifecycleTests
     internal static void Run(Action<string, Action> test)
     {
         test(nameof(TestWinchFallbackCycle), TestWinchFallbackCycle);
+        test(nameof(TestWinchInterruptedFallback), TestWinchInterruptedFallback);
         test(nameof(TestFurledEmblemSourcePair), TestFurledEmblemSourcePair);
         test("Boat material lifecycle: sail color respects foreign canvas ownership", () =>
         {
@@ -121,6 +122,48 @@ internal static class BoatMaterialLifecycleTests
         }
     }
 
+    private static void TestWinchInterruptedFallback()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var type = plugin.MainModule.Types.Single(t => t.Name == "RopeMaterialIsolationPatches");
+        var prefix = type.Methods.Single(m => m.Name == "PreWinchUpdateMaterial");
+        Require(Calls(prefix, "NeedsRestingRecovery"),
+            "inactive winch must restore the exact leftover native pull even after a cycle was cleared");
+        Require(Calls(type.Methods.Single(m => m.Name == "ClearRendererOverride"), "RestoreNativePull") &&
+            Calls(type.Methods.Single(m => m.Name == "Clear"), "RestoreNativePull"),
+            "rebind and scene cleanup must restore a tracked live renderer before forgetting its fallback");
+        var cycles = new WinchFallbackCycles<TestRenderer>();
+        var pull = new TestMaterial { SupportsUv = true, Color = 5 };
+        var resting = new TestMaterial { SupportsUv = true, Color = 2 };
+        var foreign = new TestMaterial { SupportsUv = true, Color = 9 };
+        var a = new TestRenderer { Material = pull };
+        var b = new TestRenderer { Material = pull };
+        void Restore(TestRenderer renderer)
+        {
+            if (renderer.Material == pull) renderer.Material = resting;
+        }
+        cycles.BeginFallback(1, a);
+        cycles.BeginFallback(2, b);
+        Require(cycles.Remove(1, a), "same live renderer is retired on rebind");
+        Restore(a);
+        Require(a.Material == resting && b.Material == pull && pull.Color == 5 && cycles.Count == 1,
+            "rebind restores only the renderer, never the material shared with another active winch");
+        // A shared renderer can still have native pull after its old owner disappeared.
+        a.Material = pull;
+        Require(!cycles.ContinueFallback(1, a, false) &&
+            WinchFallbackCycles<TestRenderer>.NeedsRestingRecovery(false, a.Material == pull),
+            "the next inactive native call recovers pull without needing a surviving cycle");
+        Restore(a);
+        Require(!WinchFallbackCycles<TestRenderer>.NeedsRestingRecovery(false, a.Material == pull) &&
+            !WinchFallbackCycles<TestRenderer>.NeedsRestingRecovery(true, true),
+            "recovery is one inactive frame, not another active cycle");
+        b.Material = foreign;
+        cycles.BeginFallback(1, a);
+        a.Material = pull;
+        cycles.Clear(Restore);
+        Require(a.Material == resting && b.Material == foreign && cycles.Count == 0 && pull.Color == 5,
+            "clear restores tracked exact pull, preserves foreign reassignment and shared material values");
+    }
     private static void TestFurledEmblemSourcePair()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
@@ -310,6 +353,8 @@ internal static class BoatMaterialLifecycleTests
         Require(RunIsolated(throwBeforeRecognize: false, throwAfterRecognize: true),
             "exception after recognition must return true to protect recognized emblem state");
     }
+
+    private sealed class TestRenderer { internal TestMaterial Material; }
 
     private sealed class TestMaterial
     {

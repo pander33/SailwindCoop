@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace SailwindCoop.Sync
@@ -18,12 +19,21 @@ namespace SailwindCoop.Sync
             return same;
         }
 
-        internal void Remove(int id, T renderer)
+        internal bool Remove(int id, T renderer)
         {
-            if (_renderers.TryGetValue(id, out var previous) && ReferenceEquals(previous, renderer))
+            return _renderers.TryGetValue(id, out var previous) && ReferenceEquals(previous, renderer) &&
                 _renderers.Remove(id);
         }
 
-        internal void Clear() => _renderers.Clear();
+        internal static bool NeedsRestingRecovery(bool active, bool exactNativePull)
+            => !active && exactNativePull;
+
+        internal void Clear(Action<T> restore = null)
+        {
+            if (restore == null || _renderers.Count == 0) { _renderers.Clear(); return; }
+            var renderers = new List<T>(_renderers.Values);
+            _renderers.Clear();
+            foreach (var renderer in renderers) restore(renderer);
+        }
     }
 }
