@@ -760,6 +760,9 @@ namespace SailwindCoop.Sync
         private bool _receivingClientLifecycle, _clientIndexDirty;
         private BoatLocalItems[] _receiveBoatCaches;
         private readonly Dictionary<ShipItem, KeyValuePair<uint, uint>> _authoredIdentity = new Dictionary<ShipItem, KeyValuePair<uint, uint>>();
+        // Dedicated bubble leader: member bulk trade purchases destined for a personal port cart.
+        // Never inserted into the leader's own CargoCarrier.cargo; BroadcastSpawn carries the port.
+        private readonly Dictionary<ShipItem, int> _authoredPersonalCartPorts = new Dictionary<ShipItem, int>();
         // Host: items just taken from the host's belt into its hand. The game empties the belt slot inside
         // GoPointer.PickUpItem (ShipItem.OnPickup -> GPButtonInventorySlot.WithdrawItem), before the
         // pointer holds the item, so the spawn the belt hook sends says nobody holds it. One reliable state
@@ -3611,6 +3614,7 @@ namespace SailwindCoop.Sync
             _seededServerRevisions.Clear();
             _authoredResults.Clear();
             _authoredIdentity.Clear();
+            _authoredPersonalCartPorts.Clear();
             _hostHeldFromBelt.Clear();
             _authoringItem = null;
             _consumingItem = null;

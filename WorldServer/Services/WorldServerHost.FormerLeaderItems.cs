@@ -216,6 +216,7 @@ namespace SailwindCoop.WorldServer
                 a.AtomicMissionFenceLifecycle != b.AtomicMissionFenceLifecycle || a.AtomicMissionFenceRevision != b.AtomicMissionFenceRevision ||
                 a.AtomicMissionRecoveryFence != b.AtomicMissionRecoveryFence ||
                 a.OwnerPlayerId != b.OwnerPlayerId || a.OwnerCrewId != b.OwnerCrewId ||
+                a.CargoCarrierOwnerPlayerId != b.CargoCarrierOwnerPlayerId ||
                 a.ExtraValues.Length != b.ExtraValues.Length) return false;
             for (int i = 0; i < a.ExtraValues.Length; i++)
                 if (!a.ExtraValues[i].Equals(b.ExtraValues[i])) return false;
@@ -399,13 +400,17 @@ namespace SailwindCoop.WorldServer
             ObserveHorizonLamp(bubble, leader, st);
             late.Item.Row = row.Clone();
             MarkFormerLeaderItemChanged(late.Id, cut);
-            bool personalCart = CargoCarrierIndex(row) >= 0 && row.CargoCarrierOwnerPlayerId != System.Guid.Empty;
-            var cartRemoval = personalCart ? new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)row.ItemId) } : null;
+            ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, row);
+            bool personalCart = cartRoot != null && cartRoot.CargoCarrierOwnerPlayerId != System.Guid.Empty;
+            var cartSubtree = personalCart ? CargoCarrierOwnership.CollectSubtreeParentFirst(Database, cartRoot.ItemId) : null;
             foreach (uint netId in bubble.MemberNetIds)
                 if (_sessionsByNetId.TryGetValue(netId, out var peer))
                 {
-                    if (personalCart && !CargoCarrierOwnership.IsVisibleTo(row, peer.PlayerId))
-                        SendItemMessageToPeer(peer, cartRemoval, null);
+                    if (personalCart && !CargoCarrierOwnership.IsVisibleTo(cartRoot, peer.PlayerId))
+                    {
+                        for (int s = cartSubtree.Count - 1; s >= 0; s--)
+                            SendItemMessageToPeer(peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)cartSubtree[s].ItemId) }, null);
+                    }
                     else if (netId == bubble.LeaderNetId) SendFormerLeaderItem(peer, bubble, row);
                     else SendItemMessageToPeer(peer, st, null);
                 }
@@ -544,26 +549,35 @@ namespace SailwindCoop.WorldServer
                 cut.Items[id] = new FormerLeaderItemCut { Row = row.Clone() };
             item.FreightId = System.Guid.Empty; // the mission tag is private to its creator
 
-            bool personalCart = CargoCarrierIndex(row) >= 0 && row.CargoCarrierOwnerPlayerId != System.Guid.Empty;
-            var cartRemoval = personalCart ? new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)row.ItemId) } : null;
+            ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, row);
+            bool personalCart = cartRoot != null && cartRoot.CargoCarrierOwnerPlayerId != System.Guid.Empty;
+            var cartSubtree = personalCart ? CargoCarrierOwnership.CollectSubtreeParentFirst(Database, cartRoot.ItemId) : null;
+            void EvictCartSubtree(WorldClientSession target)
+            {
+                for (int s = cartSubtree.Count - 1; s >= 0; s--)
+                    SendItemMessageToPeer(target, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)cartSubtree[s].ItemId) }, null);
+            }
             foreach (uint netId in bubble.MemberNetIds)
             {
                 if (netId == creator.NetId || netId == bubble.LeaderNetId ||
                     !_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer)) continue;
-                if (personalCart && !CargoCarrierOwnership.IsVisibleTo(row, peer.PlayerId))
-                    SendItemMessageToPeer(peer, cartRemoval, null);
+                if (personalCart && !CargoCarrierOwnership.IsVisibleTo(cartRoot, peer.PlayerId))
+                    EvictCartSubtree(peer);
                 else
                     SendItemMessageToPeer(peer, item, null);
             }
             if (bubble.LeaderNetId != creator.NetId && _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leader))
             {
-                if (personalCart && !CargoCarrierOwnership.IsVisibleTo(row, leader.PlayerId))
-                    SendItemMessageToPeer(leader, cartRemoval, null);
+                if (personalCart && !CargoCarrierOwnership.IsVisibleTo(cartRoot, leader.PlayerId))
+                    EvictCartSubtree(leader);
                 else
                     SendFormerLeaderItem(leader, bubble, row);
             }
+            if (personalCart && !CargoCarrierOwnership.IsVisibleTo(cartRoot, creator.PlayerId))
+                EvictCartSubtree(creator);
             // An F8 debug item made after the demotion looks the same, and its author waits for this answer.
-            if (IsOperatorDebugSession(creator)) SendFormerLeaderItem(creator, bubble, row);
+            else if (IsOperatorDebugSession(creator))
+                SendFormerLeaderItem(creator, bubble, row);
             return true;
         }
 

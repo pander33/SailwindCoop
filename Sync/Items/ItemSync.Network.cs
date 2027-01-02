@@ -464,7 +464,8 @@ namespace SailwindCoop.Sync
             bool pose = msg.Action == ItemAction.Pose;
             bool consume = msg.Action == ItemAction.Consume;
             bool physicalConsume = SessionGateway.IsDedicatedPlaying && msg.IsPhysicalConsumption;
-            if (((msg.Action == ItemAction.Inventory && msg.InventorySlot < 0) ||
+            if ((msg.Action == ItemAction.Pickup ||
+                 (msg.Action == ItemAction.Inventory && msg.InventorySlot < 0) ||
                  (msg.Action == ItemAction.Cargo && msg.CargoPort < 0)) &&
                 _restoringItems.ContainsKey(msg.InstanceId))
             {
@@ -573,6 +574,7 @@ namespace SailwindCoop.Sync
                     WakeSupportedItems(item);
                     _localHeld.Remove(item);
                     _authoredIdentity.Remove(item);
+                    _authoredPersonalCartPorts.Remove(item);
                     _baselineItems.Remove(item);
                     _hiddenVisuals.Remove(item);
                     _hostHeldFromBelt.Remove(item);

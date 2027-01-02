@@ -112,6 +112,9 @@ namespace SailwindCoop.WorldServer
         // Live items evicted from this peer via DespawnObjectMsg (admin move / vessel storage)
         // that require an explicit baseline restore push when they re-enter this peer's scope.
         internal HashSet<uint> EvictedLiveItems;
+        // Personal cart items already restored to this leader for an in-flight member withdrawal
+        // (itemId -> ItemRevision), avoiding a redundant duplicate restore between Pickup and Cargo.
+        internal Dictionary<uint, uint> RestoredCartReplicas;
         internal ScopedJoinFence? ScopedFence;
         /// <summary>The bubble's boat list revision the fence was cut from. The epoch does not cover it.</summary>
         internal uint ScopedFenceBoatSet;

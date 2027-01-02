@@ -54,6 +54,8 @@ namespace SailwindCoop.Sync
                 _localHeld.Remove(entry.Item);
                 EnterRemoteInventoryHidden(entry.Item, "host remote cargo in #" + entry.Index);
                 var state = BuildState(entry, _clock.ServerTick);
+                state.Requester = actor;
+                state.RequestId = msg.RequestId;
                 state.CargoPort = msg.CargoPort;
                 state.HolderNetId = 0;
                 state.CrateId = 0;
@@ -85,6 +87,8 @@ namespace SailwindCoop.Sync
                 ApplyWirePose(entry.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
                     FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: true);
                 var state = BuildState(entry, _clock.ServerTick);
+                state.Requester = actor;
+                state.RequestId = msg.RequestId;
                 state.CargoPort = -1;
                 state.HolderNetId = actor;
                 RecordHostSentPose(entry, state, clearDeferredFar: true);

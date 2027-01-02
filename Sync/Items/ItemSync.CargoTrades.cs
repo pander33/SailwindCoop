@@ -257,6 +257,16 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (id == 0) return;
+                if (_restoringItems.ContainsKey(id))
+                {
+                    if (IsCurrentItemEntry(HostLookup(id, sale.Prefab)))
+                        _restoringItems.Remove(id);
+                    else
+                    {
+                        _nextRestoreCheck = 0f;
+                        FlushRestoredItems();
+                    }
+                }
                 var item = HostFindItem(id, sale.Prefab);
                 if (item != null && _destroyingItems.Contains(item))
                 {
@@ -366,6 +376,8 @@ namespace SailwindCoop.Sync
             {
                 var item = preparation.Items[i];
                 var state = PurchaseState(purchases[i]);
+                bool remotePersonalCart = state.CargoPort >= 0 && SessionGateway.IsDedicatedPlaying &&
+                    actor != SessionGateway.LocalNetId();
                 if (state.CargoPort < 0)
                 {
                     if (!WireToWorld(state.Frame, state.BoatIndex, state.Pos, state.Rot, out var pos, out var rot))
@@ -374,8 +386,21 @@ namespace SailwindCoop.Sync
                     if (state.Frame == CoordFrame.Boat) EnsureBoatParentState(item, state.BoatIndex);
                     MoveProxyToItem(item, kinematic: false, Vector3.zero);
                 }
+                else if (remotePersonalCart)
+                {
+                    var carrier = TargetCargoCarrier(state.CargoPort);
+                    if (carrier == null || carrier.cargo == null)
+                        throw new InvalidOperationException("Trade purchase cart is no longer available");
+                    item.transform.SetPositionAndRotation(carrier.transform.position, Quaternion.identity);
+                    MoveProxyToItem(item, kinematic: true, Vector3.zero);
+                }
                 ApplyScalarState(item, state.Amount, state.Health, state.Sold, item.nailed);
-                if (state.CargoPort >= 0 && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
+                if (remotePersonalCart)
+                {
+                    EnterRemoteInventoryHidden(item, "host remote trade cargo #" + i);
+                    _authoredPersonalCartPorts[item] = state.CargoPort;
+                }
+                else if (state.CargoPort >= 0 && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
                     throw new InvalidOperationException("Trade purchase cart is no longer available");
                 if(purchases[i].Item.WalletTrade)MarkWalletTrade(item,false);
                 RegisterOperationItem(item, state);
@@ -442,6 +467,7 @@ namespace SailwindCoop.Sync
                 {
                     _pendingAuthored.Remove(item);
                     _authoredIdentity.Remove(item);
+                    _authoredPersonalCartPorts.Remove(item);
                     _destroyingItems.Add(item);
                     var carriers = CargoCarrier.carriers;
                     if (carriers != null)

@@ -235,6 +235,14 @@ namespace SailwindCoop.Sync
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             Guid nativeFreight = MissionSync.Instance?.FreightFor(e.Item) ?? Guid.Empty;
             Guid freightId = !snapshot && peer == null ? nativeFreight : Guid.Empty;
+            int cargoPort = state.CargoPort;
+            if (_authoredPersonalCartPorts.TryGetValue(e.Item, out int authoredCartPort))
+            {
+                cargoPort = authoredCartPort;
+                frame = CoordFrame.World;
+                boatIndex = BoatLocator.NoBoat;
+                vel = Vector3.zero;
+            }
             var msg = new SpawnObjectMsg
             {
                 AuthorRequester = e.AuthorRequester,
@@ -261,7 +269,7 @@ namespace SailwindCoop.Sync
                 Sold = e.Item.sold,
                 Nailed = e.Item.nailed,
                 CrateId = state.CrateId,
-                CargoPort = state.CargoPort,
+                CargoPort = cargoPort,
                 InventorySlot = state.InventorySlot,
                 IsSnapshot = snapshot,
                 MissionIndex = freightId != Guid.Empty ? MissionSync.Instance.FreightSlotFor(e.Item) : MissionIndexOf(e.Item),
@@ -300,6 +308,7 @@ namespace SailwindCoop.Sync
                 _localHeld.Remove(e.Item);
                 _pendingPickupReassert.Remove(e.Item);
                 _authoredIdentity.Remove(e.Item);
+                _authoredPersonalCartPorts.Remove(e.Item);
                 _baselineItems.Remove(e.Item);
                 _hiddenVisuals.Remove(e.Item);
                 _hostHeldFromBelt.Remove(e.Item);
@@ -437,6 +446,11 @@ namespace SailwindCoop.Sync
                     return;
                 ReviveTombstone(msg.InstanceId);
                 _serverEvicted.Remove(msg.InstanceId);
+                if (msg.HolderNetId == 0 && msg.CargoPort < 0 &&
+                    _byInstanceId.TryGetValue(msg.InstanceId, out var liveRestored) &&
+                    IsCurrentItemEntry(liveRestored) && liveRestored.PrefabIndex == msg.PrefabIndex &&
+                    liveRestored.HolderNetId != 0 && liveRestored.Revision >= msg.Revision)
+                    return;
                 if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
@@ -755,7 +769,7 @@ namespace SailwindCoop.Sync
                 if (_pendingSpawns.ContainsKey(e.InstanceId) || _pendingStates.ContainsKey(e.InstanceId) ||
                     _localClaimed.Contains(e.InstanceId) || _pendingClientItems.Contains(e.Item) ||
                     IsOperationCreated(e.Item) || e.Item == _pendingHeldItem || e.Item.held != null ||
-                    _localHeld.ContainsKey(e.Item) || CargoPortOf(e.Item) >= 0) continue;
+                    _localHeld.ContainsKey(e.Item) || IsInLocalCargoCart(e.Item)) continue;
                 // On Dedicated, WorldServer's ItemLedger is the durable authority for live world items.
                 // Never let an empty/partial peer-leader manifest wipe items the server confirmed alive.
                 if (!_tombstones.Contains(e.InstanceId) && ItemDedicatedBridge.IsAuthoritativeLiveItem(e.InstanceId))
@@ -843,6 +857,7 @@ namespace SailwindCoop.Sync
                 _localHeld.Remove(item);
                 _pendingPickupReassert.Remove(item);
                 _authoredIdentity.Remove(item);
+                _authoredPersonalCartPorts.Remove(item);
                 _baselineItems.Remove(item);
                 _hiddenVisuals.Remove(item);
                 _pendingBeltWithdrawals.Remove(item);
@@ -1156,6 +1171,7 @@ namespace SailwindCoop.Sync
             if (_droppedBeforeBind.Count > 0) _droppedBeforeBind.RemoveWhere(IsNullShipItem);
             PruneDestroyedKeys(_localHeld);
             PruneDestroyedKeys(_authoredIdentity);
+            PruneDestroyedKeys(_authoredPersonalCartPorts);
             PruneDestroyedKeys(_hiddenVisuals);
 
             // Alive set = previously-known still-alive (covers items that went temporarily inactive,
@@ -1206,6 +1222,7 @@ namespace SailwindCoop.Sync
                     // that once authored this object no longer waits for it, and a spawn still naming
                     // that client's request would never be created there.
                     _authoredIdentity.Remove(item);
+                    _authoredPersonalCartPorts.Remove(item);
                 }
                 alive[id] = item;
             }
@@ -1807,7 +1824,8 @@ namespace SailwindCoop.Sync
                 foreach (var e in _items)
                 {
                     if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) ||
-                        CargoPortOf(e.Item) >= 0 || !ShouldReplicate(e.Item)) continue;
+                        IsInLocalCargoCart(e.Item) || _authoredPersonalCartPorts.ContainsKey(e.Item) ||
+                        !ShouldReplicate(e.Item)) continue;
                     bool inCrate = CrateIdOf(e.Item) > 0;
                     if ((pass == 0) == inCrate) continue;
                     if (!CanPublishPassiveSpawn(e) || IsOnForeignDedicatedBoat(e.Item)) continue;
@@ -1835,6 +1853,22 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleMember()) return;
             SessionGateway.Send(new ItemRequestMsg { Action = ItemAction.Pose, InstanceId = 0, PrefabIndex = 0 },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
+        private bool IsInLocalCargoCart(ShipItem item)
+        {
+            if (item == null) return false;
+            ShipItem cur = item;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (CargoPortOf(cur) >= 0) return true;
+                int crateId = CrateIdOf(cur);
+                if (crateId <= 0 || !_byInstanceId.TryGetValue(crateId, out var parent) || parent == null ||
+                    ReferenceEquals(parent.Item, cur))
+                    break;
+                cur = parent.Item;
+            }
+            return false;
         }
 
         private static bool ShouldReplicate(ShipItem item)

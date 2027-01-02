@@ -995,10 +995,11 @@ namespace SailwindCoop.WorldServer
                         Include(item);
                     continue;
                 }
-                if (WorldServerHost.CargoCarrierIndex(item) >= 0)
+                ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(this, item);
+                if (cartRoot != null)
                 {
-                    if ((playerId != Guid.Empty && CargoCarrierOwnership.IsVisibleTo(item, playerId)) ||
-                        (fullWorldExport && item.CargoCarrierOwnerPlayerId == Guid.Empty))
+                    if ((playerId != Guid.Empty && CargoCarrierOwnership.IsVisibleTo(cartRoot, playerId)) ||
+                        (fullWorldExport && cartRoot.CargoCarrierOwnerPlayerId == Guid.Empty))
                         Include(item);
                     continue;
                 }

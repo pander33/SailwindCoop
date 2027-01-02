@@ -237,6 +237,7 @@ namespace SailwindCoop.WorldServer
                 (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
                  peer.Stage != PeerJoinStage.LoadingBootstrap)) return;
             uint id = (uint)removal.InstanceId;
+            peer.RestoredCartReplicas?.Remove(id);
             if (Database.Items.TryGetValue(id, out var item) && item != null && item.Placement != ItemPlacementKind.Tombstone)
                 MarkPeerEvictedLiveItem(peer, id);
             else
@@ -253,7 +254,10 @@ namespace SailwindCoop.WorldServer
         {
             if (itemId == 0u) return;
             foreach (var peer in _sessionsById.Values)
+            {
                 peer.EvictedLiveItems?.Remove(itemId);
+                peer.RestoredCartReplicas?.Remove(itemId);
+            }
         }
 
         private static bool IsRevivableNonCustodyPlacement(ItemRecord item) =>
@@ -778,6 +782,41 @@ namespace SailwindCoop.WorldServer
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
+            string liveSceneKey = (placement != ItemPlacementKind.PlayerBelt &&
+                                   placement != ItemPlacementKind.PlayerHand &&
+                                   sp.CargoPort >= 0)
+                ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + sp.CargoPort)
+                : "";
+            Guid cartDepositor = leaderSess.PlayerId;
+            if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
+                _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession cartAuthor))
+                cartDepositor = cartAuthor.PlayerId;
+            if (!string.IsNullOrEmpty(liveSceneKey))
+            {
+                if (previousCarrier >= 0)
+                {
+                    if (rec.CargoCarrierOwnerPlayerId != Guid.Empty && rec.CargoCarrierOwnerPlayerId != cartDepositor)
+                        return false;
+                }
+                else if (!sp.IsBaselineItem &&
+                    (!Database.Players.TryGetValue(cartDepositor, out var depPlayer) ||
+                     (!isNew && !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, depPlayer, rec))))
+                {
+                    return false;
+                }
+                placement = ItemPlacementKind.WorldShore;
+                vesselId = Guid.Empty;
+                parentItemId = 0u;
+                holderId = Guid.Empty;
+                slotKey = 0;
+            }
+            else if (previousCarrier >= 0)
+            {
+                Guid withdrawer = holderSess?.PlayerId ?? cartDepositor;
+                if (!CargoCarrierOwnership.CanWithdraw(rec, withdrawer))
+                    return false;
+            }
+
             if (placement == ItemPlacementKind.PlayerBelt)
             {
                 if (!TrySetBeltPlacement(Database, rec, holderId, slotKey, allowLooseLeader: true))
@@ -822,41 +861,6 @@ namespace SailwindCoop.WorldServer
                     Economy.AssignPurchase(rec, buyer, sp.MissionIndex >= 0);
                     PublishOwnership(rec);
                 }
-            }
-
-            string liveSceneKey = (placement != ItemPlacementKind.PlayerBelt &&
-                                   placement != ItemPlacementKind.PlayerHand &&
-                                   sp.CargoPort >= 0)
-                ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + sp.CargoPort)
-                : "";
-            Guid cartDepositor = leaderSess.PlayerId;
-            if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
-                _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession cartAuthor))
-                cartDepositor = cartAuthor.PlayerId;
-            if (!string.IsNullOrEmpty(liveSceneKey))
-            {
-                if (previousCarrier >= 0)
-                {
-                    if (rec.CargoCarrierOwnerPlayerId != Guid.Empty && rec.CargoCarrierOwnerPlayerId != cartDepositor)
-                        return false;
-                }
-                else if (!sp.IsBaselineItem &&
-                    (!Database.Players.TryGetValue(cartDepositor, out var depPlayer) ||
-                     !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, depPlayer, rec)))
-                {
-                    return false;
-                }
-                placement = ItemPlacementKind.WorldShore;
-                vesselId = Guid.Empty;
-                parentItemId = 0u;
-                holderId = Guid.Empty;
-                slotKey = 0;
-            }
-            else if (previousCarrier >= 0)
-            {
-                Guid withdrawer = holderSess?.PlayerId ?? cartDepositor;
-                if (!CargoCarrierOwnership.CanWithdraw(rec, withdrawer))
-                    return false;
             }
 
             rec.PrefabIndex = sp.PrefabIndex;
@@ -1020,13 +1024,16 @@ namespace SailwindCoop.WorldServer
                     return false;
                 if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.NativeSocketReleaseRevision != 0)
                     return false; // Private custody and typed-departure IDs cannot be retired by an unstamped scene event.
-                if (CargoCarrierIndex(rec) >= 0 && rec.CargoCarrierOwnerPlayerId != Guid.Empty &&
-                    !dso.WalletTrade && !durableFormerLeader)
+                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, rec);
+                if (cartRoot != null && cartRoot.CargoCarrierOwnerPlayerId != Guid.Empty &&
+                    !dso.WalletTrade && !durableFormerLeader &&
+                    !ConsumeAuthorizedMemberCartSaleDespawn(iid, stateBubble.LeaderNetId, wallNowMs))
                 {
                     Guid actingPlayer = remover != null
                         ? remover.PlayerId
                         : (_sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var bubbleLeader) ? bubbleLeader.PlayerId : Guid.Empty);
-                    if (actingPlayer != rec.CargoCarrierOwnerPlayerId)
+                    if (actingPlayer != cartRoot.CargoCarrierOwnerPlayerId)
                         return false;
                 }
                 // A stale local destruction must not retire an unspent product or
@@ -1035,7 +1042,6 @@ namespace SailwindCoop.WorldServer
                     _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
                 ForgetPublicHandSample(rec.HolderPlayerId, iid);
-                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 NoteLeaderRemoval(stateBubble, rec, remover, cause);
                 if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, wallNowMs);
                 else
@@ -1189,7 +1195,7 @@ namespace SailwindCoop.WorldServer
             bool enteringOrStayingInCart = st.InventorySlot < 0 && holderSess == null && st.CrateId == 0 && st.CargoPort >= 0;
             Guid cartActorId = leaderSess.PlayerId;
             WorldClientSession cartActorSess = leaderSess;
-            if (st.Requester != 0 && stateBubble.MemberNetIds.Contains(st.Requester) &&
+            if (st.Requester != 0 && st.Requester != leaderSess.NetId && stateBubble.MemberNetIds.Contains(st.Requester) &&
                 _sessionsByNetId.TryGetValue(st.Requester, out WorldClientSession cartReqSess))
             {
                 cartActorId = cartReqSess.PlayerId;
@@ -1304,7 +1310,7 @@ namespace SailwindCoop.WorldServer
                 rec.HolderPlayerId = Guid.Empty;
                 rec.SlotKey = 0;
                 rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
-                rec.SceneKey = cargoSceneKey;
+                rec.SceneKey = "";
                 rec.LocalPos = vr != null ? boatBodyPos : st.Pos;
                 rec.LocalRot = vr != null ? boatBodyRot : WorldPortCatalog.NormalizeOrIdentity(st.Rot);
             }
@@ -1463,18 +1469,68 @@ namespace SailwindCoop.WorldServer
             SendItemMessageToPeer(leader, spawn, BuildOwnershipMessage(item));
         }
 
+        private struct AuthorizedMemberCartSale
+        {
+            internal uint LeaderNetId;
+            internal long ExpiresAtMs;
+        }
+        private readonly Dictionary<uint, AuthorizedMemberCartSale> _authorizedMemberCartSaleDespawns =
+            new Dictionary<uint, AuthorizedMemberCartSale>();
+
+        private void AuthorizeMemberCartSaleDespawn(uint itemId, uint leaderNetId, long wallNowMs)
+        {
+            if (itemId == 0u || leaderNetId == 0u) return;
+            if (_authorizedMemberCartSaleDespawns.Count >= 256)
+            {
+                var expired = new List<uint>();
+                foreach (var kv in _authorizedMemberCartSaleDespawns)
+                    if (wallNowMs >= kv.Value.ExpiresAtMs) expired.Add(kv.Key);
+                for (int i = 0; i < expired.Count; i++) _authorizedMemberCartSaleDespawns.Remove(expired[i]);
+            }
+            _authorizedMemberCartSaleDespawns[itemId] = new AuthorizedMemberCartSale
+            {
+                LeaderNetId = leaderNetId,
+                ExpiresAtMs = wallNowMs + 15000,
+            };
+        }
+
+        private bool ConsumeAuthorizedMemberCartSaleDespawn(uint itemId, uint leaderNetId, long wallNowMs)
+        {
+            if (!_authorizedMemberCartSaleDespawns.TryGetValue(itemId, out var grant)) return false;
+            _authorizedMemberCartSaleDespawns.Remove(itemId);
+            return grant.LeaderNetId == leaderNetId && wallNowMs < grant.ExpiresAtMs;
+        }
+
         private void RestoreCartReplicaForWithdrawal(ActiveBubble bubble, WorldClientSession holder, ItemRecord item)
         {
-            if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || leader.Stage != PeerJoinStage.Playing)
+            if (item == null || !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                leader.Stage != PeerJoinStage.Playing || leader.SessionId == holder.SessionId)
+                return;
+            ItemRecord root = CargoCarrierOwnership.ResolveCartRoot(Database, item) ?? item;
+            if (leader.RestoredCartReplicas != null &&
+                leader.RestoredCartReplicas.TryGetValue(root.ItemId, out uint restoredRev) &&
+                restoredRev == root.ItemRevision &&
+                leader.EvictedLiveItems?.Contains(root.ItemId) != true)
                 return;
             // Personal cart items are not replicated to other players (including the bubble leader).
-            // Materialize a neutral replica on the leader before the withdrawal request arrives on the same channel.
-            var spawn = BuildDirectItemSpawnMsg(item, null);
-            spawn.CargoPort = -1;
-            spawn.HolderNetId = 0;
-            spawn.Pos = holder.Routing.RealPos;
-            spawn.Rot = Quaternion.identity;
-            SendItemMessageToPeer(leader, spawn, BuildOwnershipMessage(item));
+            // Materialize a neutral replica (root + any nested contents) on the leader before the
+            // withdrawal/sale request arrives on the same ordered channel.
+            var subtree = CargoCarrierOwnership.CollectSubtreeParentFirst(Database, root.ItemId);
+            for (int i = 0; i < subtree.Count; i++)
+            {
+                ItemRecord node = subtree[i];
+                var spawn = BuildDirectItemSpawnMsg(node, null);
+                spawn.CargoPort = -1;
+                if (i == 0)
+                {
+                    spawn.HolderNetId = 0;
+                    spawn.Pos = holder.Routing.RealPos;
+                    spawn.Rot = Quaternion.identity;
+                }
+                SendItemMessageToPeer(leader, spawn, BuildOwnershipMessage(node));
+            }
+            (leader.RestoredCartReplicas ?? (leader.RestoredCartReplicas = new Dictionary<uint, uint>()))[root.ItemId] =
+                root.ItemRevision;
         }
 
         private void SendPersonalCartRejection(ActiveBubble bubble, WorldClientSession requester, ItemRecord item,
@@ -1488,7 +1544,7 @@ namespace SailwindCoop.WorldServer
                     Detail = detail,
                 });
             if (item == null) return;
-            if (!CargoCarrierOwnership.IsVisibleTo(item, requester.PlayerId))
+            if (!CargoCarrierOwnership.IsVisibleTo(Database, item, requester.PlayerId))
             {
                 SendItemMessageToPeer(requester, new DespawnObjectMsg
                 {
@@ -1553,17 +1609,17 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void RelayPersonalCartBubbleUpdate(ActiveBubble bubble, WorldClientSession sender, ItemRecord item,
+        private void RelayPersonalCartBubbleUpdate(ActiveBubble bubble, WorldClientSession sender, ItemRecord cartRoot,
             MsgType msgType, ArraySegment<byte> payload, DeliveryMethod method)
         {
             byte channel = PeerExt.ChannelFor(msgType);
-            var removal = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)item.ItemId) };
+            var subtree = CargoCarrierOwnership.CollectSubtreeParentFirst(Database, cartRoot.ItemId);
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
                 if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out var peer) ||
                     peer == null || peer.Stage != PeerJoinStage.Playing)
                     continue;
-                if (CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId))
+                if (CargoCarrierOwnership.IsVisibleTo(cartRoot, peer.PlayerId))
                 {
                     if (peer.SessionId == sender.SessionId) continue;
                     if (ScopedItemStreams.IsState(msgType) && peer.Routing.SupportsScopedItemStreams)
@@ -1580,7 +1636,14 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    SendItemMessageToPeer(peer, removal, null);
+                    for (int s = subtree.Count - 1; s >= 0; s--)
+                    {
+                        SendItemMessageToPeer(peer, new DespawnObjectMsg
+                        {
+                            Kind = (byte)NetObjKind.Item,
+                            InstanceId = unchecked((int)subtree[s].ItemId),
+                        }, null);
+                    }
                 }
             }
         }

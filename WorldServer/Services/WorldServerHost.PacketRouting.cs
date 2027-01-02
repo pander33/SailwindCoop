@@ -353,29 +353,33 @@ namespace SailwindCoop.WorldServer
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
+                            ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, item);
+                            if (cartRoot != null && !CargoCarrierOwnership.CanWithdraw(cartRoot, session.PlayerId))
+                            {
+                                if (action.IsInteraction || action.Action == ItemAction.Cargo || action.Action == ItemAction.Pickup)
+                                    SendPersonalCartRejection(dualBubble, session, item, action,
+                                        "This item is stored in another player's cart.");
+                                return;
+                            }
                             if (action.Action == ItemAction.Cargo)
                             {
-                                int storedCarrier = CargoCarrierIndex(item);
                                 if (action.CargoPort >= 0)
                                 {
-                                    if ((storedCarrier >= 0 && !CargoCarrierOwnership.CanWithdraw(item, session.PlayerId)) ||
-                                        !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, Database.Players[session.PlayerId], item))
+                                    if (!CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, Database.Players[session.PlayerId], item))
                                     {
                                         SendPersonalCartRejection(dualBubble, session, item, action,
                                             "Cannot store another player's protected item in your personal cart.");
                                         return;
                                     }
                                 }
-                                else if (storedCarrier >= 0)
+                                else if (cartRoot != null)
                                 {
-                                    if (!CargoCarrierOwnership.CanWithdraw(item, session.PlayerId))
-                                    {
-                                        SendPersonalCartRejection(dualBubble, session, item, action,
-                                            "This item is stored in another player's cart.");
-                                        return;
-                                    }
-                                    RestoreCartReplicaForWithdrawal(dualBubble, session, item);
+                                    RestoreCartReplicaForWithdrawal(dualBubble, session, cartRoot);
                                 }
+                            }
+                            else if (action.Action == ItemAction.Pickup && cartRoot != null)
+                            {
+                                RestoreCartReplicaForWithdrawal(dualBubble, session, cartRoot);
                             }
                             if (dualBubble.LeaderNetId == 0 && (action.Action == ItemAction.Inventory ||
                                 action.Action == ItemAction.Pickup || action.Action == ItemAction.Drop))
@@ -575,14 +579,35 @@ namespace SailwindCoop.WorldServer
                             if (!TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, batch.World)) return;
                             foreach (var line in batch.Purchases)
                                 if (BlocksLegacyManagedCarrier(null, line.CargoPort)) return;
+                            List<ItemRecord> memberCartSales = null;
                             foreach (var line in batch.Sales)
-                                if (IsManagedCarrierItem(line.Instance) || ModCompat?.IsLoanLocked((uint)line.Instance) == true ||
-                                    (Database.Items.TryGetValue((uint)line.Instance, out ItemRecord entry) &&
-                                     !Economy.CanSellCargo(sender, entry)))
+                            {
+                                if (IsManagedCarrierItem(line.Instance) || ModCompat?.IsLoanLocked((uint)line.Instance) == true)
                                 {
                                     if (batch.WalletBackedSale) RejectGuestSale(session, batch);
                                     return;
                                 }
+                                if (Database.Items.TryGetValue((uint)line.Instance, out ItemRecord entry))
+                                {
+                                    if (!Economy.CanSellCargo(sender, entry) ||
+                                        !CargoCarrierOwnership.CanWithdraw(Database, entry, sender.PlayerId))
+                                    {
+                                        if (batch.WalletBackedSale) RejectGuestSale(session, batch);
+                                        return;
+                                    }
+                                    if (CargoCarrierOwnership.ResolveCartRoot(Database, entry) != null)
+                                        (memberCartSales ?? (memberCartSales = new List<ItemRecord>())).Add(entry);
+                                }
+                            }
+                            if (memberCartSales != null)
+                            {
+                                long cartSaleNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                                for (int s = 0; s < memberCartSales.Count; s++)
+                                {
+                                    RestoreCartReplicaForWithdrawal(reqBubble, session, memberCartSales[s]);
+                                    AuthorizeMemberCartSaleDespawn(memberCartSales[s].ItemId, reqBubble.LeaderNetId, cartSaleNowMs);
+                                }
+                            }
                             if (batch.WalletBackedSale)
                             {
                                 if (!TryArmGuestSale(session, reqBubble, batch))
@@ -604,10 +629,24 @@ namespace SailwindCoop.WorldServer
                                 return;
                             }
                         }
-                        if (request is TradeSaleMsg sale &&
-                            (IsManagedCarrierItem(sale.Instance) || ModCompat?.IsLoanLocked((uint)sale.Instance) == true ||
-                             !TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, sale.World) ||
-                             (Database.Items.TryGetValue((uint)sale.Instance, out ItemRecord sold) && !Economy.CanSellCargo(sender, sold)))) return;
+                        if (request is TradeSaleMsg sale)
+                        {
+                            if (IsManagedCarrierItem(sale.Instance) || ModCompat?.IsLoanLocked((uint)sale.Instance) == true ||
+                                !TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, sale.World))
+                                return;
+                            if (Database.Items.TryGetValue((uint)sale.Instance, out ItemRecord sold))
+                            {
+                                if (!Economy.CanSellCargo(sender, sold) ||
+                                    !CargoCarrierOwnership.CanWithdraw(Database, sold, sender.PlayerId))
+                                    return;
+                                if (CargoCarrierOwnership.ResolveCartRoot(Database, sold) != null)
+                                {
+                                    RestoreCartReplicaForWithdrawal(reqBubble, session, sold);
+                                    AuthorizeMemberCartSaleDespawn(sold.ItemId, reqBubble.LeaderNetId,
+                                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                                }
+                            }
+                        }
                     }
                     Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
                 }
@@ -849,11 +888,14 @@ namespace SailwindCoop.WorldServer
                             else if (spMsg.FreightId != Guid.Empty)
                                 payload = new ArraySegment<byte>(payload.Array, payload.Offset, payload.Count - 16);
                             if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
-                                Database.Items.TryGetValue((uint)spMsg.InstanceId, out var spawnedCart) &&
-                                CargoCarrierIndex(spawnedCart) >= 0 && spawnedCart.CargoCarrierOwnerPlayerId != Guid.Empty)
+                                Database.Items.TryGetValue((uint)spMsg.InstanceId, out var spawnedCart))
                             {
-                                RelayPersonalCartBubbleUpdate(stateBubble, session, spawnedCart, MsgType.SpawnObject, payload, method);
-                                return;
+                                ItemRecord spawnedCartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, spawnedCart);
+                                if (spawnedCartRoot != null && spawnedCartRoot.CargoCarrierOwnerPlayerId != Guid.Empty)
+                                {
+                                    RelayPersonalCartBubbleUpdate(stateBubble, session, spawnedCartRoot, MsgType.SpawnObject, payload, method);
+                                    return;
+                                }
                             }
                         }
                         else if (type == MsgType.DespawnObject)
@@ -893,11 +935,14 @@ namespace SailwindCoop.WorldServer
                             }
                             if (isMsg.Sold) MarkFormerLeaderItemChanged((uint)isMsg.InstanceId);
                             ObserveHorizonLamp(stateBubble, session, isMsg);
-                            if (isMsg.InstanceId > 0 && Database.Items.TryGetValue((uint)isMsg.InstanceId, out var cartStateRow) &&
-                                CargoCarrierIndex(cartStateRow) >= 0 && cartStateRow.CargoCarrierOwnerPlayerId != Guid.Empty)
+                            if (isMsg.InstanceId > 0 && Database.Items.TryGetValue((uint)isMsg.InstanceId, out var cartStateRow))
                             {
-                                RelayPersonalCartBubbleUpdate(stateBubble, session, cartStateRow, MsgType.ItemState, payload, method);
-                                return;
+                                ItemRecord cartStateRoot = CargoCarrierOwnership.ResolveCartRoot(Database, cartStateRow);
+                                if (cartStateRoot != null && cartStateRoot.CargoCarrierOwnerPlayerId != Guid.Empty)
+                                {
+                                    RelayPersonalCartBubbleUpdate(stateBubble, session, cartStateRoot, MsgType.ItemState, payload, method);
+                                    return;
+                                }
                             }
                         }
                         else if (type == MsgType.ItemExtra)

@@ -14,11 +14,65 @@ namespace SailwindCoop.WorldServer
         private const uint Magic = 0x314F4343u; // CCO1
         private const int RowBytes = 4 + 16;
 
+        internal static ItemRecord ResolveCartRoot(WorldDatabase db, ItemRecord item)
+        {
+            if (item == null) return null;
+            if (WorldServerHost.CargoCarrierIndex(item) >= 0) return item;
+            if (db == null || item.ParentItemId == 0u) return null;
+            ItemRecord cur = item;
+            var visited = new HashSet<uint> { cur.ItemId };
+            for (int depth = 0; depth < 8 && cur.ParentItemId != 0u; depth++)
+            {
+                if (!visited.Add(cur.ParentItemId)) return null;
+                if (!db.Items.TryGetValue(cur.ParentItemId, out ItemRecord parent) || parent == null) return null;
+                if (parent.Placement == ItemPlacementKind.Tombstone) return null;
+                cur = parent;
+                if (WorldServerHost.CargoCarrierIndex(cur) >= 0) return cur;
+            }
+            return null;
+        }
+
+        internal static List<ItemRecord> CollectSubtreeParentFirst(WorldDatabase db, uint rootItemId)
+        {
+            var result = new List<ItemRecord>();
+            if (db == null || rootItemId == 0u ||
+                !db.Items.TryGetValue(rootItemId, out ItemRecord root) ||
+                root == null || root.Placement == ItemPlacementKind.Tombstone)
+                return result;
+            var seen = new HashSet<uint> { root.ItemId };
+            var queue = new Queue<KeyValuePair<ItemRecord, int>>();
+            queue.Enqueue(new KeyValuePair<ItemRecord, int>(root, 0));
+            while (queue.Count > 0 && result.Count < 64)
+            {
+                var cur = queue.Dequeue();
+                result.Add(cur.Key);
+                if (cur.Value >= 8) continue;
+                List<ItemRecord> children = null;
+                foreach (var candidate in db.Items.Values)
+                {
+                    if (candidate != null && candidate.ParentItemId == cur.Key.ItemId &&
+                        candidate.Placement != ItemPlacementKind.Tombstone && seen.Add(candidate.ItemId))
+                        (children ?? (children = new List<ItemRecord>())).Add(candidate);
+                }
+                if (children == null) continue;
+                children.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
+                for (int i = 0; i < children.Count; i++)
+                    queue.Enqueue(new KeyValuePair<ItemRecord, int>(children[i], cur.Value + 1));
+            }
+            return result;
+        }
+
         internal static bool IsVisibleTo(ItemRecord item, Guid viewerPlayerId)
         {
             if (item == null || WorldServerHost.CargoCarrierIndex(item) < 0) return true;
             if (item.CargoCarrierOwnerPlayerId == Guid.Empty) return true;
             return viewerPlayerId != Guid.Empty && item.CargoCarrierOwnerPlayerId == viewerPlayerId;
+        }
+
+        internal static bool IsVisibleTo(WorldDatabase db, ItemRecord item, Guid viewerPlayerId)
+        {
+            ItemRecord root = ResolveCartRoot(db, item);
+            return root == null || IsVisibleTo(root, viewerPlayerId);
         }
 
         internal static bool CanWithdraw(ItemRecord item, Guid actorPlayerId)
@@ -27,6 +81,13 @@ namespace SailwindCoop.WorldServer
             if (WorldServerHost.CargoCarrierIndex(item) < 0) return true;
             if (item.CargoCarrierOwnerPlayerId == Guid.Empty) return true;
             return actorPlayerId != Guid.Empty && item.CargoCarrierOwnerPlayerId == actorPlayerId;
+        }
+
+        internal static bool CanWithdraw(WorldDatabase db, ItemRecord item, Guid actorPlayerId)
+        {
+            if (item == null) return false;
+            ItemRecord root = ResolveCartRoot(db, item);
+            return root == null || CanWithdraw(root, actorPlayerId);
         }
 
         internal static bool CanStore(WorldDatabase db, ItemOwnershipPolicy policy, PlayerRecord actor, ItemRecord item)

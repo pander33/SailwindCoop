@@ -193,21 +193,136 @@ internal static partial class Program
         Assert(WorldServerHost.CargoCarrierIndex(memberCrate) == carrierIndex && memberCrate.CargoCarrierOwnerPlayerId == memberId,
             "bubble leader cannot withdraw from member's personal cart via ItemState");
 
-        // 6. Owner withdrawal restores a neutral replica to leader before forwarding ItemRequest.
+        // 6. Owner withdrawal: vanilla WithdrawItem sends Pickup BEFORE Cargo.
+        // Observer Pickup against foreign cart item is rejected; owner Pickup restores once and following Cargo does not duplicate restore.
+        transport.Sent.Clear();
+        SendModWireMsg(host, observerSid, new ItemRequestMsg
+        {
+            Action = ItemAction.Pickup, IsInteraction = true, RequestId = 11u,
+            InstanceId = (int)memberCrate.ItemId, PrefabIndex = prefab,
+            Frame = CoordFrame.World, Pos = cartPos, Rot = Quaternion.identity,
+            Sold = true, CargoPort = -1, InventorySlot = -1,
+        });
+        Assert(transport.Sent.Any(p => p.SessionId == observerSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)memberCrate.ItemId) &&
+            !transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemRequest),
+            "observer Pickup against member's personal cart item is rejected");
+
         transport.Sent.Clear();
         SendModWireMsg(host, memberSid, new ItemRequestMsg
         {
-            Action = ItemAction.Cargo, IsInteraction = true, RequestId = 3u,
+            Action = ItemAction.Pickup, IsInteraction = true, RequestId = 3u,
+            InstanceId = (int)memberCrate.ItemId, PrefabIndex = prefab,
+            Frame = CoordFrame.World, Pos = cartPos + new Vector3(0f, 1f, 0f), Rot = Quaternion.identity,
+            Sold = true, CargoPort = -1, InventorySlot = -1,
+        });
+        SendModWireMsg(host, memberSid, new ItemRequestMsg
+        {
+            Action = ItemAction.Cargo, IsInteraction = true, RequestId = 4u,
             InstanceId = (int)memberCrate.ItemId, PrefabIndex = prefab,
             Frame = CoordFrame.World, Pos = cartPos + new Vector3(0f, 1f, 0f), Rot = Quaternion.identity,
             Sold = true, CargoPort = -1, InventorySlot = -1,
         });
         int spawnIdx = transport.Sent.FindIndex(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg sp &&
             sp.InstanceId == (int)memberCrate.ItemId && sp.IsBaselineItem && sp.IsSnapshot && sp.CargoPort == -1);
+        int spawnCount = transport.Sent.Count(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg sp &&
+            sp.InstanceId == (int)memberCrate.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
         int reqIdx = transport.Sent.FindIndex(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env &&
             env.InnerMsgType == MsgType.ItemRequest);
-        Assert(spawnIdx >= 0 && reqIdx > spawnIdx,
-            "member cart withdrawal restores a non-cart replica to bubble leader before the ItemRequest");
+        Assert(spawnIdx >= 0 && spawnCount == 1 && reqIdx > spawnIdx,
+            "member cart withdrawal (Pickup then Cargo) restores a single non-cart replica to bubble leader before ItemRequest");
+
+        // 6b. Nested child inside a crate stored in a personal cart:
+        // storing parent crate evicts both crate and child on non-owners, fullWorldExport omits child,
+        // non-owner Pickup on child is rejected, and owner withdrawal restores parent then child to leader.
+        var nestedParent = MakeCrate(memberId, ItemAccessMode.Personal);
+        var nestedChild = new ItemRecord
+        {
+            ItemId = host.Database.AllocateItemId(),
+            PrefabIndex = 53,
+            OwnerPlayerId = memberId,
+            AccessMode = ItemAccessMode.Personal,
+            IsSold = true,
+            Placement = ItemPlacementKind.Container,
+            ParentItemId = nestedParent.ItemId,
+            LocalPos = Vector3.zero,
+            LocalRot = Quaternion.identity,
+            LastConfirmedKind = SupportAnchorKind.Shore,
+            LastConfirmedPos = cartPos,
+            LastConfirmedRot = Quaternion.identity,
+            Amount = 1f,
+            Health = 100f,
+            ItemRevision = 1u,
+        };
+        host.Database.Items[nestedChild.ItemId] = nestedChild;
+        transport.Sent.Clear();
+        SendModWireMsg(host, leaderSid, new ItemStateMsg
+        {
+            InstanceId = (int)nestedParent.ItemId, PrefabIndex = prefab, Revision = 2u,
+            Requester = netIds[memberSid], RequestId = 20u, Sold = true,
+            Frame = CoordFrame.World, Pos = cartPos, Rot = Quaternion.identity,
+            Amount = nestedParent.Amount, Health = nestedParent.Health, CargoPort = carrierIndex, InventorySlot = -1,
+        });
+        Assert(nestedParent.CargoCarrierOwnerPlayerId == memberId &&
+            transport.Sent.Any(p => p.SessionId == observerSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedParent.ItemId) &&
+            transport.Sent.Any(p => p.SessionId == observerSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedChild.ItemId) &&
+            transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedChild.ItemId),
+            "storing a crate with nested contents in personal cart evicts both crate and child on non-owners");
+        var fullExportWithNested = JoinBootstrapCodec.Decode(
+            host.Database.BuildJoinBootstrapRaw(Guid.Empty, 1L, fullWorldExport: true));
+        Assert(!fullExportWithNested.Items.Any(i => i.ItemId == nestedParent.ItemId || i.ItemId == nestedChild.ItemId),
+            "fullWorldExport excludes both personal cart crate and its nested child");
+        transport.Sent.Clear();
+        SendModWireMsg(host, observerSid, new ItemRequestMsg
+        {
+            Action = ItemAction.Pickup, IsInteraction = true, RequestId = 21u,
+            InstanceId = (int)nestedChild.ItemId, PrefabIndex = nestedChild.PrefabIndex,
+            Frame = CoordFrame.World, Pos = cartPos, Rot = Quaternion.identity,
+            Sold = true, CargoPort = -1, InventorySlot = -1,
+        });
+        Assert(transport.Sent.Any(p => p.SessionId == observerSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedChild.ItemId) &&
+            !transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemRequest),
+            "observer cannot interact with nested child inside member's personal cart crate");
+        transport.Sent.Clear();
+        SendModWireMsg(host, memberSid, new ItemRequestMsg
+        {
+            Action = ItemAction.Pickup, IsInteraction = true, RequestId = 22u,
+            InstanceId = (int)nestedParent.ItemId, PrefabIndex = prefab,
+            Frame = CoordFrame.World, Pos = cartPos + new Vector3(0f, 1f, 0f), Rot = Quaternion.identity,
+            Sold = true, CargoPort = -1, InventorySlot = -1,
+        });
+        int parentRestoreIdx = transport.Sent.FindIndex(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg sp &&
+            sp.InstanceId == (int)nestedParent.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
+        int childRestoreIdx = transport.Sent.FindIndex(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg sp &&
+            sp.InstanceId == (int)nestedChild.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
+        Assert(parentRestoreIdx >= 0 && childRestoreIdx > parentRestoreIdx,
+            "owner cart withdrawal restores crate before its nested child on bubble leader");
+
+        // 6c. TradeSaleMsg against personal cart: foreign public cart sale blocked, owner sale restores & authorizes leader despawn.
+        var publicCartItem = MakeCrate(Guid.Empty, ItemAccessMode.Public);
+        publicCartItem.SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + carrierIndex);
+        publicCartItem.LastConfirmedSceneKey = publicCartItem.SceneKey;
+        publicCartItem.CargoCarrierOwnerPlayerId = memberId;
+        Guid tradeWorld = TradeWorldIdentity.DeriveDedicated(host.Config.WorldId, host.Database.WorldEpoch);
+        transport.Sent.Clear();
+        SendModWireMsg(host, observerSid, new TradeSaleMsg
+        {
+            World = tradeWorld, Sale = Guid.NewGuid(),
+            Instance = (int)publicCartItem.ItemId, Prefab = prefab,
+        });
+        Assert(!transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.TradeSale),
+            "observer cannot sell a public item stored in member's personal cart via TradeSaleMsg");
+        transport.Sent.Clear();
+        SendModWireMsg(host, memberSid, new TradeSaleMsg
+        {
+            World = tradeWorld, Sale = Guid.NewGuid(),
+            Instance = (int)publicCartItem.ItemId, Prefab = prefab,
+        });
+        Assert(transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is SpawnObjectMsg sp && sp.InstanceId == (int)publicCartItem.ItemId) &&
+            transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.TradeSale),
+            "owner TradeSaleMsg from personal cart restores replica and forwards to bubble leader");
+        SendModWireMsg(host, leaderSid, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)publicCartItem.ItemId });
+        Assert(publicCartItem.Placement == ItemPlacementKind.Tombstone,
+            "bubble leader despawn succeeds for an authorized member personal cart sale");
 
         // 7. Checkpoint persistence + legacy migration without sidecar.
         byte[] saved = host.Database.SerializeWorldState();

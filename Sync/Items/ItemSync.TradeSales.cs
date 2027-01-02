@@ -233,6 +233,16 @@ namespace SailwindCoop.Sync
 
         private bool ConsumeTradedItem(int id, int prefab, bool walletTrade)
         {
+            if (_restoringItems.ContainsKey(id))
+            {
+                if (IsCurrentItemEntry(HostLookup(id, prefab)))
+                    _restoringItems.Remove(id);
+                else
+                {
+                    _nextRestoreCheck = 0f;
+                    FlushRestoredItems();
+                }
+            }
             var item = HostFindItem(id, prefab);
             if (item == null)
             {

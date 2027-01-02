@@ -2815,10 +2815,13 @@ namespace SailwindCoop.WorldServer
                             uint cargoIid = removedCr.CargoItemIds[k];
                             if (_db.Items.TryGetValue(cargoIid, out ItemRecord cargoItem) && cargoItem != null)
                             {
-                                bool heldByOther = (cargoItem.Placement == ItemPlacementKind.PlayerHand ||
-                                                    cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
-                                                   cargoItem.HolderPlayerId != Guid.Empty &&
-                                                   cargoItem.HolderPlayerId != playerId;
+                                bool heldByOther = ((cargoItem.Placement == ItemPlacementKind.PlayerHand ||
+                                                     cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
+                                                    cargoItem.HolderPlayerId != Guid.Empty &&
+                                                    cargoItem.HolderPlayerId != playerId) ||
+                                                   (WorldServerHost.CargoCarrierIndex(cargoItem) >= 0 &&
+                                                    cargoItem.CargoCarrierOwnerPlayerId != Guid.Empty &&
+                                                    cargoItem.CargoCarrierOwnerPlayerId != playerId);
                                 if (!heldByOther)
                                     removedItemIds.Add(cargoIid);
                             }

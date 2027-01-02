@@ -694,6 +694,9 @@ namespace SailwindCoop.Sync
             else
             {
                 if (port >= 0) WakeSupportedItems(item);
+                // Leader's own cart action must never inherit a stale member's AckRequester.
+                e.AckRequester = 0;
+                e.AckRequest = 0;
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
