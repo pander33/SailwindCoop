@@ -2571,8 +2571,13 @@ namespace SailwindCoop.WorldServer
                 {
                     long startedMs = s.SpawnChoiceStartedMs > 0 ? s.SpawnChoiceStartedMs : s.ConnectedAtMs;
                     if (startedMs > 0 && nowMs - startedMs > ScopedPreBootstrapWaitMs)
-                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "spawn-choice-timeout",
-                            "Spawn selection timed out.", nowMs - startedMs, ScopedPreBootstrapWaitMs));
+                    {
+                        bool queuedAfterChoice = s.DeferredInitialSpawn.HasValue;
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage,
+                            queuedAfterChoice ? "bootstrap-queue-timeout" : "spawn-choice-timeout",
+                            queuedAfterChoice ? "Join load deadline exceeded." : "Spawn selection timed out.",
+                            nowMs - startedMs, ScopedPreBootstrapWaitMs));
+                    }
                 }
                 else if (s.Stage == PeerJoinStage.WaitingScopedBootstrap)
                 {
@@ -2639,7 +2644,8 @@ namespace SailwindCoop.WorldServer
                     EmitLog("[JoinTimeout] player=\"" + SanitizeForLog(peer.PlayerName) + "\" NetId=" + peer.NetId +
                         " stage=" + t.Stage + " reason=" + t.Reason +
                         " elapsed=" + t.ElapsedMs + "ms budget=" + t.BudgetMs + "ms" +
-                        " initialSpawn=" + initialSpawnDone + " deferredReady=" + peer.DeferredScopedSceneReady.HasValue +
+                        " initialSpawn=" + initialSpawnDone + " deferredSpawn=" + peer.DeferredInitialSpawn.HasValue +
+                        " deferredReady=" + peer.DeferredScopedSceneReady.HasValue +
                         " template=" + peer.TemplateNextChunkIndex + "/" + totalTemplateChunks +
                         " queueBytes=" + peer.ScopedQueueBytes +
                         " rtt=" + peer.PingMs + "ms");

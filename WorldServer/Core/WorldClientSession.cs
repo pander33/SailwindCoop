@@ -135,6 +135,7 @@ namespace SailwindCoop.WorldServer
             internal ScopedLease Offer;
             internal long RetryAtMs;
             internal int ConsecutiveTimeouts;
+            internal bool HasLogged;
             internal long LastLoggedAtMs;
             internal int SuppressedLogCount;
             // Cleared by a late Ready. YieldedLead stays, so one boat moves the role off this player only once.

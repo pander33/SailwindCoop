@@ -41,6 +41,7 @@ namespace SailwindCoop.Sync
         private static MethodInfo _hookedFoodDry;    // HangableFoodPatches+FoodStatePatches.HangDry
         private static MethodInfo _anchorAwakePatch; // AttachableAnchorPatches+AnchorPatches.AwakePatch
         private static FieldInfo _attachedOffsetsField; // Offsets.AttachedItems
+        private static readonly HashSet<string> AddedAnchorOffsetAliases = new HashSet<string>(StringComparer.Ordinal);
         private const string CloneAnchorSuffix = "_CoopClone_";
 
         // Suppress outgoing hook events during remote playback.
@@ -195,15 +196,20 @@ namespace SailwindCoop.Sync
             if (__0 == null || _attachedOffsetsField == null) return;
             string name = __0.name;
             if (string.IsNullOrEmpty(name)) return;
-            int mark = name.LastIndexOf(CloneAnchorSuffix, StringComparison.Ordinal);
+            int mark = name.IndexOf(CloneAnchorSuffix, StringComparison.Ordinal);
             if (mark <= 0) return;
             try
             {
                 if (!(_attachedOffsetsField.GetValue(null) is IDictionary dict) || dict.Contains(name))
                     return;
                 string baseName = name.Substring(0, mark);
+                if (!dict.Contains(baseName) && baseName.EndsWith("(Clone)", StringComparison.Ordinal))
+                    baseName = baseName.Substring(0, baseName.Length - "(Clone)".Length);
                 if (dict.Contains(baseName))
+                {
                     dict[name] = dict[baseName];
+                    AddedAnchorOffsetAliases.Add(name);
+                }
             }
             catch (Exception error) { Report(error); }
         }
@@ -256,6 +262,17 @@ namespace SailwindCoop.Sync
             _bonds.Clear();
             _nextPendingPoll = 0f;
             _applying = false;
+            if (AddedAnchorOffsetAliases.Count > 0 && _attachedOffsetsField != null)
+            {
+                try
+                {
+                    if (_attachedOffsetsField.GetValue(null) is IDictionary dict)
+                        foreach (string alias in AddedAnchorOffsetAliases)
+                            dict.Remove(alias);
+                }
+                catch (Exception error) { Report(error); }
+                AddedAnchorOffsetAliases.Clear();
+            }
         }
 
         internal static readonly IVesselLifecycleObserver LifecycleObserver = new HhmLifecycleObserver();

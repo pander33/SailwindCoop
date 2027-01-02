@@ -114,8 +114,7 @@ namespace SailwindCoop.WorldServer
                 };
 
                 int pendingAt = _pendingRemovals.FindLastIndex(p =>
-                    p.Item.ItemId == itemId && p.BubbleId == bubble.BubbleId &&
-                    p.BubbleEpoch == bubble.BubbleEpoch && p.Operation == null);
+                    p.Item.ItemId == itemId && p.Operation == null);
                 if (pendingAt >= 0)
                 {
                     _pendingRemovals[pendingAt].Operation = ev;
@@ -133,7 +132,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private OperationRemovalEvidence TakeOperationEvidence(uint itemId, uint bubbleId, uint bubbleEpoch)
+        private OperationRemovalEvidence TakeOperationEvidence(uint itemId)
         {
             for (int i = _recentOperationEvidence.Count - 1; i >= 0; i--)
             {
@@ -143,7 +142,7 @@ namespace SailwindCoop.WorldServer
                     _recentOperationEvidence.RemoveAt(i);
                     continue;
                 }
-                if (ev.ItemId == itemId && ev.BubbleId == bubbleId && ev.BubbleEpoch == bubbleEpoch)
+                if (ev.ItemId == itemId)
                 {
                     _recentOperationEvidence.RemoveAt(i);
                     return ev;
@@ -178,7 +177,7 @@ namespace SailwindCoop.WorldServer
             }
             uint bubbleId = bubble?.BubbleId ?? 0u;
             uint bubbleEpoch = bubble?.BubbleEpoch ?? 0u;
-            OperationRemovalEvidence opEvidence = bubble != null ? TakeOperationEvidence(item.ItemId, bubbleId, bubbleEpoch) : null;
+            OperationRemovalEvidence opEvidence = TakeOperationEvidence(item.ItemId);
             _pendingRemovals.Add(new PendingRemoval
             {
                 Item = item.Clone(), Neighbour = LiveTwin(item, 0u)?.ItemId ?? 0u,

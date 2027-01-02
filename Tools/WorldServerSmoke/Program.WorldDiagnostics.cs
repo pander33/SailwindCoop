@@ -119,7 +119,7 @@ internal static partial class Program
                 Convert.ToInt64(slicedRow["removedUtcMs"]) > 0 && createdPrefabs.SequenceEqual(new[] { 357 }),
                 "correlated operation row includes opId, actor, removedUtcMs and createdPrefabs");
 
-            // WaitingSpawnChoice deadline logs structured stage details and reports spawn-choice-timeout.
+            // WaitingSpawnChoice deadline distinguishes active spawn selection from queued deferred initial spawn.
             var timeoutLogs = new System.Collections.Generic.List<string>();
             host.LogSink = msg => timeoutLogs.Add(msg);
             var idleSession = new WorldClientSession
@@ -127,12 +127,25 @@ internal static partial class Program
                 SessionId = 81, NetId = 81, PlayerId = Guid.NewGuid(), PlayerName = "Deciding",
                 Stage = PeerJoinStage.WaitingSpawnChoice, ConnectedAtMs = host.ClockMs, SpawnChoiceStartedMs = host.ClockMs,
             };
+            var queuedSpawnSession = new WorldClientSession
+            {
+                SessionId = 82, NetId = 82, PlayerId = Guid.NewGuid(), PlayerName = "Queued",
+                Stage = PeerJoinStage.WaitingSpawnChoice, ConnectedAtMs = host.ClockMs, SpawnChoiceStartedMs = host.ClockMs,
+                DeferredInitialSpawn = new ScopedInitialSpawn(null, 1UL),
+            };
             host.Sessions.ById.Add(idleSession.SessionId, idleSession);
+            host.Sessions.ById.Add(queuedSpawnSession.SessionId, queuedSpawnSession);
             host.Tick(host.ClockMs + 305_000L);
-            Assert(!host.Sessions.TryGetBySessionId(81, out _), "idle spawn-choice peer was disconnected after 300s");
-            Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("stage=WaitingSpawnChoice") &&
-                l.Contains("reason=spawn-choice-timeout") && l.Contains("template=0/")),
+            Assert(!host.Sessions.TryGetBySessionId(81, out _) && !host.Sessions.TryGetBySessionId(82, out _),
+                "idle and queued spawn-choice peers were disconnected after 300s");
+            Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("player=\"Deciding\"") &&
+                l.Contains("stage=WaitingSpawnChoice") && l.Contains("reason=spawn-choice-timeout") &&
+                l.Contains("deferredSpawn=False") && l.Contains("template=0/")),
                 "structured JoinTimeout log distinguishes spawn-choice-timeout and template progress");
+            Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("player=\"Queued\"") &&
+                l.Contains("stage=WaitingSpawnChoice") && l.Contains("reason=bootstrap-queue-timeout") &&
+                l.Contains("deferredSpawn=True")),
+                "structured JoinTimeout log reports deferred initial spawn queue as bootstrap-queue-timeout");
 
             uint last = Add(16, 20);
             SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)last });

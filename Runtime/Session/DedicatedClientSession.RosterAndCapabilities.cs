@@ -380,6 +380,7 @@ namespace SailwindCoop.Runtime
             PendingLegacyProfile = null;
             PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
             State = DedicatedClientState.LoadingBootstrap;
+            Telemetry.MarkSpawnChoiceSelected(JoinTicket);
             Send(new SpawnSelectMsg
             {
                 OptionId = EmbeddedLegacyBeltWire.SelectionId(opt, legacyPayload != null),

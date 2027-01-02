@@ -329,11 +329,29 @@ namespace SailwindCoop.WorldServer
         private void HandleScopedLeaseReady(WorldClientSession s, BubbleControlEnvelopeMsg env)
         {
             if (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
-                NativeLampSocketRuntime && !HasAppliedNativeLampScope(s) ||
                 !ScopedAuthorityWire.TryLease(env, out var ready) || !s.ScopedJoin.Equals(ready.Holder))
                 return;
 
-            if (BlocksPaidVesselWriter(ready.Boat)) return; // Only the qualified paid-body checkpoint may grant this vessel.
+            if (NativeLampSocketRuntime && !HasAppliedNativeLampScope(s))
+            {
+                if (Handovers.TryGetActive(ready.Boat, out var lampPending) &&
+                    ready.Transfer == lampPending.HandoverId && s.NetId == lampPending.NewLeaderNetId)
+                {
+                    lampPending.AnyReadyReceived = true;
+                    lampPending.LastReadyReject = "lamp_scope_unapplied";
+                }
+                return;
+            }
+            if (BlocksPaidVesselWriter(ready.Boat))
+            {
+                if (Handovers.TryGetActive(ready.Boat, out var paidPending) &&
+                    ready.Transfer == paidPending.HandoverId && s.NetId == paidPending.NewLeaderNetId)
+                {
+                    paidPending.AnyReadyReceived = true;
+                    paidPending.LastReadyReject = "paid_vessel_blocked";
+                }
+                return; // Only the qualified paid-body checkpoint may grant this vessel.
+            }
             if (_scopedLeases.TryGetValue(ready.Boat, out var current) && current.Equals(ready) &&
                 CanPublishScopedVessel(s, ready.Boat))
             {
@@ -453,6 +471,7 @@ namespace SailwindCoop.WorldServer
                 !failure.Offer.Equals(ready)) return false;
             failure.Unprepared = false;
             failure.ConsecutiveTimeouts = 0;
+            failure.HasLogged = false;
             failure.SuppressedLogCount = 0;
             failure.LastLoggedAtMs = 0;
             EmitLog("Late preparation confirmed for boat #" + ready.Boat + "; offering it again.");
@@ -547,6 +566,7 @@ namespace SailwindCoop.WorldServer
                     vessel.Generation, old.NewBubbleId, old.NewEpoch, old.HandoverId, 0L),
                 RetryAtMs = nowMs + backoffMs,
                 ConsecutiveTimeouts = consecutive,
+                HasLogged = earlier?.HasLogged == true,
                 LastLoggedAtMs = earlier?.LastLoggedAtMs ?? 0L,
                 SuppressedLogCount = earlier?.SuppressedLogCount ?? 0,
                 Unprepared = true,
@@ -584,6 +604,7 @@ namespace SailwindCoop.WorldServer
                                 yieldedLeaders.Add(netId);
                     }
                     int suppressed = failure.SuppressedLogCount;
+                    failure.HasLogged = true;
                     failure.LastLoggedAtMs = nowMs;
                     failure.SuppressedLogCount = 0;
                     NotePrepareTimeout(old, candidate, yields: true, attempts: consecutive, backoffMs: backoffMs, suppressed: suppressed);
@@ -592,7 +613,7 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
             }
-            bool shouldLog = consecutive == 1 || failure.LastLoggedAtMs == 0L ||
+            bool shouldLog = consecutive == 1 || !failure.HasLogged ||
                 nowMs - failure.LastLoggedAtMs >= ScopedPrepareRepeatLogIntervalMs;
             if (!shouldLog)
             {
@@ -600,6 +621,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             int priorSuppressed = failure.SuppressedLogCount;
+            failure.HasLogged = true;
             failure.LastLoggedAtMs = nowMs;
             failure.SuppressedLogCount = 0;
             NotePrepareTimeout(old, candidate, yields: false, attempts: consecutive, backoffMs: backoffMs, suppressed: priorSuppressed);

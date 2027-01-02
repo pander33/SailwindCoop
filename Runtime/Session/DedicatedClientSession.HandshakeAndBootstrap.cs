@@ -376,6 +376,7 @@ namespace SailwindCoop.Runtime
                         PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
                     }
                     State = DedicatedClientState.WaitingSpawnSelection;
+                    Telemetry.MarkSpawnChoiceStarted(JoinTicket);
                     // This is synchronous in the receive batch: the UI never
                     // observes the automatic path in WaitingSpawnSelection.
                     if (autoHostSpawn && !TrySelectEmbeddedHostSpawn(autoOption, out string autoFailure))

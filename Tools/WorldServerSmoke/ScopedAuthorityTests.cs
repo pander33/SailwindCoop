@@ -1574,9 +1574,13 @@ internal static partial class Program
 
             // Attempt 1 -> 30s backoff, logged once.
             // A spoofed LeaseReady from another session must not pollute candidate diagnostics.
+            JoinScopedWorld(host, cfg, wire, 91, healthy.RealPos + new Vector3(5000f, 0f, 0f), null);
+            Assert(host.Handovers.TryGetActive(broken.BoatIndex, out var active1) && active1.ScopedOffer.HasValue, "attempt 1 active offer");
+            var spoof = active1.ScopedOffer.Value;
+            ScopedSend(host, 91, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, spoof));
             var firstOffer = ExpirePreparation(host, broken);
             Assert(!firstOffer.AnyReadyReceived && string.IsNullOrEmpty(firstOffer.LastReadyReject),
-                "untouched prepare timeout leaves ready diagnostics empty");
+                "spoofed LeaseReady from another session must not pollute candidate diagnostics");
             Assert(leader.TryGetScopedBoatFailure(broken, out var f1) && f1.ConsecutiveTimeouts == 1, "attempt 1 recorded");
             long b1 = f1.RetryAtMs - host.CurrentLogicMsExternal();
             Assert(b1 >= 29_000L && b1 <= 31_000L, "first backoff is 30s, got " + b1);
@@ -1598,22 +1602,44 @@ internal static partial class Program
             Assert(leader.TryGetScopedBoatFailure(broken, out var f3) && f3.ConsecutiveTimeouts == 3, "attempt 3 recorded");
             long b3 = f3.RetryAtMs - host.CurrentLogicMsExternal();
             Assert(b3 >= 119_000L && b3 <= 121_000L, "third backoff is 120s, got " + b3);
+            Assert(f3.SuppressedLogCount == 2, "third timeout still suppressed within 5-minute window");
+
+            // Attempt 4 -> 240s backoff, still suppressed (~225s since first log).
+            Advance(host, 120_500L);
+            var fourthOffer = ExpirePreparation(host, broken);
+            Assert(leader.TryGetScopedBoatFailure(broken, out var f4) && f4.ConsecutiveTimeouts == 4, "attempt 4 recorded");
+            long b4 = f4.RetryAtMs - host.CurrentLogicMsExternal();
+            Assert(b4 >= 239_000L && b4 <= 241_000L, "fourth backoff is 240s, got " + b4);
+
+            // Attempt 5 -> capped at 300s backoff, >= 300s elapsed since first log -> logs again with suppressed count.
+            Advance(host, 240_500L);
+            var fifthOffer = ExpirePreparation(host, broken);
+            Assert(leader.TryGetScopedBoatFailure(broken, out var f5) && f5.ConsecutiveTimeouts == 5, "attempt 5 recorded");
+            long b5 = f5.RetryAtMs - host.CurrentLogicMsExternal();
+            Assert(b5 >= 299_000L && b5 <= 301_000L, "fifth backoff is capped at 300s, got " + b5);
             Assert(host.CanPublishScopedVessel(leader, healthy.BoatIndex), "healthy boat stays actively leased throughout");
+            int timeoutLogs5 = logs.Count(l => l.Contains("Scoped vessel preparation timed out for boat #" + broken.BoatIndex));
+            Assert(timeoutLogs5 == 2 && logs.Any(l => l.Contains("suppressed=3")),
+                "5-minute repeat interval un-suppresses timeout log with suppressed=3, got count=" + timeoutLogs5);
 
             // Exact late Ready clears backoff and resets consecutive counter.
-            Assert(thirdOffer.ScopedOffer.HasValue, "third offer carries scoped lease");
-            ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, thirdOffer.ScopedOffer.Value));
+            Assert(fifthOffer.ScopedOffer.HasValue, "fifth offer carries scoped lease");
+            ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fifthOffer.ScopedOffer.Value));
             Assert(leader.TryGetScopedBoatFailure(broken, out var cleared) && !cleared.Unprepared && cleared.ConsecutiveTimeouts == 0,
                 "exact late Ready resets consecutive timeouts and clears unprepared state");
 
             host.TickDiagnostics(host.ClockMs + 6000L);
             var rows = HistoryRows(diagFile).Where(r => SimpleJson.GetString(r, "kind", "") == "boat_prepare_timeout").ToArray();
-            Assert(rows.Length == 1, "diagnostics suppressed duplicate timeout rows: " + rows.Length);
+            Assert(rows.Length == 2, "diagnostics recorded first and un-suppressed 5-minute rows: " + rows.Length);
             Assert(SimpleJson.GetString(rows[0], "dispatch", "") == "sent" &&
                 Convert.ToInt32(rows[0]["attempts"]) == 1 &&
                 Convert.ToInt32(rows[0]["backoffSec"]) == 30 &&
                 Convert.ToUInt32(rows[0]["transfer"]) == firstOffer.HandoverId,
-                "diagnostics row carries dispatch status, transfer, attempts and backoff");
+                "first diagnostics row carries dispatch status, transfer, attempts and backoff");
+            Assert(Convert.ToInt32(rows[1]["attempts"]) == 5 &&
+                Convert.ToInt32(rows[1]["backoffSec"]) == 300 &&
+                Convert.ToInt32(rows[1]["suppressed"]) == 3,
+                "second diagnostics row carries capped backoffSec=300 and suppressed=3");
         }
         finally { host.Dispose(); }
     }

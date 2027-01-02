@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using HarmonyLib;
 using SailwindCoop.Runtime;
 using UnityEngine;
@@ -29,12 +30,35 @@ namespace SailwindCoop.Sync
             PatchHealth.Report("RopeAttAutoSwitcher", hooks);
         }
 
+        private static string NormalizeName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            int cloneMark = name.IndexOf("_CoopClone_", StringComparison.Ordinal);
+            if (cloneMark >= 0) name = name.Substring(0, cloneMark);
+            while (name.EndsWith("(Clone)", StringComparison.Ordinal))
+                name = name.Substring(0, name.Length - "(Clone)".Length);
+            return name;
+        }
+
         private static string BuildKey(RopeAttAutoSwitcher sw, Transform att)
         {
-            string swName = sw != null ? sw.name : "";
-            string attName = att != null ? att.name : "";
-            string otherName = sw != null && sw.otherParent != null ? sw.otherParent.name : "";
-            return swName + "|" + attName + "|" + otherName;
+            var sb = new StringBuilder(96);
+            Transform cur = sw != null ? sw.transform : null;
+            int depth = 0;
+            while (cur != null && depth < 12)
+            {
+                if (sb.Length > 0) sb.Append('/');
+                sb.Append(NormalizeName(cur.name));
+                if (cur.GetComponent<BoatRefs>() != null || cur.GetComponent<SaveableObject>() != null)
+                    break;
+                cur = cur.parent;
+                depth++;
+            }
+            sb.Append('|');
+            sb.Append(NormalizeName(att != null ? att.name : ""));
+            sb.Append('|');
+            sb.Append(NormalizeName(sw != null && sw.otherParent != null ? sw.otherParent.name : ""));
+            return sb.ToString();
         }
 
         private static bool PreAwake(RopeAttAutoSwitcher __instance)
@@ -67,8 +91,8 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        // If the prototype switcher was inactive when captured, OnDisable() had already
-                        // positioned `att` relative to `otherParent` instead of `transform`.
+                        // Fallback when the scene was loaded before this patch captured stock Awake:
+                        // pick the reference transform that matches the switcher's active state / proximity.
                         Transform reference = __instance.transform;
                         if (__instance.otherParent != null)
                         {
@@ -81,11 +105,15 @@ namespace SailwindCoop.Sync
                     }
                     PosField.SetValue(__instance, restoredPos);
                 }
-                else if (!_loggedMissingAtt)
+                else
                 {
-                    _loggedMissingAtt = true;
-                    Plugin.Logger?.LogWarning("[BoatClone] RopeAttAutoSwitcher.Awake skipped: missing child and serialized `att` on " +
-                        __instance.name + ".");
+                    __instance.enabled = false;
+                    if (!_loggedMissingAtt)
+                    {
+                        _loggedMissingAtt = true;
+                        Plugin.Logger?.LogWarning("[BoatClone] RopeAttAutoSwitcher.Awake disabled component: missing child and serialized `att` on " +
+                            __instance.name + ".");
+                    }
                 }
             }
             catch (Exception e)

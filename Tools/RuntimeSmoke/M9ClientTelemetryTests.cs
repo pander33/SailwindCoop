@@ -33,11 +33,14 @@ internal static class M9ClientTelemetryTests
         tel.RecordPendingWorldOpenMs(1L, -5.0);
 
         // Attempt 1: Canonical Embedded owner (IsLocalEmbeddedOwner == false, inferred Embedded from RecordPendingWorldOpenMs!)
+        // Includes interactive spawn-choice pause before bootstrap ends; BootstrapMs excludes human spawn wait.
         tel.RecordPendingWorldOpenMs(1L, 45.0);
         tel.BeginJoinAttempt(1L, isEmbedded: false, isReconnect: false);
         clock += 20L; tel.MarkHandshakeAck(1L);
-        clock += 35L; tel.MarkBootstrapReady(1L);
-        clock += 5L;  tel.MarkSceneLoadStarted(1L);
+        clock += 10L; tel.MarkSpawnChoiceStarted(1L);
+        clock += 50L; tel.MarkSpawnChoiceSelected(1L);
+        clock += 25L; tel.MarkBootstrapReady(1L);
+        tel.MarkSceneLoadStarted(1L);
         clock += 120L; tel.MarkSceneLoaded(1L);
         clock += 30L; tel.MarkCatchUpComplete(1L);
         tel.MarkPublishedPlaying(1L);
@@ -83,7 +86,7 @@ internal static class M9ClientTelemetryTests
         tel.BeginJoinAttempt(5L, isEmbedded: false, isReconnect: true);
         clock += 15L; tel.MarkHandshakeAck(5L);
         clock += 25L; tel.MarkBootstrapReady(5L);
-        clock += 10L; tel.MarkSceneLoadStarted(5L);
+        tel.MarkSceneLoadStarted(5L);
         clock += 60L; tel.MarkSceneLoaded(5L);
         clock += 10L; tel.MarkCatchUpComplete(5L);
         tel.MarkPublishedPlaying(5L);
@@ -93,60 +96,75 @@ internal static class M9ClientTelemetryTests
         Assert(snap.AbandonedCount == 2, "Expected AbandonedCount=2, got " + snap.AbandonedCount);
         Assert(snap.Samples.Length == 3, "Expected 3 detached samples");
 
-        // Sample 0: inferred IsEmbedded=true from RecordPendingWorldOpenMs
+        // Sample 0: inferred IsEmbedded=true from RecordPendingWorldOpenMs; SpawnWaitMs excluded from BootstrapMs
         Assert(snap.Samples[0].JoinTicket == 1L && snap.Samples[0].IsEmbedded && !snap.Samples[0].IsReconnect, "Sample 0 metadata mismatch");
         Assert(Approx(snap.Samples[0].WorldOpenMs, 45.0) &&
                Approx(snap.Samples[0].HandshakeMs, 20.0) &&
                Approx(snap.Samples[0].BootstrapMs, 35.0) &&
-               Approx(snap.Samples[0].SpawnWaitMs, 5.0) &&
+               Approx(snap.Samples[0].SpawnWaitMs, 50.0) &&
                Approx(snap.Samples[0].SceneLoadMs, 120.0) &&
                Approx(snap.Samples[0].CatchUpMs, 30.0) &&
-               Approx(snap.Samples[0].TotalMs, 210.0),
+               Approx(snap.Samples[0].TotalMs, 255.0),
             "Sample 0 stage timings mismatch: " + snap.FormatSummary());
 
         // Sample 1: aborted Embedded openMs did NOT leak, IsReconnect=true via MarkJoinReconnect, skipped HandshakeMs==0 and sum(stages) <= TotalMs
         var s1 = snap.Samples[1];
         Assert(s1.JoinTicket == 2L && !s1.IsEmbedded && s1.IsReconnect && Approx(s1.WorldOpenMs, 0.0),
             "Sample 1 must not inherit cancelled WorldOpenMs and must mark IsReconnect");
-        Assert(Approx(s1.HandshakeMs, 0.0) && Approx(s1.BootstrapMs, 0.0) &&
+        Assert(Approx(s1.HandshakeMs, 0.0) && Approx(s1.BootstrapMs, 0.0) && Approx(s1.SpawnWaitMs, 0.0) &&
                Approx(s1.SceneLoadMs, 0.0) && Approx(s1.CatchUpMs, 25.0) && Approx(s1.TotalMs, 65.0) &&
-               s1.HandshakeMs + s1.BootstrapMs + s1.SceneLoadMs + s1.CatchUpMs <= s1.TotalMs + 0.001,
+               s1.HandshakeMs + s1.BootstrapMs + s1.SpawnWaitMs + s1.SceneLoadMs + s1.CatchUpMs <= s1.TotalMs + 0.001,
             "Sample 1 skipped stages must stay monotonically bounded within TotalMs");
 
-        // Sample 2: ticket 5 (120 ms)
-        Assert(snap.Samples[2].JoinTicket == 5L && Approx(snap.Samples[2].TotalMs, 120.0) &&
-               Approx(snap.Samples[2].SpawnWaitMs, 10.0) &&
+        // Sample 2: ticket 5 (110 ms, returning player without spawn picker -> SpawnWaitMs=0)
+        Assert(snap.Samples[2].JoinTicket == 5L && Approx(snap.Samples[2].TotalMs, 110.0) &&
+               Approx(snap.Samples[2].SpawnWaitMs, 0.0) &&
                snap.LastAbandoned.HasValue && snap.LastAbandoned.Value.JoinTicket == 4L &&
                snap.LastAbandoned.Value.LastStage == "handshake" &&
                snap.FormatSummary().Contains("spawnWait=") && snap.FormatSummary().Contains("lastAbandoned("),
             "Sample 2 and abandoned summary mismatch: " + snap.FormatSummary());
 
-        // Attempt 6: abandoned after scene load (during catchup) -> LastStage must report "catchup"
+        // Attempt 6: abandoned on spawn picker -> LastStage must report "spawn_choice" with live SpawnWaitMs
         tel.BeginJoinAttempt(6L, isEmbedded: false, isReconnect: false);
-        clock += 20L;
-        tel.MarkHandshakeAck(6L);
-        clock += 30L;
-        tel.MarkBootstrapReady(6L);
-        clock += 15L;
-        tel.MarkSceneLoadStarted(6L);
-        clock += 100L;
-        tel.MarkSceneLoaded(6L);
-        clock += 40L;
+        clock += 20L; tel.MarkHandshakeAck(6L);
+        clock += 10L; tel.MarkSpawnChoiceStarted(6L);
+        clock += 300000L;
         tel.AbandonJoinAttempt(6L);
+        var abandonedSpawnChoice = tel.ReadJoinSnapshot();
+        Assert(abandonedSpawnChoice.LastAbandoned.HasValue &&
+               abandonedSpawnChoice.LastAbandoned.Value.JoinTicket == 6L &&
+               abandonedSpawnChoice.LastAbandoned.Value.LastStage == "spawn_choice" &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.HandshakeMs, 20.0) &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.BootstrapMs, 0.0) &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.SpawnWaitMs, 300000.0) &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.TotalMs, 300030.0),
+            "Abandoned join on spawn picker must report spawn_choice stage and elapsed SpawnWaitMs: " + abandonedSpawnChoice.FormatSummary());
+
+        // Attempt 7: abandoned after scene load (during catchup) -> LastStage must report "catchup"
+        tel.BeginJoinAttempt(7L, isEmbedded: false, isReconnect: false);
+        clock += 20L; tel.MarkHandshakeAck(7L);
+        clock += 5L;  tel.MarkSpawnChoiceStarted(7L);
+        clock += 15L; tel.MarkSpawnChoiceSelected(7L);
+        clock += 25L; tel.MarkBootstrapReady(7L);
+        tel.MarkSceneLoadStarted(7L);
+        clock += 100L; tel.MarkSceneLoaded(7L);
+        clock += 40L;
+        tel.AbandonJoinAttempt(7L);
         var abandonedCatchup = tel.ReadJoinSnapshot();
         Assert(abandonedCatchup.LastAbandoned.HasValue &&
-               abandonedCatchup.LastAbandoned.Value.JoinTicket == 6L &&
+               abandonedCatchup.LastAbandoned.Value.JoinTicket == 7L &&
                abandonedCatchup.LastAbandoned.Value.LastStage == "catchup" &&
+               Approx(abandonedCatchup.LastAbandoned.Value.BootstrapMs, 30.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.SpawnWaitMs, 15.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.SceneLoadMs, 100.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.TotalMs, 205.0),
             "Abandoned join during catchup must report catchup stage and completed prior stages: " + abandonedCatchup.FormatSummary());
-        Assert(abandonedCatchup.PublishedCount == 3 && abandonedCatchup.AbandonedCount == 3,
-            "Abandoned attempt 6 increments AbandonedCount without changing PublishedCount");
+        Assert(abandonedCatchup.PublishedCount == 3 && abandonedCatchup.AbandonedCount == 4,
+            "Abandoned attempts 6-7 increment AbandonedCount without changing PublishedCount");
 
-        // Sorted totals: [65, 120, 210] -> p50=120, p95=210, max=210
-        Assert(Approx(snap.LastTotalMs, 120.0) && Approx(snap.TotalP50Ms, 120.0) &&
-               Approx(snap.TotalP95Ms, 210.0) && Approx(snap.TotalMaxMs, 210.0),
+        // Sorted totals: [65, 110, 255] -> p50=110, p95=255, max=255
+        Assert(Approx(snap.LastTotalMs, 110.0) && Approx(snap.TotalP50Ms, 110.0) &&
+               Approx(snap.TotalP95Ms, 255.0) && Approx(snap.TotalMaxMs, 255.0),
             "Percentile summary mismatch: " + snap.FormatSummary());
 
         // Detached snapshot array mutation cannot affect internal telemetry state
@@ -320,10 +338,12 @@ internal static class M9ClientTelemetryTests
                Calls(dcs.Methods.Single(m => m.Name == "ArmInPlaceReconnect"), "MarkJoinReconnect"),
             "DedicatedClientSession must record BeginJoinAttempt on UDP/Relay connect and MarkJoinReconnect on in-place reconnect");
         Assert(Calls(dcs.Methods.Single(m => m.Name == "HandleHelloExtAck"), "MarkHandshakeAck") &&
+               Calls(dcs.Methods.Single(m => m.Name == "HandleMessage"), "MarkSpawnChoiceStarted") &&
+               Calls(dcs.Methods.Single(m => m.Name == "SelectSpawnOption"), "MarkSpawnChoiceSelected") &&
                Calls(dcs.Methods.Single(m => m.Name == "HandleJoinBootstrapEnd"), "MarkBootstrapReady") &&
                Calls(dcs.Methods.Single(m => m.Name == "HandleMessage"), "MarkSceneLoadStarted") &&
                Calls(dcs.Methods.Single(m => m.Name == "NotifyWorldSceneLoaded" && m.Parameters.Count == 1), "MarkSceneLoaded"),
-            "DedicatedClientSession must record HandshakeAck, BootstrapReady, SceneLoadStarted, and SceneLoaded");
+            "DedicatedClientSession must record HandshakeAck, SpawnChoice, BootstrapReady, SceneLoadStarted, and SceneLoaded");
         Assert(Calls(dcs.Methods.Single(m => m.Name == "TryCompleteCatchUp"), "MarkPublishedPlaying") &&
                Calls(dcs.Methods.Single(m => m.Name == "FinishScopedGrant"), "MarkPublishedPlaying"),
             "DedicatedClientSession must record MarkPublishedPlaying on both legacy and scoped join publication");
