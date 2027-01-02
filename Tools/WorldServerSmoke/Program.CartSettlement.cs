@@ -1,0 +1,228 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestPrivateCartSaleRollbackAudience(string root)
+    {
+        using var w = new CartWorld(root, "cart-sale-return");
+        var host = w.Host;
+        var db = host.Database;
+        var owner = w.M;
+        var neighbor = w.B;
+        const long now = 1000;
+        WalletDeltaMsg Sell(ItemRecord row)
+        {
+            ScopedSend(host, w.A.SessionId, new DespawnObjectMsg
+                { Kind = (byte)NetObjKind.Item, WalletTrade = true, InstanceId = (int)row.ItemId });
+            Assert(row.Placement == ItemPlacementKind.Tombstone && row.BeforeSale != null, "sale captured preimage");
+            w.Wire.Sent.Clear();
+            return new WalletDeltaMsg { Seq = 1, Sale = true, TradeId = Guid.NewGuid(),
+                TradeItems = new[] { row.ItemId }, Delta = new[] { 5, 0, 0, 0 } };
+        }
+        void RefuseNeighbor(ItemRecord row, WalletDeltaMsg payment)
+        {
+            Assert(host.TryCompleteTrade(neighbor, payment, now, out bool paid, out _) && !paid,
+                "same-bubble neighbor cannot claim cart proceeds");
+            host.RetireRejectedSale(neighbor, payment, now);
+            Assert(ReferenceEquals(db.Items[row.ItemId], row) && row.BeforeSale != null && w.Wire.Sent.Count == 0,
+                "neighbor cannot trigger rollback");
+        }
+        void Expire() => typeof(WorldServerHost).GetMethod("SweepExpiredTradeEvidence",
+            BindingFlags.NonPublic | BindingFlags.Instance).Invoke(host, new object[] { long.MaxValue });
+        int Spawns(ItemRecord row) => w.Wire.Sent.Count(p => p.SessionId == owner.SessionId &&
+            p.Msg is SpawnObjectMsg sp && sp.InstanceId == row.ItemId && sp.IsSnapshot && sp.IsBaselineItem);
+        void Private(ItemRecord row)
+        {
+            Assert(!w.Wire.Sent.Any(p => p.SessionId != owner.SessionId &&
+                (p.Msg is SpawnObjectMsg sp && sp.InstanceId == row.ItemId ||
+                 p.Msg is ItemOwnershipMsg own && own.ItemId == row.ItemId)), "no foreign spawn or ownership");
+            Assert(neighbor.EvictedLiveItems?.Contains(row.ItemId) != true, "rollback alone does not mark a neighbor for revival");
+        }
+
+        foreach (var policy in new[] { ItemOwnershipPolicy.Open, ItemOwnershipPolicy.CoopProtected, ItemOwnershipPolicy.StrictPersonal })
+        foreach (bool nested in new[] { false, true })
+        foreach (bool crew in new[] { false, true })
+        {
+            host.Economy.OwnershipPolicy = policy;
+            var cart = w.Add(cart: owner.PlayerId);
+            var row = nested ? w.Add(w.Add(cart)) : cart;
+            if (nested) row.LocalPos = new Vector3(8000, 1, 9000); // local, outside the shore audience
+            if (crew) ItemAccessPolicyEngine.SetAccess(row, ItemAccessMode.Crew, db.Players[owner.PlayerId].CrewId);
+            var payment = Sell(row);
+            RefuseNeighbor(row, payment);
+            // The leader may still have the neutral replica of the enclosing crate.
+            if (nested) (w.A.CartProjectionItems ??= new HashSet<uint>()).Add(cart.ItemId);
+            if (crew) Expire();
+            else host.RetireRejectedSale(owner, payment, now);
+            host.RetireRejectedSale(owner, payment, now);
+            var restored = db.Items[row.ItemId];
+            Assert(restored.BeforeSale == null && restored.ItemRevision == 2 &&
+                CargoCarrierOwnership.ResolveCartRoot(db, restored)?.CargoCarrierOwnerPlayerId == owner.PlayerId &&
+                Spawns(row) == 1, "one private return at cart support " + policy + " " + nested + " " + crew);
+            if (nested) Assert(w.Wire.Sent.Any(p => p.SessionId == w.A.SessionId && p.Msg is DespawnObjectMsg d &&
+                d.InstanceId == cart.ItemId), "confirmed neutral leader replica revoked");
+            Private(row);
+        }
+        foreach (int change in new[] { 0, 1, 2 })
+        {
+            var parent = w.Add(cart: owner.PlayerId);
+            var row = w.Add(parent);
+            var payment = Sell(row);
+            var before = row.BeforeSale;
+            if (change == 0) db.Items.Remove(parent.ItemId);
+            if (change == 1) parent.CargoCarrierOwnerPlayerId = neighbor.PlayerId;
+            if (change == 2) { parent.SceneKey = ""; parent.CargoCarrierOwnerPlayerId = Guid.Empty; }
+            RefuseNeighbor(row, payment);
+            Expire();
+            Assert(ReferenceEquals(db.Items[row.ItemId], row) && ReferenceEquals(row.BeforeSale, before) &&
+                row.TombstoneReason == "TradeReturnPending" && Spawns(row) == 0, "private chain lost, exact preimage retained");
+            Private(row);
+        }
+
+        var distant = w.Add(cart: owner.PlayerId);
+        var rejected = Sell(distant);
+        owner.Routing.RealPos = w.At + new Vector3(3100, 0, 0);
+        host.RetireRejectedSale(owner, rejected, now);
+        Assert(Spawns(distant) == 0 && owner.EvictedLiveItems.Contains(distant.ItemId), "far owner awaits baseline");
+        owner.Routing.RealPos = w.At;
+        host.StepClustering(host.CurrentLogicMsExternal() + 300, forceRun: true);
+        Assert(Spawns(distant) == 1 && !owner.EvictedLiveItems.Contains(distant.ItemId), "owner revived once on return");
+        Private(distant);
+
+        var sold = w.Add(cart: owner.PlayerId);
+        var accepted = Sell(sold);
+        int balance = DurableMoney(host, owner.PlayerId);
+        for (int i = 0; i < 2; i++)
+            Assert(host.TryCompleteTrade(owner, accepted, now, out bool applied, out _) && applied, "owner receipt replay");
+        Assert(DurableMoney(host, owner.PlayerId) == balance + 5 && sold.BeforeSale == null && Spawns(sold) == 0,
+            "one credit without a rollback");
+    }
+
+    private static void TestManagedDepositEvictsManifestCopies(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "cart-paid-eviction", Port = 0, ShareMods = false,
+            AuthoritativeCargoCarrierFees = true, UseRealStarterWorld = false, CatchUpMaxPendingDeltas = 64 };
+        var world = Path.Combine(root, cfg.WorldId);
+        Directory.CreateDirectory(world);
+        WriteCarrierBackupFixture(world);
+        var at = new Vector3(-43635, 3, -44085);
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(world, wire, cfg);
+        var db = host.Database;
+        void Move(WorldClientSession peer, float distance) => SendModWireMsg(host, peer.SessionId, new PlayerStateMsg
+            { NetId = peer.NetId, Frame = CoordFrame.World, Pos = at + new Vector3(distance, 0, 0), Rot = Quaternion.identity });
+        WorldClientSession Join(uint sid, float distance, bool loading = false, Action waiting = null)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = db.GetOrCreatePlayer(id.PlayerId, "Paid cart " + sid, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = at + new Vector3(distance, 0, 0);
+            AuthenticateModClient(host, wire, sid, id, player.Name, null, out bool rejected, gameVersion: "1.0.2",
+                coreFeatures: HelloExtClientFeatures.AuthoritativeCargoCarrierFees | HelloExtClientFeatures.CargoStorageAge,
+                carrierGame: CargoPriceGridProvider.GameAssemblyDigest, beforeCatchUpAck: waiting,
+                finishScopedBootstrap: loading ? (Action)(() => { }) : null);
+            Assert(!rejected, "managed observer admitted");
+            var peer = host.Sessions.ById[sid];
+            if (!loading) Move(peer, distance);
+            return peer;
+        }
+        var owner = Join(70, 0);
+        var near = Join(71, 100);
+        var former = Join(72, 0);
+        var unseen = Join(73, 3100);
+        var childOnly = Join(74, 3100);
+        host.Tick(host.ClockMs + 500);
+        var item = new ItemRecord { ItemId = db.AllocateItemId(), PrefabIndex = 53, LocalPos = at, LastConfirmedPos = at,
+            LocalRot = Quaternion.identity, IsSold = true, Health = 100, Amount = 1, ItemRevision = 1 };
+        db.Items.Add(item.ItemId, item);
+        var boot = Join(75, -1600);
+        var loading = Join(76, 100, loading: true);
+        var overflow = Join(77, 100, loading: true);
+        Assert(boot.CartProjectionItems.Contains(item.ItemId) && loading.CartProjectionItems.Contains(item.ItemId),
+            "bootstrap audience includes distant and still loading peers");
+        void Manifest(WorldClientSession peer, params uint[] ids)
+        {
+            var manifest = new VesselManifestDto { VesselId = Guid.NewGuid(), BoatIndex = 10, PrefabIndex = 10,
+                DeckItems = ids.Select(id => new ItemManifestDto { ItemId = id, PrefabIndex = 53 }).ToArray() };
+            var send = typeof(WorldServerHost).GetMethod("SendPrewarmManifestChunks", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert((bool)send.Invoke(host, new object[] { peer, false, 0u, 0, 0, new List<VesselManifestDto> { manifest },
+                null, null, 1000L, false, null }) && ids.All(id => peer.CartProjectionItems.Contains(id)), "prewarm recorded");
+        }
+        Manifest(former, item.ItemId);
+        Assert(former.Routing.BubbleId == owner.Routing.BubbleId, "manifest peer initially in bubble");
+        former.Routing.RealPos = at + new Vector3(3100, 0, 0);
+        long now = host.CurrentLogicMsExternal();
+        host.StepClustering(now + 100, forceRun: true);
+        // Merging with the distant group starts a fresh hold for its new pairs.
+        host.StepClustering(now + 300, forceRun: true);
+        host.StepClustering(now + BubbleClusterer.SplitHoldMs + 500, forceRun: true);
+        Assert(former.Routing.BubbleId != owner.Routing.BubbleId && near.Routing.BubbleId == owner.Routing.BubbleId,
+            "former manifest peer has left the bubble " + string.Join(", ", host.Sessions.ById.Values.Select(p =>
+                p.SessionId + "/" + p.Routing.BubbleId + "/" + (p.Routing.RealPos - at).x)));
+        former.SupportsAuthoritativeCargoCarrierFees = false;
+        host.Economy.ResolveActiveWallet(db.Players[owner.PlayerId], out _)[0] = 100;
+        CarrierCommitMsg Quote(bool withdraw)
+        {
+            var request = new CarrierQuoteRequestMsg { RequestId = Guid.NewGuid(), WorldEpoch = db.WorldEpoch,
+                ItemId = item.ItemId, ItemRevision = db.Items[item.ItemId].ItemRevision, PortId = 5, Withdraw = withdraw };
+            SendModWireMsg(host, 70, request);
+            var quote = wire.Sent.Select(p => p.Msg).OfType<CarrierQuoteMsg>().Last();
+            Assert(quote.Code == CargoTxCode.Ok, "managed quote accepted");
+            return new CarrierCommitMsg { RequestId = request.RequestId, QuoteId = quote.QuoteId, WorldEpoch = db.WorldEpoch };
+        }
+        int[] Removed(uint sid) => wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg)
+            .OfType<DespawnObjectMsg>().Select(d => d.InstanceId).ToArray();
+        var store = Quote(false);
+        Join(78, 100, waiting: () =>
+        {
+            while (overflow.CatchUpQueue.Count < 64)
+                overflow.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(PeerExt.InteractiveChannel, new ItemStateMsg()));
+            wire.Sent.Clear();
+            SendModWireMsg(host, 70, store);
+            foreach (uint sid in new uint[] { 71, 72, 75, 78 })
+                Assert(Removed(sid).SequenceEqual(new[] { (int)item.ItemId }), "one paid revocation for " + sid);
+            Assert(loading.CatchUpQueue.Count(p => p.Value is DespawnObjectMsg d && d.InstanceId == item.ItemId) == 1 &&
+                !host.Sessions.ById.ContainsKey(overflow.SessionId), "queued revocation survives another peer overflowing");
+            Assert(Removed(70).Length == 0 && Removed(unseen.SessionId).Length == 0 &&
+                wire.Sent.Any(p => p.SessionId == 70 && p.Msg is CarrierPlacementMsg) &&
+                wire.Sent.Any(p => p.SessionId == 70 && p.Msg is CargoStorageAgeMsg) &&
+                wire.Sent.Any(p => p.SessionId == 70 && p.Msg is ItemOwnershipMsg), "owner projection and no unknown remote removal");
+        });
+        var receipt = wire.Sent.Select(p => p.Msg).OfType<CarrierReceiptMsg>().Single();
+        wire.Sent.Clear();
+        var status = new CarrierStatusMsg { RequestId = store.RequestId, WorldEpoch = store.WorldEpoch };
+        SendModWireMsg(host, 70, status);
+        SendModWireMsg(host, 70, store);
+        Assert(!wire.Sent.Any(p => p.Msg is DespawnObjectMsg), "status and duplicate do not evict");
+
+        // Checkout refuses nonempty crates. Exercise the publisher separately with
+        // a child attached to the committed row, without relaxing that economy rule.
+        var child = item.Clone();
+        child.ItemId = db.AllocateItemId(); child.Placement = ItemPlacementKind.Container;
+        child.ParentItemId = item.ItemId; child.SceneKey = ""; child.CargoCarrierOwnerPlayerId = Guid.Empty;
+        db.Items.Add(child.ItemId, child);
+        Manifest(former, item.ItemId, child.ItemId);
+        Manifest(childOnly, child.ItemId);
+        wire.Sent.Clear();
+        typeof(WorldServerHost).GetMethod("PublishManagedCarrierPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
+            .Invoke(host, new object[] { receipt, owner, true });
+        Assert(Removed(72).SequenceEqual(new[] { (int)child.ItemId, (int)item.ItemId }) &&
+            Removed(74).SequenceEqual(new[] { (int)child.ItemId }), "children first, independent delivery witnesses");
+        db.Items.Remove(child.ItemId);
+        var withdraw = Quote(true);
+        wire.Sent.Clear();
+        SendModWireMsg(host, 70, withdraw);
+        Assert(wire.Sent.Any(p => p.SessionId == 71 && p.Msg is CarrierPlacementMsg placement &&
+            placement.Item.HolderNetId == owner.NetId) && !wire.Sent.Any(p => p.Msg is DespawnObjectMsg), "hand keeps radius delivery");
+        wire.Sent.Clear();
+        SendModWireMsg(host, 70, status);
+        Assert(!wire.Sent.Any(p => p.Msg is DespawnObjectMsg || p.Msg is CarrierPlacementMsg), "stale status has no projection");
+    }
+}

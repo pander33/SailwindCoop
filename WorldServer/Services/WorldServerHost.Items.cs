@@ -205,22 +205,33 @@ namespace SailwindCoop.WorldServer
         {
             if (item == null || spawn == null) return;
             var ownership = BuildOwnershipMessage(item);
+            void SendVisible(WorldClientSession peer)
+            {
+                if (CargoCarrierOwnership.IsVisibleTo(Database, item, peer.PlayerId))
+                    SendItemMessageToPeer(peer, spawn, ownership);
+            }
 
             if (vessel != null)
             {
                 Replication.SendToVesselBubbleOrQueue(
                     vessel,
-                    peer => SendItemMessageToPeer(peer, spawn, ownership),
+                    SendVisible,
                     parkedId => _pendingRestoredVesselItems.Add(parkedId),
                     includeJoiningPeers: true);
                 return;
             }
 
-            // WorldShore: only notify clients near the island so distant clients do not spawn items over unloaded terrain.
+            // A nested pose is local to the container. Route by the shore support
+            // while keeping the original pose and parent in the spawn.
+            var root = item;
+            for (int depth = 1; root.ParentItemId != 0; depth++)
+                if (depth >= 8 || !Database.Items.TryGetValue(root.ParentItemId, out root) ||
+                    root == null || root.Placement == ItemPlacementKind.Tombstone) return;
+            Vector3 origin = TryGetCargoCarrierShoreAnchor(root, out var anchor) ? anchor : root.LocalPos;
             Replication.SendWithinHorizontalRadius(
-                item.LocalPos,
+                origin,
                 ScopedReplicationService.DefaultShoreItemRadiusMeters,
-                peer => SendItemMessageToPeer(peer, spawn, ownership),
+                SendVisible,
                 includeJoiningPeers: true);
         }
 
@@ -1156,16 +1167,19 @@ namespace SailwindCoop.WorldServer
                 if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, wallNowMs);
                 else
                 {
-                    bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Container &&
-                        rec.Placement != ItemPlacementKind.Tombstone;
                     var guestSale = TakeGuestSale(rec, stateBubble);
-                    if (sellable && (dso.WalletTrade || guestSale != null)) rec.BeforeSale = rec.Clone();
+                    bool markedSale = dso.WalletTrade || guestSale != null;
+                    bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Tombstone &&
+                        (rec.Placement != ItemPlacementKind.Container || (markedSale && cartRoot != null));
+                    var sale = sellable ? new TradeItem { Guest = guestSale,
+                        SaleCartOwner = cartRoot?.CargoCarrierOwnerPlayerId ?? Guid.Empty } : null;
+                    if (sellable && markedSale) rec.BeforeSale = rec.Clone();
                     Database.ReleaseContents(rec);
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.CargoCarrierOwnerPlayerId = Guid.Empty;
                     rec.TombstoneReason = "BubbleDespawn";
                     rec.LifecycleRevision++;
-                    if (sellable && !ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs, guestSale)) return false;
+                    if (sellable && !ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs, sale)) return false;
                 }
                 if (rec.BeforeSale == null) ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
@@ -1751,7 +1765,7 @@ namespace SailwindCoop.WorldServer
                 if (peer == null || CargoCarrierOwnership.IsVisibleTo(cartRoot, peer.PlayerId) ||
                     (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
                      peer.Stage != PeerJoinStage.LoadingBootstrap)) continue;
-                bool member = peer.Stage == PeerJoinStage.Playing && bubble.MemberNetIds.Contains(peer.NetId);
+                bool member = bubble != null && peer.Stage == PeerJoinStage.Playing && bubble.MemberNetIds.Contains(peer.NetId);
                 var known = peer.CartProjectionItems;
                 if (!member && (known == null || known.Count == 0)) continue;
                 for (int s = subtree.Count - 1; s >= 0; s--)

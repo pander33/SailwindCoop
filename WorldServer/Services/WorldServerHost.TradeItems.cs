@@ -20,6 +20,8 @@ namespace SailwindCoop.WorldServer
             internal GuestSale Guest;
             // Captured at the purchase observation, never from a later mutable owner.
             internal Guid PurchaseBuyer;
+            // The parent of a nested sale can move or disappear before settlement.
+            internal Guid SaleCartOwner;
         }
 
         private readonly List<TradeItem> _tradeItems = new List<TradeItem>();
@@ -208,8 +210,9 @@ namespace SailwindCoop.WorldServer
             bool missingVessel = restored.VesselId == Guid.Empty
                 ? restored.Placement == ItemPlacementKind.VesselDeck
                 : !Database.Vessels.TryGetValue(restored.VesselId, out var vessel) || vessel == null || vessel.IsStored;
-            if (missingParent || missingVessel || !IsReasonablePos(restored.LocalPos) ||
-                restored.Placement == ItemPlacementKind.PlayerHand || restored.Placement == ItemPlacementKind.PlayerBelt)
+            bool recoverSupport = missingParent || missingVessel || !IsReasonablePos(restored.LocalPos) ||
+                restored.Placement == ItemPlacementKind.PlayerHand || restored.Placement == ItemPlacementKind.PlayerBelt;
+            if (recoverSupport)
             {
                 // Do not guess a new position if both the last confirmed support
                 // and the holder's live shore support are gone. Keep the preimage
@@ -222,14 +225,25 @@ namespace SailwindCoop.WorldServer
                 }
                 if (HasNonWorldSceneMetadata(restored.LastConfirmedSceneKey))
                     restored.LastConfirmedSceneKey = "";
-                foreach (var player in Database.Players.Values)
-                    for (int i = 0; i < player.BeltItemIds.Length; ++i)
-                        if (player.BeltItemIds[i] == restored.ItemId) player.BeltItemIds[i] = 0;
                 restored.NativeSocket = NativeSocketKind.None;
                 restored.NativeWall = default;
                 Database.RestoreHandPlacement(restored);
             }
             Database.Items[restored.ItemId] = restored;
+            var cart = CargoCarrierOwnership.ResolveCartRoot(Database, restored, out bool validChain);
+            if (!validChain || (evidence.SaleCartOwner != Guid.Empty &&
+                cart?.CargoCarrierOwnerPlayerId != evidence.SaleCartOwner))
+            {
+                Database.Items[removed.ItemId] = removed;
+                removed.TombstoneReason = "TradeReturnPending";
+                EmitLog("Trade return awaiting recovery for item #" + restored.ItemId + "; cart support changed.");
+                return;
+            }
+            if (cart != restored) restored.CargoCarrierOwnerPlayerId = Guid.Empty;
+            if (recoverSupport)
+                foreach (var player in Database.Players.Values)
+                    for (int i = 0; i < player.BeltItemIds.Length; ++i)
+                        if (player.BeltItemIds[i] == restored.ItemId) player.BeltItemIds[i] = 0;
             removed.BeforeSale = null;
             // The buyer's original unsettled debit remains valid if a rapid
             // resale was refused. Repoint that observation to the restored row;
@@ -242,15 +256,20 @@ namespace SailwindCoop.WorldServer
                 }
             _tradeItems.RemoveAll(t => t.Sale && ReferenceEquals(t.Row, removed));
 
+            // A rollback does not imply the bubble saw this private placement.
+            // Revoke only confirmed copies, including the leader's neutral replica.
+            if (cart != null && cart.CargoCarrierOwnerPlayerId != Guid.Empty)
+                EvictPersonalCartCopies(null, cart);
+
             // Some peers that saw the speculative removal may have since left
             // this scope. The next scoped baseline must explicitly revive them.
             foreach (var peer in _sessionsById.Values)
-                if (peer.Stage == PeerJoinStage.Playing &&
-                    (peer.Routing.BubbleId == evidence.Bubble ||
+                if (peer.Stage == PeerJoinStage.Playing && CargoCarrierOwnership.IsVisibleTo(Database, restored, peer.PlayerId) &&
+                    (peer.PlayerId == evidence.SaleCartOwner || peer.Routing.BubbleId == evidence.Bubble ||
                      evidence.EligiblePlayers?.Contains(peer.PlayerId) == true ||
                      peer.ScopedJoinItems?.Contains(restored.ItemId) == true))
                     MarkPeerEvictedLiveItem(peer, restored.ItemId);
-            Database.Vessels.TryGetValue(restored.VesselId, out var support);
+            Database.Vessels.TryGetValue(cart?.VesselId ?? restored.VesselId, out var support);
             var spawn = BuildDirectItemSpawnMsg(restored, support);
             spawn.Tick = Database.ServerTick;
             PublishScopedPluginItemSpawn(restored, support, spawn);
@@ -340,7 +359,7 @@ namespace SailwindCoop.WorldServer
 
         // False means the incoming speculative lifecycle itself was retired and
         // must not be relayed after its corrective server projection.
-        private bool ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs, GuestSale guest = null)
+        private bool ObserveTradeItem(ActiveBubble bubble, uint id, bool sale, long wallNowMs, TradeItem entry = null)
         {
             SweepExpiredTradeEvidence(wallNowMs);
             if (!Database.Items.TryGetValue(id, out var row)) return false;
@@ -354,13 +373,18 @@ namespace SailwindCoop.WorldServer
                         member.PlayerId != Guid.Empty)
                         eligible.Add(member.PlayerId);
             }
-            var entry = new TradeItem
+            entry ??= new TradeItem
             {
-                Row = row, Observed = row.Clone(),
-                Bubble = bubble != null ? bubble.BubbleId : 0u, EligiblePlayers = eligible,
-                Sale = sale, Until = wallNowMs + 30000, Guest = guest,
-                PurchaseBuyer = !sale && row.UnpaidPurchase ? row.OwnerPlayerId : Guid.Empty
+                SaleCartOwner = sale ? CargoCarrierOwnership.ResolveCartRoot(Database, row.BeforeSale)?.CargoCarrierOwnerPlayerId
+                    ?? Guid.Empty : Guid.Empty
             };
+            entry.Row = row;
+            entry.Observed = row.Clone();
+            entry.Bubble = bubble?.BubbleId ?? 0;
+            entry.EligiblePlayers = eligible;
+            entry.Sale = sale;
+            entry.Until = wallNowMs + 30000;
+            entry.PurchaseBuyer = !sale && row.UnpaidPurchase ? row.OwnerPlayerId : Guid.Empty;
             // Keep the separate, exact same-session guest-sale lifetime unchanged.
             if (!KeepGuestEvidence(entry) && _tradeItems.Count >= OrdinaryTradeEvidenceLimit)
             {
@@ -411,13 +435,19 @@ namespace SailwindCoop.WorldServer
             // not authorize spending on that buyer's speculative item.
             if (!evidence.Sale && row.UnpaidPurchase && evidence.PurchaseBuyer != Guid.Empty &&
                 evidence.PurchaseBuyer != session.PlayerId) return false;
-            // A marked sale has a server-owned preimage. Use the existing
-            // ownership policy (open worlds still permit selling another player's
-            // property), not the presence of a nearby actor, to authorize its
-            // credit or rollback. Older unmarked evidence has no seller identity.
-            if (evidence.Sale && row.BeforeSale != null && Economy.OwnershipPolicy != ItemOwnershipPolicy.Open &&
-                (!Database.Players.TryGetValue(session.PlayerId, out var seller) || !Economy.CanUse(seller, row.BeforeSale)))
-                return false;
+            // Both the original and the current cart must allow this seller.
+            // Open affects economic access only, never private cart custody.
+            if (evidence.Sale)
+            {
+                if (evidence.SaleCartOwner != Guid.Empty && evidence.SaleCartOwner != session.PlayerId) return false;
+                if (row.BeforeSale != null)
+                {
+                    if (!CargoCarrierOwnership.CanWithdraw(Database, row.BeforeSale, session.PlayerId)) return false;
+                    if (Economy.OwnershipPolicy != ItemOwnershipPolicy.Open &&
+                        (!Database.Players.TryGetValue(session.PlayerId, out var seller) || !Economy.CanUse(seller, row.BeforeSale)))
+                        return false;
+                }
+            }
             if (evidence.Bubble != 0u && evidence.Bubble == session.Routing.BubbleId) return true;
             if (evidence.EligiblePlayers != null && evidence.EligiblePlayers.Contains(session.PlayerId)) return true;
             if (row.OwnerPlayerId == session.PlayerId || row.AccessMode == ItemAccessMode.Public) return true;

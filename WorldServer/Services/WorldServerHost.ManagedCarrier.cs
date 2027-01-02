@@ -92,15 +92,13 @@ namespace SailwindCoop.WorldServer
             Send(actor);
             if (broadcast)
             {
-                var removal = !hand ? new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = spawn.InstanceId } : null;
+                if (!hand) EvictPersonalCartCopies(bubble, item);
                 Replication.SendWithinHorizontalRadius(item.LocalPos, ScopedReplicationService.DefaultShoreItemRadiusMeters,
                     peer =>
                     {
                         if (ReferenceEquals(peer, actor)) return;
                         if (hand || CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId))
                             Send(peer);
-                        else if (removal != null)
-                            SendItemMessageToPeer(peer, removal, null);
                     }, includeJoiningPeers: true);
             }
         }
