@@ -86,7 +86,7 @@ namespace SailwindCoop.Sync
             // this game build's entry shape is not recognised, preserve the
             // established membership hooks without inventing a fee.
             if (!PaidCartNativeHooks.Install(harmony, hooks, withdraw: false))
-                TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
+                TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreCargoInsert), postfixName: nameof(PostCargoInsert));
             if (!PaidCartNativeHooks.Install(harmony, hooks, withdraw: true))
                 TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
             InstallAuthoritativeCarrier(harmony);
@@ -1113,6 +1113,21 @@ namespace SailwindCoop.Sync
 
         // Cargo load/unload runs locally (own wallet); we only mirror the resulting membership.
         // After InsertItem the item's CargoPort is the carrier's port — forward it.
+
+        private static bool PreCargoInsert(ShipItem __0)
+        {
+            try
+            {
+                if (ItemSync.Instance?.IsConnectedSession == true && !ItemSync.ApplyingCargo && !InteractionContext.Suppressed &&
+                    __0 != null && !ItemOwnership.CanStoreInPersonalCart(__0))
+                {
+                    NotificationUi.instance?.ShowNotification("Cannot store another player's protected item in your cart.");
+                    return false;
+                }
+            }
+            catch (Exception e) { WarnPatch("[ItemPatches] PreCargoInsert: " + e.Message); }
+            return true;
+        }
 
         private static void PostCargoInsert(ShipItem __0, bool __runOriginal)
         {

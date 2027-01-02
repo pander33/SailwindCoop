@@ -59,6 +59,12 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
+                if (ItemSync.Instance?.IsConnectedSession == true && !ItemSync.ApplyingCargo && !InteractionContext.Suppressed &&
+                    __0 != null && !ItemOwnership.CanStoreInPersonalCart(__0))
+                {
+                    NotificationUi.instance?.ShowNotification("Cannot store another player's protected item in your cart.");
+                    return false;
+                }
                 __state = Begin(__instance, __0, null, false, __originalMethod);
                 return TryQuote(__state, () => __instance.GetTransportPrice(__0));
             }

@@ -2,6 +2,10 @@
 
 All notable user-facing changes are documented in this file.
 
+## [Unreleased]
+
+- **Individual port cargo carts (protocol 159):** port cargo carts (`CargoCarrier`) are now individual per player — each player sees and withdraws only their own stored cart items. Under `CoopProtected` / `StrictPersonal`, another player's protected items cannot be placed into your personal cart. Existing worlds migrate personal cart items into their owners' carts automatically, while unowned legacy cart items remain accessible until withdrawn.
+
 ## [0.21.0] - 2027-01-01
 
 - **Everyone must update:** update the Dedicated server, host, and all clients together.

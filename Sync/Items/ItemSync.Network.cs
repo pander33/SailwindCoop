@@ -464,7 +464,9 @@ namespace SailwindCoop.Sync
             bool pose = msg.Action == ItemAction.Pose;
             bool consume = msg.Action == ItemAction.Consume;
             bool physicalConsume = SessionGateway.IsDedicatedPlaying && msg.IsPhysicalConsumption;
-            if (msg.Action == ItemAction.Inventory && msg.InventorySlot < 0 && _restoringItems.ContainsKey(msg.InstanceId))
+            if (((msg.Action == ItemAction.Inventory && msg.InventorySlot < 0) ||
+                 (msg.Action == ItemAction.Cargo && msg.CargoPort < 0)) &&
+                _restoringItems.ContainsKey(msg.InstanceId))
             {
                 if (IsCurrentItemEntry(HostLookup(msg.InstanceId, msg.PrefabIndex)))
                     _restoringItems.Remove(msg.InstanceId);
@@ -539,6 +541,11 @@ namespace SailwindCoop.Sync
             }
             if (msg.Action == ItemAction.Cargo)
             {
+                if (SessionGateway.IsDedicatedPlaying && actor != SessionGateway.LocalNetId())
+                {
+                    ApplyRemotePersonalCargo(e, msg, actor);
+                    return;
+                }
                 BeginCargoRequest(e, msg, actor, fromPeer);
                 return; // no holder, revision, or sender acknowledgement until membership is confirmed
             }

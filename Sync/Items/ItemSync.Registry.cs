@@ -755,7 +755,7 @@ namespace SailwindCoop.Sync
                 if (_pendingSpawns.ContainsKey(e.InstanceId) || _pendingStates.ContainsKey(e.InstanceId) ||
                     _localClaimed.Contains(e.InstanceId) || _pendingClientItems.Contains(e.Item) ||
                     IsOperationCreated(e.Item) || e.Item == _pendingHeldItem || e.Item.held != null ||
-                    _localHeld.ContainsKey(e.Item)) continue;
+                    _localHeld.ContainsKey(e.Item) || CargoPortOf(e.Item) >= 0) continue;
                 // On Dedicated, WorldServer's ItemLedger is the durable authority for live world items.
                 // Never let an empty/partial peer-leader manifest wipe items the server confirmed alive.
                 if (!_tombstones.Contains(e.InstanceId) && ItemDedicatedBridge.IsAuthoritativeLiveItem(e.InstanceId))
@@ -1806,7 +1806,8 @@ namespace SailwindCoop.Sync
             {
                 foreach (var e in _items)
                 {
-                    if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
+                    if (e.Item == null || e.ParkedRemoteHand || e.InventorySlot >= 0 || InPersonalInventory(e.Item) ||
+                        CargoPortOf(e.Item) >= 0 || !ShouldReplicate(e.Item)) continue;
                     bool inCrate = CrateIdOf(e.Item) > 0;
                     if ((pass == 0) == inCrate) continue;
                     if (!CanPublishPassiveSpawn(e) || IsOnForeignDedicatedBoat(e.Item)) continue;

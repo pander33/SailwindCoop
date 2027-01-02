@@ -59,6 +59,8 @@ namespace SailwindCoop.Runtime
                 { Notify("Server cart is not ready. No fee was charged."); return; }
                 if (_intent.Pending != null)
                 { Notify("Still checking the previous cart move with the server."); return; }
+                if (!withdraw && item != null && !ItemOwnership.CanStoreInPersonalCart(item))
+                { ClearQuote(); Notify("Cannot store another player's protected item in your cart."); return; }
                 if (CoopBehaviour.Instance.Items.TrySelectManagedCarrier(carrier, item, pointer, withdraw, out var input) == false)
                 { ClearQuote(); Notify("Use the cart with free hands and select a synced item."); return; }
 

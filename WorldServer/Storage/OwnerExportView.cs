@@ -631,6 +631,11 @@ namespace SailwindCoop.WorldServer
                 item.HolderPlayerId != Guid.Empty && item.HolderPlayerId != owner)
                 return true;
 
+            // Rule 5: stored in another player's personal port cart.
+            if (WorldServerHost.CargoCarrierIndex(item) >= 0 &&
+                item.CargoCarrierOwnerPlayerId != Guid.Empty && item.CargoCarrierOwnerPlayerId != owner)
+                return true;
+
             // Rule 5: host crew mission cargo is the owner's (unless held/belted by another player, checked above,
             // or sitting on a left vessel / inside a left container, checked below).
             isHostMissionCargo = IsHostCrewMissionCargo(db, item, keptMissionCrewId, playerCrewBeforePrune, keptContractCargoIds);
@@ -1051,6 +1056,7 @@ namespace SailwindCoop.WorldServer
 
             SyncMushroomSidecar(db);
             CargoStorageCalendar.Save(db);
+            CargoCarrierOwnership.Save(db);
             db.Sidecars.Remove(EoCargoConditions.SidecarKey);
             db.PersistSpawnSidecar();
         }

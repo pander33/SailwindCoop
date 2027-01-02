@@ -86,7 +86,9 @@ namespace SailwindCoop.Net
         // Update Embedded, Dedicated and both client editions together. Durable vessel poses remain native.
         // EconomyState carries the goods of the mission offices, EconomyDelta the goods taken from them.
         // HouseDoor appends the vessel slot, Guid and manifest generation for cabins. Island frames are unchanged.
-        public const int Version = 158; // Dedicated / EmbeddedHost.
+        // 159: individual per-player port carts (CargoCarrier): cart items are isolated to their depositor
+        // and never replicated into other players' CargoCarrier.cargo.
+        public const int Version = 159; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

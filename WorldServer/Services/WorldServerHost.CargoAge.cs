@@ -49,7 +49,8 @@ namespace SailwindCoop.WorldServer
             if (pos == Vector3.zero || !IsReasonablePos(pos)) return;
             var change = new CargoStorageAgeMsg { Rows = new[] { CargoAgeRow(item, carrier) } };
             Replication.SendWithinHorizontalRadius(pos, StorageAudienceMeters,
-                peer => SendCargoAge(peer, change), includeJoiningPeers: true);
+                peer => { if (carrier < 0 || CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId)) SendCargoAge(peer, change); },
+                includeJoiningPeers: true);
         }
 
         internal void AdvanceCargoStorageAge(int previousDay)
@@ -87,6 +88,7 @@ namespace SailwindCoop.WorldServer
             foreach (var item in stored ?? Database.Items.Values)
             {
                 if (!TryCargoAgeRouteAnchor(item, out int carrier, out var pos) ||
+                    !CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId) ||
                     !WithinCargoAgeAudience(pos, center, StorageAudienceMeters)) continue;
                 rows.Add(CargoAgeRow(item, carrier));
                 if (rows.Count != CargoStorageAgeMsg.Limit) continue;
@@ -167,6 +169,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (Database.Items.TryGetValue((uint)pair.Key, out var item) &&
                         TryCargoAgeRouteAnchor(item, out _, out var pos) &&
+                        CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId) &&
                         WithinCargoAgeAudience(pos, viewer, CargoAgeRetainMeters)) continue;
                     (departed ??= new List<int>()).Add(pair.Key);
                 }
@@ -183,6 +186,7 @@ namespace SailwindCoop.WorldServer
                         {
                             if (!Database.Items.TryGetValue(id, out var item) ||
                                 !TryCargoAgeRouteAnchor(item, out int carrier, out var pos) ||
+                                !CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId) ||
                                 !WithinCargoAgeAudience(pos, viewer, StorageAudienceMeters)) continue;
                             var row = CargoAgeRow(item, carrier);
                             if (cursor.Known.TryGetValue(row.ItemId, out var prior) && SameCargoAgeProjection(prior, row)) continue;
@@ -210,6 +214,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (row.Carrier >= 0 && Database.Items.TryGetValue((uint)row.ItemId, out var item) &&
                     TryCargoAgeRouteAnchor(item, out _, out var pos) &&
+                    CargoCarrierOwnership.IsVisibleTo(item, peer.PlayerId) &&
                     IsReasonablePos(peer.Routing.RealPos) &&
                     WithinCargoAgeAudience(pos, peer.Routing.RealPos, CargoAgeRetainMeters))
                     known[row.ItemId] = row;

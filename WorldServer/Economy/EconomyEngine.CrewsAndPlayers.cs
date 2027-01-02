@@ -1864,6 +1864,16 @@ namespace SailwindCoop.WorldServer
             if (item.Placement == ItemPlacementKind.PlayerBelt && _db.Players.TryGetValue(item.HolderPlayerId, out var holder) &&
                 item.SlotKey < holder.BeltItemIds.Length)
                 RestoreBeltSlot(item, holder);
+            if (WorldServerHost.CargoCarrierIndex(item) >= 0)
+            {
+                if (item.CargoCarrierOwnerPlayerId == Guid.Empty &&
+                    item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != Guid.Empty)
+                    item.CargoCarrierOwnerPlayerId = item.OwnerPlayerId;
+            }
+            else
+            {
+                item.CargoCarrierOwnerPlayerId = Guid.Empty;
+            }
         }
 
         internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)
@@ -2626,7 +2636,9 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in _db.Items)
             {
                 ItemRecord item = kv.Value;
-                if (item != null && item.HolderPlayerId == playerId && item.Placement == ItemPlacementKind.PlayerBelt)
+                if (item != null &&
+                    ((item.HolderPlayerId == playerId && item.Placement == ItemPlacementKind.PlayerBelt) ||
+                     (WorldServerHost.CargoCarrierIndex(item) >= 0 && item.CargoCarrierOwnerPlayerId == playerId)))
                     removedItemIds.Add(kv.Key);
             }
 
@@ -3028,7 +3040,8 @@ namespace SailwindCoop.WorldServer
             {
                 ItemRecord item = kv.Value;
                 if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
-                if (item.HolderPlayerId == playerId && item.Placement == ItemPlacementKind.PlayerBelt)
+                if ((item.HolderPlayerId == playerId && item.Placement == ItemPlacementKind.PlayerBelt) ||
+                    (WorldServerHost.CargoCarrierIndex(item) >= 0 && item.CargoCarrierOwnerPlayerId == playerId))
                 {
                     predictedRemovedItems.Add(kv.Key);
                     continue;
@@ -3062,10 +3075,13 @@ namespace SailwindCoop.WorldServer
                     uint cargoIid = cr.CargoItemIds[k];
                     if (_db.Items.TryGetValue(cargoIid, out ItemRecord cargoItem) && cargoItem != null)
                     {
-                        bool heldByOther = (cargoItem.Placement == ItemPlacementKind.PlayerHand ||
+                        bool heldByOther = ((cargoItem.Placement == ItemPlacementKind.PlayerHand ||
                                             cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
                                            cargoItem.HolderPlayerId != Guid.Empty &&
-                                           cargoItem.HolderPlayerId != playerId;
+                                           cargoItem.HolderPlayerId != playerId) ||
+                                           (WorldServerHost.CargoCarrierIndex(cargoItem) >= 0 &&
+                                            cargoItem.CargoCarrierOwnerPlayerId != Guid.Empty &&
+                                            cargoItem.CargoCarrierOwnerPlayerId != playerId);
                         if (!heldByOther)
                             predictedRemovedItems.Add(cargoIid);
                     }

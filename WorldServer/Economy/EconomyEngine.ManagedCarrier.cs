@@ -110,6 +110,7 @@ namespace SailwindCoop.WorldServer
                 placed.DaysInStorage = 0;
                 placed.CargoStorageLastCountedDay = plan.Request.Withdraw ? 0 : Math.Max(1, _db.GameDay);
                 placed.CargoStorageStayRevision = placed.ItemRevision;
+                placed.CargoCarrierOwnerPlayerId = plan.Request.Withdraw ? Guid.Empty : actor;
                 placed.HolderPlayerId = plan.Request.Withdraw ? actor : Guid.Empty;
                 placed.Placement = plan.Request.Withdraw ? ItemPlacementKind.PlayerHand : ItemPlacementKind.WorldShore;
                 placed.SceneKey = plan.Request.Withdraw ? "" : VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + plan.Request.PortId);
@@ -177,9 +178,13 @@ namespace SailwindCoop.WorldServer
             {
                 if (storedAt != request.PortId)
                 { detail = "This item is not in the selected carrier."; return false; }
+                if (!CargoCarrierOwnership.CanWithdraw(item, actor))
+                { detail = "This item is stored in another player's cart."; return false; }
             }
             else
             {
+                if (!CargoCarrierOwnership.CanStore(_db, OwnershipPolicy, player, item))
+                { detail = "Cannot store another player's protected item in your personal cart."; return false; }
                 bool hand = item.Placement == ItemPlacementKind.PlayerHand && item.HolderPlayerId == actor;
                 // The native Store UI points at a loose sold item while the
                 // pointer is empty. Do not require held cargo, and never trust
@@ -290,6 +295,7 @@ namespace SailwindCoop.WorldServer
             var item = WorldDatabase.ReadItem(r, 7);
             item.CargoStorageLastCountedDay = r.ReadInt32();
             item.CargoStorageStayRevision = r.ReadUInt32();
+            item.CargoCarrierOwnerPlayerId = withdraw ? Guid.Empty : entry.PlayerId;
             int len = r.ReadByte();
             if (len < 5 || len > 64) throw new InvalidDataException("Invalid managed carrier extras.");
             item.ExtraValues = new float[len];

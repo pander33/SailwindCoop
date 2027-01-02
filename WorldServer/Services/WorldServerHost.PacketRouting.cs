@@ -353,6 +353,30 @@ namespace SailwindCoop.WorldServer
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
+                            if (action.Action == ItemAction.Cargo)
+                            {
+                                int storedCarrier = CargoCarrierIndex(item);
+                                if (action.CargoPort >= 0)
+                                {
+                                    if ((storedCarrier >= 0 && !CargoCarrierOwnership.CanWithdraw(item, session.PlayerId)) ||
+                                        !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, Database.Players[session.PlayerId], item))
+                                    {
+                                        SendPersonalCartRejection(dualBubble, session, item, action,
+                                            "Cannot store another player's protected item in your personal cart.");
+                                        return;
+                                    }
+                                }
+                                else if (storedCarrier >= 0)
+                                {
+                                    if (!CargoCarrierOwnership.CanWithdraw(item, session.PlayerId))
+                                    {
+                                        SendPersonalCartRejection(dualBubble, session, item, action,
+                                            "This item is stored in another player's cart.");
+                                        return;
+                                    }
+                                    RestoreCartReplicaForWithdrawal(dualBubble, session, item);
+                                }
+                            }
                             if (dualBubble.LeaderNetId == 0 && (action.Action == ItemAction.Inventory ||
                                 action.Action == ItemAction.Pickup || action.Action == ItemAction.Drop))
                                 ObserveLeaderlessShoreRelease(session, dualBubble, item, action, payload, channel, method);
@@ -824,6 +848,13 @@ namespace SailwindCoop.WorldServer
                             }
                             else if (spMsg.FreightId != Guid.Empty)
                                 payload = new ArraySegment<byte>(payload.Array, payload.Offset, payload.Count - 16);
+                            if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
+                                Database.Items.TryGetValue((uint)spMsg.InstanceId, out var spawnedCart) &&
+                                CargoCarrierIndex(spawnedCart) >= 0 && spawnedCart.CargoCarrierOwnerPlayerId != Guid.Empty)
+                            {
+                                RelayPersonalCartBubbleUpdate(stateBubble, session, spawnedCart, MsgType.SpawnObject, payload, method);
+                                return;
+                            }
                         }
                         else if (type == MsgType.DespawnObject)
                         {
@@ -862,6 +893,12 @@ namespace SailwindCoop.WorldServer
                             }
                             if (isMsg.Sold) MarkFormerLeaderItemChanged((uint)isMsg.InstanceId);
                             ObserveHorizonLamp(stateBubble, session, isMsg);
+                            if (isMsg.InstanceId > 0 && Database.Items.TryGetValue((uint)isMsg.InstanceId, out var cartStateRow) &&
+                                CargoCarrierIndex(cartStateRow) >= 0 && cartStateRow.CargoCarrierOwnerPlayerId != Guid.Empty)
+                            {
+                                RelayPersonalCartBubbleUpdate(stateBubble, session, cartStateRow, MsgType.ItemState, payload, method);
+                                return;
+                            }
                         }
                         else if (type == MsgType.ItemExtra)
                         {

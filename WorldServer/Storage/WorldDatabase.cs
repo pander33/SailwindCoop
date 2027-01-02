@@ -94,6 +94,7 @@ namespace SailwindCoop.WorldServer
             new KeyValuePair<string, Func<WorldDatabase, bool>>(HousesSidecarKey, _ => true),
             new KeyValuePair<string, Func<WorldDatabase, bool>>(NativeMushroomKey, db => db.HasMushroomRowsForCheckpoint()),
             new KeyValuePair<string, Func<WorldDatabase, bool>>(CargoStorageCalendar.SidecarKey, CargoStorageCalendar.HasRowsForCheckpoint),
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(CargoCarrierOwnership.SidecarKey, CargoCarrierOwnership.HasRowsForCheckpoint),
             new KeyValuePair<string, Func<WorldDatabase, bool>>(EoCargoConditions.SidecarKey, EoCargoConditions.HasRowsForCheckpoint),
         };
 
@@ -994,6 +995,13 @@ namespace SailwindCoop.WorldServer
                         Include(item);
                     continue;
                 }
+                if (WorldServerHost.CargoCarrierIndex(item) >= 0)
+                {
+                    if ((playerId != Guid.Empty && CargoCarrierOwnership.IsVisibleTo(item, playerId)) ||
+                        (fullWorldExport && item.CargoCarrierOwnerPlayerId == Guid.Empty))
+                        Include(item);
+                    continue;
+                }
                 if (fullWorldExport || TryResolveItemRelevance(item, playerId, spawnPos))
                     Include(item);
             }
@@ -1091,6 +1099,8 @@ namespace SailwindCoop.WorldServer
                 }
                 if (IsActiveWorldVessel(cur.VesselId))
                     return true;
+                if (WorldServerHost.CargoCarrierIndex(cur) >= 0)
+                    return CargoCarrierOwnership.IsVisibleTo(cur, playerId);
                 if (!string.IsNullOrEmpty(cur.SceneKey) &&
                     (cur.SceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
                      cur.SceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0))
@@ -1120,6 +1130,7 @@ namespace SailwindCoop.WorldServer
             PersistHousesSidecar();
             SaveMushroomDoses();
             CargoStorageCalendar.Save(this);
+            CargoCarrierOwnership.Save(this);
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
@@ -1291,6 +1302,7 @@ namespace SailwindCoop.WorldServer
                 LoadMushroomDoses();
                 EoCargoConditions.Load(this);
                 CargoStorageCalendar.Load(this);
+                CargoCarrierOwnership.Load(this);
                 if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
             }
         }

@@ -313,6 +313,15 @@ namespace SailwindCoop.WorldServer
             item.LocalPos = spot.Pos;
             item.LocalRot = spot.Rot;
             item.SceneKey = spot.Scene;
+            if (WorldServerHost.CargoCarrierIndex(item) >= 0 && w.Carried.Contains(old.CargoCarrierOwnerPlayerId))
+            {
+                item.CargoCarrierOwnerPlayerId = old.CargoCarrierOwnerPlayerId;
+                Tell(w, old.CargoCarrierOwnerPlayerId);
+            }
+            else
+            {
+                item.CargoCarrierOwnerPlayerId = Guid.Empty;
+            }
             return spot;
         }
 
@@ -329,6 +338,7 @@ namespace SailwindCoop.WorldServer
         {
             if (w.Carried.Contains(old.OwnerPlayerId)) return old.OwnerPlayerId;
             if (w.Carried.Contains(old.HolderPlayerId)) return old.HolderPlayerId;
+            if (w.Carried.Contains(old.CargoCarrierOwnerPlayerId)) return old.CargoCarrierOwnerPlayerId;
             return w.CarriedCrews.Contains(old.OwnerCrewId) ? w.Fresh.Crews[old.OwnerCrewId].LeaderPlayerId : Guid.Empty;
         }
 

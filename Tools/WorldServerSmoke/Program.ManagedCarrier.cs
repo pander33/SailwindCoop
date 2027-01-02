@@ -144,11 +144,19 @@ internal static partial class Program
                 string.IsNullOrEmpty(source.SceneKey) && wallet[0] == 100 && ownerBalance[0] == 200,
                 "a financed crate cannot be moved into the cart through the sale-policy alias");
             host.Database.Sidecars.Remove(collateralSidecar);
+            // Under CoopProtected/StrictPersonal, another player cannot lock someone else's personal crate into their personal cart.
+            var foreignStoreAttempt = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 70, foreignStoreAttempt);
+            Assert(Reply<CarrierQuoteMsg>(70, foreignStoreAttempt.RequestId).Code == CargoTxCode.Rejected && wallet[0] == 100,
+                "protected policy blocks storing another player's personal cargo into a different player's personal cart");
+            // Switch source to Public so both actors may compete to store it into their own personal carts.
+            source.AccessMode = ItemAccessMode.Public;
+            source.OwnerPlayerId = Guid.Empty;
             var rivalAttempt = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 71, rivalAttempt);
             var competing = Reply<CarrierQuoteMsg>(71, rivalAttempt.RequestId);
             Assert(competing.Code == CargoTxCode.Ok && ownerBalance[0] == 200,
-                "nearby owner can independently obtain a competing quote without being charged");
+                "nearby actor can independently obtain a competing quote without being charged");
             var input = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 70, input);
             var quote = Reply<CarrierQuoteMsg>(70, input.RequestId);
@@ -161,20 +169,27 @@ internal static partial class Program
             storedRevision = stored.ItemRevision;
             Assert(storedReceipt.Code == CargoTxCode.Ok && storedReceipt.ItemRevision == storedRevision &&
                 storedReceipt.OperationId != 0 && wallet[0] == 98 && WorldServerHost.CargoCarrierIndex(stored) == port &&
+                stored.CargoCarrierOwnerPlayerId == first.PlayerId &&
                 stored.DaysInStorage == 0 && stored.CargoStorageLastCountedDay == host.Database.GameDay &&
-                stored.OwnerPlayerId == other.PlayerId && stored.AccessMode == ItemAccessMode.Personal && ownerBalance[0] == 200,
-                "non-owner stores with one debit to own wallet and keeps original cargo ownership");
+                stored.AccessMode == ItemAccessMode.Public && ownerBalance[0] == 200,
+                "depositor stores into personal cart with one debit to own wallet");
             SendModWireMsg(host, 71, Confirm(competing, rivalAttempt));
             Assert(Reply<CarrierReceiptMsg>(71, rivalAttempt.RequestId).Code == CargoTxCode.StaleQuote &&
                 ownerBalance[0] == 200 && wallet[0] == 98, "competing quote cannot place or charge a second time");
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.HolderNetId == 0 &&
                 p.Item.Revision == storedRevision), "managed store projected directly to actor");
-            Assert(transport.Sent.Any(s => s.SessionId == 71 && s.Msg is CarrierPlacementMsg p &&
-                p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.Revision == storedRevision),
-                "nearby non-paying observer receives the same canonical cart placement");
+            Assert(!transport.Sent.Any(s => s.SessionId == 71 && s.Msg is CarrierPlacementMsg p &&
+                p.Item.InstanceId == itemId && p.Item.CargoPort == port) &&
+                transport.Sent.Any(s => s.SessionId == 71 && s.Msg is DespawnObjectMsg d &&
+                d.Kind == (byte)NetObjKind.Item && d.InstanceId == itemId),
+                "nearby observer receives despawn rather than seeing another player's personal cart item");
             Assert(!transport.Sent.Any(s => s.SessionId == 73 && s.Msg is CarrierPlacementMsg),
                 "distant actor receives no out-of-scope carrier placement");
+            var rivalWithdraw = QuoteInput(host, stored, withdraw: true);
+            SendModWireMsg(host, 71, rivalWithdraw);
+            Assert(Reply<CarrierQuoteMsg>(71, rivalWithdraw.RequestId).Code == CargoTxCode.Rejected && ownerBalance[0] == 200,
+                "another player cannot withdraw an item from the depositor's personal cart");
             SendModWireMsg(host, 70, paidStore);
             Assert(Reply<CarrierReceiptMsg>(70, input.RequestId).OperationId == storedReceipt.OperationId && wallet[0] == 98,
                 "retransmitting a carrier confirmation cannot charge again");
@@ -205,13 +220,15 @@ internal static partial class Program
             removedRevision = withdrawn.ItemRevision;
             Assert(Reply<CarrierReceiptMsg>(70, paidWithdraw.RequestId).Code == CargoTxCode.Ok && wallet[0] == 88 &&
                 withdrawn.Placement == ItemPlacementKind.PlayerHand && withdrawn.HolderPlayerId == first.PlayerId &&
-                withdrawn.SceneKey == "" && withdrawn.OwnerPlayerId == other.PlayerId && ownerBalance[0] == 200 &&
-                removedRevision > storedRevision, "non-owner withdrawal atomically charges the payer and preserves ownership");
-            Assert(!host.Economy.CanSellCargo(payer, withdrawn) && host.Economy.CanSellCargo(owner, withdrawn),
-                "the carrier handover does not give the payer the right to sell foreign cargo");
+                withdrawn.CargoCarrierOwnerPlayerId == Guid.Empty &&
+                withdrawn.SceneKey == "" && withdrawn.AccessMode == ItemAccessMode.Public && ownerBalance[0] == 200 &&
+                removedRevision > storedRevision, "depositor withdrawal atomically charges the payer and clears cart ownership");
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
                 p.Item.Revision == removedRevision), "managed handover projects authoritative holder only after commit");
+            Assert(transport.Sent.Any(s => s.SessionId == 71 && s.Msg is CarrierPlacementMsg p &&
+                p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
+                p.Item.Revision == removedRevision), "nearby observer sees withdrawn cargo appear in depositor's hand");
             // A crate already imported into storage from a legacy save has an exact,
             // pinned charge, and aging past the verified ceiling must not trap it.
             emptyCrate.SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + port);
@@ -235,7 +252,7 @@ internal static partial class Program
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             var recovered = host.Database.Items[itemId];
             Assert(wallet[0] == 88 && recovered.ItemRevision == removedRevision + 1 &&
-                recovered.HolderPlayerId == Guid.Empty && recovered.OwnerPlayerId == other.PlayerId &&
+                recovered.HolderPlayerId == Guid.Empty && recovered.AccessMode == ItemAccessMode.Public &&
                 recovered.Placement == ItemPlacementKind.WorldShore && recovered.CargoStorageStayRevision == removedRevision,
                 "crash replays the debit and storage phase, then releases the disconnected hand once");
             uint actor = AuthenticateModClient(host, transport, 72, first, "Returned", null, out bool rejected,
@@ -303,7 +320,8 @@ internal static partial class Program
         {
             var stored = host.Database.Items[itemId];
             Assert(stored.ItemRevision == storedRevision && stored.CargoStorageStayRevision == 0 &&
-                WorldServerHost.CargoCarrierIndex(stored) == port, "cart storage also survives a checkpoint with no runtime stay revision");
+                WorldServerHost.CargoCarrierIndex(stored) == port && stored.CargoCarrierOwnerPlayerId == first.PlayerId,
+                "cart storage and personal cart owner also survive a checkpoint with no runtime stay revision");
             uint actor = AuthenticateModClient(host, transport, 77, first, "Returned for stored receipt", null, out bool rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected, "payer can reconnect after restow");

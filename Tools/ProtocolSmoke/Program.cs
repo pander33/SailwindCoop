@@ -820,7 +820,7 @@ namespace ProtocolSmoke
             TestCargoUnitQuoteWire(failures);
             TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 158) failures.Add("the WorldServer protocol is 158");
+            if (wireVersion != 159) failures.Add("the WorldServer protocol is 159");
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestFastSleep157Wire(failures);

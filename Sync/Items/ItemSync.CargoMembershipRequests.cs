@@ -24,6 +24,76 @@ namespace SailwindCoop.Sync
         private float _nextCargoRetry;
         private float _nextCargoRejectLog;
 
+        private void ApplyRemotePersonalCargo(ItemEntry entry, ItemRequestMsg msg, uint actor)
+        {
+            if (entry == null || entry.Item == null || !ItemCargoMembershipPolicy.ValidPort(msg.CargoPort))
+                return;
+            _pendingBootstrapMemberships.Remove(entry.InstanceId);
+            _pendingCargoRequests.Remove(entry.InstanceId);
+            CancelCrateRequest(entry.InstanceId);
+            CancelPendingDynamic(entry.Item);
+            ClearClientHeldPose(entry);
+            if (msg.RequestId != 0 && (entry.AckRequester != actor ||
+                unchecked((int)(msg.RequestId - entry.AckRequest)) >= 0))
+            {
+                entry.AckRequester = actor;
+                entry.AckRequest = msg.RequestId;
+            }
+
+            if (msg.CargoPort >= 0)
+            {
+                // Individual port carts: never insert another player's cart item into the
+                // bubble leader's own CargoCarrier. Keep it hidden until WorldServer evicts
+                // non-owner copies and confirms storage to the depositor.
+                if (CargoPortOf(entry.Item) >= 0)
+                    TryApplyCargoMembership(entry.Item, -1, projectAge: false);
+                if (entry.Item is ShipItemLampHook stowedHook) ReleaseLegacyHookOccupant(stowedHook);
+                WakeSupportedItems(entry.Item);
+                entry.InventorySlot = -1;
+                SetHolder(entry, 0);
+                _localHeld.Remove(entry.Item);
+                EnterRemoteInventoryHidden(entry.Item, "host remote cargo in #" + entry.Index);
+                var state = BuildState(entry, _clock.ServerTick);
+                state.CargoPort = msg.CargoPort;
+                state.HolderNetId = 0;
+                state.CrateId = 0;
+                state.InventorySlot = -1;
+                state.Frame = CoordFrame.World;
+                state.BoatIndex = BoatLocator.NoBoat;
+                bool finitePos = !float.IsNaN(msg.Pos.sqrMagnitude) && !float.IsInfinity(msg.Pos.sqrMagnitude);
+                bool finiteRot = !float.IsNaN(msg.Rot.x) && !float.IsNaN(msg.Rot.y) && !float.IsNaN(msg.Rot.z) && !float.IsNaN(msg.Rot.w);
+                if (msg.Frame == CoordFrame.World && finitePos && msg.Pos != Vector3.zero)
+                {
+                    state.Pos = msg.Pos;
+                    state.Rot = finiteRot ? msg.Rot : Quaternion.identity;
+                    state.Vel = Vector3.zero;
+                }
+                RecordHostSentPose(entry, state, clearDeferredFar: true);
+                entry.WasActive = false;
+                SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
+                Remember("in personal cargo #" + entry.Index + "->" + msg.CargoPort + " actor=" + actor);
+            }
+            else
+            {
+                if (CargoPortOf(entry.Item) >= 0)
+                    TryApplyCargoMembership(entry.Item, -1, projectAge: false);
+                entry.InventorySlot = -1;
+                SetHolder(entry, actor);
+                _localHeld[entry.Item] = actor;
+                ReleaseNativeContainerReplica(entry);
+                EnterRemoteHeldVisual(entry.Item, "host remote cargo out #" + entry.Index);
+                ApplyWirePose(entry.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                    FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: true);
+                var state = BuildState(entry, _clock.ServerTick);
+                state.CargoPort = -1;
+                state.HolderNetId = actor;
+                RecordHostSentPose(entry, state, clearDeferredFar: true);
+                entry.WasActive = false;
+                SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
+                Remember("in personal cargo out #" + entry.Index + " actor=" + actor);
+            }
+        }
+
         private void BeginCargoRequest(ItemEntry entry, ItemRequestMsg request, uint actor, NetPeer peer)
         {
             var auth = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance?.Authority : null;

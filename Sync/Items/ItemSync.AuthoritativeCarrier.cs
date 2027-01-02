@@ -54,6 +54,12 @@ namespace SailwindCoop.Sync
             bool self = holder != 0 && holder == SessionGateway.LocalNetId();
             if (!_baselineReady || dedicated?.SupportsAuthoritativeCargoCarrierFees != true) return false;
             var ledger = dedicated.ItemLedger;
+            if (!stored && _serverEvicted.Contains(id))
+            {
+                if (!ItemDedicatedBridge.TryAcceptServerRestore(msg)) return true;
+                ReviveTombstone(id);
+                _serverEvicted.Remove(id);
+            }
             if (_tombstones.Contains(id) || GetTrackedRevision(id) > revision ||
                 (ledger.TryGet((uint)id, out var record) && (record.IsTombstone || record.Revision > revision))) return true;
             if (!stored && msg.Frame != CoordFrame.World) return false;

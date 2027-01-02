@@ -46,13 +46,14 @@ internal static partial class Program
         Assert(local.BubbleId != remote.BubbleId && local.MemberNetIds.Count == 3, "one leader and two observing peers at Gold Rock");
         uint leader = netIds.Single(p => p.Value == local.LeaderNetId).Key;
 
-        ItemRecord Stored(Vector3 position, Vector3 lastKnown, string location = "inv:101")
+        ItemRecord Stored(Vector3 position, Vector3 lastKnown, string location = "inv:101", Guid? cartOwner = null)
         {
             uint id = host.Database.AllocateItemId();
             var row = new ItemRecord
             {
                 ItemId = id, PrefabIndex = prefab, Placement = ItemPlacementKind.WorldShore,
-                AccessMode = ItemAccessMode.Personal, OwnerPlayerId = players[81u].PlayerId,
+                AccessMode = ItemAccessMode.Personal, OwnerPlayerId = players[leader].PlayerId,
+                CargoCarrierOwnerPlayerId = cartOwner ?? Guid.Empty,
                 ItemRevision = 1u, LocalPos = position, LocalRot = Quaternion.identity,
                 SceneKey = location, LastConfirmedKind = SupportAnchorKind.Shore,
                 LastConfirmedSceneKey = location, LastConfirmedPos = lastKnown, LastConfirmedRot = Quaternion.identity,
@@ -83,28 +84,34 @@ internal static partial class Program
         transport.Sent.Clear();
         SendModWireMsg(host, leader, stored);
         var expectedPeers = netIds.Keys.Where(sid => sid != leader && sid != otherRegionSid).OrderBy(sid => sid).ToArray();
-        Assert(crate.SceneKey == "inv:101" && Recipients(stored).SequenceEqual(expectedPeers),
-            "cart storage is persisted and mirrored reliably to both observers");
+        var despawnedPeers = transport.Sent
+            .Where(p => p.Msg is DespawnObjectMsg d && d.Kind == (byte)NetObjKind.Item && d.InstanceId == (int)crate.ItemId)
+            .Select(p => p.SessionId).OrderBy(i => i).ToArray();
+        Assert(crate.SceneKey == "inv:101" && crate.CargoCarrierOwnerPlayerId == players[leader].PlayerId &&
+            Recipients(stored).Length == 0 && despawnedPeers.SequenceEqual(expectedPeers),
+            "personal cart storage is persisted to the depositor and despawned for other observers");
         var reloaded = new WorldDatabase();
         reloaded.LoadWorldState(host.Database.SerializeWorldState());
         crate = reloaded.Items[crate.ItemId];
         host.Database.Items[crate.ItemId] = crate;
-        Assert(crate.SceneKey == "inv:101" && crate.LocalPos == cart,
-            "the existing save format preserves both carrier identity and shore pose");
+        Assert(crate.SceneKey == "inv:101" && crate.LocalPos == cart &&
+            crate.CargoCarrierOwnerPlayerId == players[leader].PlayerId,
+            "the save format preserves carrier identity, shore pose, and personal cart owner");
 
         var withdraw = State(crate, 3u, cart + new Vector3(0f, 1f, 2f), holder: netIds[leader]);
         transport.Sent.Clear();
         SendModWireMsg(host, leader, withdraw);
         Assert(crate.Placement == ItemPlacementKind.PlayerHand && crate.SceneKey == "" &&
-            crate.OwnerPlayerId == players[81u].PlayerId && crate.HolderPlayerId == players[leader].PlayerId &&
+            crate.CargoCarrierOwnerPlayerId == Guid.Empty &&
+            crate.OwnerPlayerId == players[leader].PlayerId && crate.HolderPlayerId == players[leader].PlayerId &&
             Recipients(withdraw).SequenceEqual(expectedPeers),
-            "withdraw from Gold Rock cart reaches both nearby observers and preserves the economic owner");
+            "withdraw from Gold Rock cart reaches both nearby observers and clears cart ownership");
         var snapshot = new WorldDatabase();
         snapshot.LoadWorldState(host.Database.SerializeWorldState());
         var released = snapshot.ReleaseDisconnectedPlayerHands(players[leader].PlayerId).Single(x => x.ItemId == crate.ItemId);
         Assert(released.Placement == ItemPlacementKind.WorldShore && released.SceneKey == "" &&
             released.LocalPos == sessions.Single(x => x.Sid == leader).Position &&
-            released.OwnerPlayerId == players[81u].PlayerId,
+            released.OwnerPlayerId == players[leader].PlayerId,
             "withdrawal recovery cannot reinsert the crate into a cart or freeze it in the hand");
         var drop = State(crate, 4u, cart + new Vector3(0f, 0f, 6f));
         transport.Sent.Clear();

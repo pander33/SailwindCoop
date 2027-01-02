@@ -320,6 +320,42 @@ namespace SailwindCoop.Sync
             return CanSellContents(inventory, new HashSet<CrateInventory>());
         }
 
+        internal static bool CanStoreInPersonalCart(Component item)
+        {
+            if (!CanStoreSingleInPersonalCart(item)) return false;
+            if (!SessionGateway.IsDedicatedActive || item == null) return true;
+            var inventory = item.GetComponent<CrateInventory>();
+            if (inventory == null) return true;
+            return CanStoreContentsInPersonalCart(inventory, new HashSet<CrateInventory>());
+        }
+
+        private static bool CanStoreContentsInPersonalCart(CrateInventory inventory, HashSet<CrateInventory> seen)
+        {
+            if (!seen.Add(inventory)) return false;
+            if (inventory.containedItems == null) return true;
+            foreach (var child in inventory.containedItems)
+            {
+                if (child == null) continue;
+                if (!CanStoreSingleInPersonalCart(child)) return false;
+                var nested = child.GetComponent<CrateInventory>();
+                if (nested != null && !CanStoreContentsInPersonalCart(nested, seen)) return false;
+            }
+            return true;
+        }
+
+        private static bool CanStoreSingleInPersonalCart(Component item)
+        {
+            if (!SessionGateway.IsDedicatedActive || item == null) return true;
+            if (IsFood(item)) return true;
+            var save = item.GetComponent<SaveablePrefab>();
+            if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
+            var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
+            if (roster == null) return false;
+            if (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open) return true;
+            return ownership.Mode == (byte)ItemAccessMode.Public || ownership.Owner ==
+                (ownership.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId);
+        }
+
         private static bool CanSellContents(CrateInventory inventory, HashSet<CrateInventory> seen)
         {
             if (!seen.Add(inventory)) return false;

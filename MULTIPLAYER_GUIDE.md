@@ -211,12 +211,14 @@ Supported item behavior includes:
 - spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on
   map tables;
 - crates and crate unsealing;
-- cargo carrier membership;
+- individual per-player port cargo carts (each player sees and withdraws only their own stored cart
+  items; under `CoopProtected`/`StrictPersonal`, another player's protected items cannot be stored
+  into your personal cart);
 - fishing rod cast visuals, rod hook state, and caught fish authoring;
 - personal belt transitions.
 
-Belt inventory is private to the player and saved by the Dedicated server. Items taken back out
-become visible to other players when held or placed in the shared world.
+Belt inventory and port cargo carts are private to each player and saved by the server. Items taken
+back out become visible to other players when held or placed in the shared world.
 
 ## Food, Drink, Consumables, And Tools
 

@@ -237,6 +237,7 @@ namespace SailwindCoop.WorldServer
                 root.VesselId = vesselId;
                 root.ParentItemId = parentId;
                 root.HolderPlayerId = Guid.Empty;
+                root.CargoCarrierOwnerPlayerId = Guid.Empty;
                 root.SlotKey = 0;
                 root.SceneKey = sceneKey ?? "";
                 root.LocalPos = pos;
@@ -967,6 +968,7 @@ namespace SailwindCoop.WorldServer
             item.VesselId = Guid.Empty;
             item.ParentItemId = 0u;
             item.HolderPlayerId = Guid.Empty;
+            item.CargoCarrierOwnerPlayerId = Guid.Empty;
             item.SlotKey = 0;
             item.SceneKey = "";
             item.ItemRevision++;

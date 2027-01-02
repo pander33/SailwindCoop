@@ -177,6 +177,8 @@ namespace SailwindCoop.WorldServer
                     ["portId"] = node.PortIndex,
                     ["portName"] = PortName(node.PortIndex),
                     ["cargoCarrierId"] = node.CargoCarrierId >= 0 ? (object)node.CargoCarrierId : null,
+                    ["cartOwnerId"] = node.CargoCarrierId >= 0 && it.CargoCarrierOwnerPlayerId != Guid.Empty ? it.CargoCarrierOwnerPlayerId.ToString("N") : "",
+                    ["cartOwner"] = node.CargoCarrierId >= 0 ? PlayerName(it.CargoCarrierOwnerPlayerId) : "",
                     ["houseSceneIndex"] = node.HouseSceneIndex,
                     ["sceneKey"] = it.SceneKey ?? "",
                     ["accessMode"] = FormatAccessMode(it.AccessMode),

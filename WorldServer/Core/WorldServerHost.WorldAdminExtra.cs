@@ -1260,7 +1260,8 @@ namespace SailwindCoop.WorldServer
             foreach (ItemRecord it in db.Items.Values)
             {
                 if (it == null || it.Placement == ItemPlacementKind.Tombstone) continue;
-                bool heldByTarget = (it.Placement == ItemPlacementKind.PlayerBelt || it.Placement == ItemPlacementKind.PlayerHand) && it.HolderPlayerId == playerId;
+                bool heldByTarget = ((it.Placement == ItemPlacementKind.PlayerBelt || it.Placement == ItemPlacementKind.PlayerHand) && it.HolderPlayerId == playerId) ||
+                    (CargoCarrierIndex(it) >= 0 && it.CargoCarrierOwnerPlayerId == playerId);
                 bool onPurgedVessel = false;
                 foreach (Guid pv in purgedVesselSet)
                     if (db.IsItemAttachedToVessel(it, pv)) { onPurgedVessel = true; break; }
