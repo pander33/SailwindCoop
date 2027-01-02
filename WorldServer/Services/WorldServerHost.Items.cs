@@ -53,12 +53,13 @@ namespace SailwindCoop.WorldServer
         {
             if (rec == null || bubble == null)
                 return rec == null;
-            if (rec.Placement == ItemPlacementKind.Tombstone || PrefabAuthority.Hidden.Contains(rec.ItemId) || Database.IsItemAnchoredToStoredVessel(rec))
+            if (rec.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(rec))
                 return false;
             ItemRecord cur = rec;
             var visited = new HashSet<uint>();
             for (int depth = 0; depth < 8 && cur != null; depth++)
             {
+                if (!Database.AllowsPrefab(cur.PrefabIndex) || PrefabAuthority.Hidden.Contains(cur.ItemId)) return false;
                 if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
                 {
                     if (cur.HolderPlayerId == Guid.Empty)
@@ -300,6 +301,7 @@ namespace SailwindCoop.WorldServer
         private bool TryReviveEvictedItemForPeer(WorldClientSession peer, ItemRecord item, VesselRecord vessel)
         {
             if (peer?.EvictedLiveItems == null || !IsRevivableNonCustodyPlacement(item) ||
+                PrefabAuthority.Hidden.Contains(item.ItemId) || !Database.AllowsPrefab(item.PrefabIndex) ||
                 peer.Stage != PeerJoinStage.Playing || !peer.EvictedLiveItems.Contains(item.ItemId))
                 return false;
             if (vessel != null && (vessel.IsStored || !Database.IsItemAttachedToVessel(item, vessel.VesselId)))

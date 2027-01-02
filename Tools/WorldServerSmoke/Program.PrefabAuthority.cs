@@ -282,6 +282,253 @@ internal static partial class Program
         }
     }
 
+    private static void TestIncompleteCatalogHiddenClosure(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-incomplete", ShareMods = false, AccessChangesSessionOnly = true,
+            OrphanedPrefabPolicy = "Warn", RequiredModGuids = new List<string> { RadioGuid + "@1.0" } };
+        string dir = Path.Combine(root, cfg.WorldId);
+        var wire = new ModApiSmokeTransport();
+        var player = IdentityCrypto.GenerateIdentity();
+        using (var host = new WorldServerHost(dir, wire, cfg))
+        {
+            AuthenticateModClient(host, wire, 90, player, "Leader", null, out bool rejected, RadioCaps(),
+                configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup() });
+            Assert(!rejected, "initial radio catalog");
+            host.Tick(host.ClockMs + 500);
+            var db = host.Database;
+            var pos = db.Players[player.PlayerId].SupportPos;
+            var box = TrashCrate(db, 65003, pos, prefab: 43052);
+            var child = TrashCrate(db, 65002, pos, box.ItemId);
+            var nested = TrashCrate(db, 65001, pos, child.ItemId, prefab: 43054);
+            TrashCrate(db, 65000, pos, nested.ItemId);
+            db.Players[player.PlayerId].BeltItemIds[1] = child.ItemId;
+            var loading = host.SessionsByIdInternal[91] = new WorldClientSession { SessionId = 91, Stage = PeerJoinStage.LoadingBootstrap };
+            host.SessionsByIdInternal[92] = new WorldClientSession { SessionId = 92, Stage = PeerJoinStage.WaitingCatchUpAck };
+            wire.Sent.Clear();
+            var before = host.Wal.LastOperationId;
+            cfg.RequiredModGuids[0] = RadioGuid + "@2.0";
+            host.ExecuteAdminCommand("reload-config");
+            var order = new[] { 65000, 65001, 65002, 65003 };
+            Assert(!host.PrefabAuthority.IsCatalogComplete && host.PrefabAuthority.Hidden.SetEquals(order.Select(i => (uint)i)),
+                "version change hides even vanilla descendants before learning a new catalog");
+            cfg.RequiredModGuids.Add("example.missing");
+            host.ExecuteAdminCommand("reload-config");
+            foreach (var peer in host.SessionsByIdInternal.Values)
+            {
+                var messages = peer == loading ? loading.CatchUpQueue.Select(p => p.Value) :
+                    wire.Sent.Where(p => p.SessionId == peer.SessionId).Select(p => p.Msg);
+                Assert(messages.OfType<DespawnObjectMsg>().Select(m => m.InstanceId).SequenceEqual(order) &&
+                    peer.EvictedLiveItems?.Overlaps(host.PrefabAuthority.Hidden) != true, "one child-first removal without revival " + peer.Stage);
+            }
+            var view = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(player.PlayerId, 0));
+            var export = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(player.PlayerId, 0, true));
+            Assert(view.Player.BeltItemIds[1] == 0 && !view.Items.Any(i => host.PrefabAuthority.Hidden.Contains(i.ItemId)) &&
+                export.Player.BeltItemIds[1] == child.ItemId && db.Players[player.PlayerId].BeltItemIds[1] == child.ItemId, "projection only");
+            SendModWireMsg(host, 90, new ItemStateMsg { InstanceId = 65002, PrefabIndex = 53, Revision = 42, Sold = true,
+                Pos = pos, Rot = Quaternion.identity, Frame = CoordFrame.World });
+            SendModWireMsg(host, 90, new DespawnObjectMsg { InstanceId = 65002, Kind = (byte)NetObjKind.Item });
+            Assert(child.ParentItemId == box.ItemId && child.ItemRevision == 5 && child.Placement == ItemPlacementKind.Container,
+                "hidden descendants reject state and despawn");
+            // Exercise the row and ancestor guards independently of the precomputed closure.
+            var later = TrashCrate(db, 65008, pos, prefab: 43054);
+            var laterChild = TrashCrate(db, 65009, pos, later.ItemId);
+            db.Players[player.PlayerId].BeltItemIds[2] = later.ItemId;
+            var updated = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(player.PlayerId, 0));
+            Assert(updated.Player.BeltItemIds[2] == 0 && db.Players[player.PlayerId].BeltItemIds[2] == later.ItemId,
+                "existing disallowed belt row is filtered before closure refresh");
+            foreach (var row in new[] { laterChild, later })
+                SendModWireMsg(host, 90, new DespawnObjectMsg { InstanceId = (int)row.ItemId, Kind = (byte)NetObjKind.Item });
+            Assert(later.Placement == ItemPlacementKind.WorldShore && laterChild.ParentItemId == later.ItemId &&
+                laterChild.Placement == ItemPlacementKind.Container, "existing disallowed row and ancestor refuse removal");
+            host.SessionsByIdInternal.Remove(91);
+            host.SessionsByIdInternal.Remove(92);
+            var sale = TrashCrate(db, 65004, pos, 65005, prefab: 43052);
+            sale.BeforeSale = sale.Clone();
+            sale.Placement = ItemPlacementKind.Tombstone;
+            TrashCrate(db, 65005, pos, sale.ItemId);
+            var buy = TrashCrate(db, 65006, pos, prefab: 43052);
+            buy.UnpaidPurchase = true;
+            var contents = TrashCrate(db, 65007, pos, buy.ItemId);
+            cfg.OrphanedPrefabPolicy = "Trash";
+            host.ExecuteAdminCommand("reload-config");
+            Assert(host.PrefabAuthority.Hidden.IsSupersetOf(new uint[] { 65004, 65005, 65006, 65007 }) &&
+                sale.BeforeSale != null && buy.UnpaidPurchase && contents.ParentItemId == buy.ItemId &&
+                before == host.Wal.LastOperationId && AdminItemTrash.Read(db).Count == 0, "no mutation for cycles, sales or provisional buys");
+        }
+        using var cold = new WorldServerHost(dir, new NullTransport(), cfg);
+        Assert(cold.PrefabAuthority.Hidden.IsSupersetOf(new uint[] { 65000, 65001, 65002, 65003, 65004, 65005 }) &&
+            AdminItemTrash.Read(cold.Database).Count == 0, "incomplete cold open rebuilds closure from committed rows");
+    }
+
+    private const string HudGuid = "example.sailwind.hud";
+
+    private static void TestConfirmedNonItemAndRemovedCatalog(string root)
+    {
+        var parsed = ServerConfig.FromJson("{\"ConfirmedNonItemMods\":[false,\"bad\",\"broken@\",\"bad@1@2\",\"example.sailwind.hud@1.0\"]}");
+        Assert(parsed.ConfirmedNonItemModsProblem.Length != 0 && parsed.ConfirmedNonItemMods.Single() == HudGuid + "@1.0" &&
+            ServerConfig.FromJson(parsed.ToJson()).ConfirmedNonItemMods.SequenceEqual(parsed.ConfirmedNonItemMods),
+            "ignore malformed declarations with a warning and round-trip exact builds");
+        foreach (bool cold in new[] { false, true })
+        {
+            var cfg = ServerConfig.FromJson(parsed.ToJson());
+            cfg.WorldId = "prefab-confirmed-" + cold;
+            cfg.ShareMods = false;
+            cfg.RequiredModGuids = new List<string> { HudGuid + "@1.0", RadioGuid + "@1.0" };
+            var wire = new ModApiSmokeTransport();
+            string dir = Path.Combine(root, cfg.WorldId);
+            using (var host = new WorldServerHost(dir, wire, cfg))
+            {
+                AuthenticateModClient(host, wire, 93, IdentityCrypto.GenerateIdentity(), "Radio", null, out bool rejected,
+                    RadioCaps().Concat(RadioCaps(HudGuid)).ToArray(), configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup() });
+                Assert(!rejected && host.Database.AllowsPrefab(43052), "learn radio and empty HUD");
+                TrashCrate(host.Database, 65100, Vector3.zero, prefab: 43052);
+                var child = TrashCrate(host.Database, 65101, Vector3.zero, 65100);
+                cfg.RequiredModGuids.RemoveAt(1);
+                if (!cold)
+                {
+                    var disk = ServerConfig.FromJson(cfg.ToJson());
+                    var log = new List<string>();
+                    host.LogSink = log.Add;
+                    void Reload()
+                    {
+                        disk.Save(cfg.ResolveSavePath(dir));
+                        host.ExecuteAdminCommand("reload-config");
+                    }
+                    void Held(string reason)
+                    {
+                        Reload();
+                        Assert(host.PrefabAuthority.Hidden.SetEquals(new uint[] { 65100, 65101 }) &&
+                            child.ParentItemId == 65100 && AdminItemTrash.Read(host.Database).Count == 0, reason);
+                    }
+                    disk.ConfirmedNonItemMods.Clear();
+                    Held("unproven empty group");
+                    Assert(log.Any(s => s.Contains(HudGuid) && s.Contains("empty catalog")), "diagnose blocking owner");
+                    disk.ConfirmedNonItemMods.Add(HudGuid + "@1.1");
+                    Held("other build is not confirmed");
+                    disk.ConfirmedNonItemMods[0] = HudGuid + "@1.0";
+                    disk.RequiredModGuids.Add(NativeContentAdmission.ImportedMapSpec(HudGuid, 123, "1.0"));
+                    Held("native map contradicts a declaration");
+                    disk.RequiredModGuids.RemoveAt(1);
+                    disk.RequiredModGuids.Insert(0, HudGuid + "@2.0");
+                    Held("conflicting DLL requirements");
+                    disk.RequiredModGuids.RemoveAt(0);
+                    disk.OrphanedPrefabPolicy = "Warn";
+                    Held("Warn retains confirmed orphans");
+                    disk.OrphanedPrefabPolicy = "Trash";
+                    child.NativeSocket = NativeSocketKind.VanillaLamp;
+                    Held("protected child retains the whole tree");
+                    child.NativeSocket = NativeSocketKind.None;
+                    var full = new AdminItemTrash.Entry { Id = Guid.NewGuid(), Rows = Enumerable.Range(1, AdminItemTrash.MaxRows - 1)
+                        .Select(i => new ItemRecord { ItemId = (uint)(70000 + i), PrefabIndex = 53 }).ToArray() };
+                    AdminItemTrash.Write(host.Database, new[] { full });
+                    Reload();
+                    Assert(AdminItemTrash.Read(host.Database).Single().Id == full.Id && host.PrefabAuthority.Hidden.Count == 2,
+                        "one free slot cannot split the tree");
+                    AdminItemTrash.Write(host.Database, Array.Empty<AdminItemTrash.Entry>());
+                    wire.Sent.Clear();
+                    Reload();
+                    Reload();
+                    Assert(AdminItemTrash.Read(host.Database).Single().Rows.Length == 2 &&
+                        wire.Sent.Select(p => p.Msg).OfType<DespawnObjectMsg>().Select(m => m.InstanceId).SequenceEqual(new[] { 65101, 65100 }),
+                        "one quarantine and one despawn per row");
+                }
+            }
+            using var reopened = new WorldServerHost(dir, new NullTransport(), cfg);
+            Assert(AdminItemTrash.Read(reopened.Database).Single().Rows.Length == 2 && reopened.PrefabAuthority.Hidden.Count == 0,
+                "confirmed HUD permits one whole-tree quarantine across restart");
+        }
+
+        var embedded = new ServerConfig { WorldId = "prefab-embedded-empty", ShareMods = false, AccessChangesSessionOnly = true,
+            EmbeddedPrefabs = new[] { RadioGroup() }, EmbeddedPlugins = RadioCaps() };
+        using var owner = new WorldServerHost(Path.Combine(root, embedded.WorldId), new NullTransport(), embedded);
+        TrashCrate(owner.Database, 65102, Vector3.zero, prefab: 43052);
+        embedded.EmbeddedPrefabs = Array.Empty<ClientPrefabGroup>();
+        embedded.ConfirmedNonItemMods.Add(RadioGuid + "@1.0");
+        owner.ExecuteAdminCommand("reload-config");
+        owner.ExecuteAdminCommand("reload-config");
+        Assert(owner.PrefabAuthority.Hidden.Contains(65102) && !owner.Database.AllowsPrefab(43052) &&
+            AdminItemTrash.Read(owner.Database).Count == 0, "embedded empty catalog cannot erase contrary slot evidence or grant slots");
+
+        var unpinned = new ServerConfig { RequiredModGuids = new List<string> { HudGuid },
+            ConfirmedNonItemMods = new List<string> { HudGuid + "@1.0" } };
+        var apiOnly = new WorldPrefabAuthority(owner.Database, unpinned, null, null, null, null);
+        var hello = new HelloExtMsg { ClientModApis = new[] { MakeModRec(HudGuid, ModRequirementPolicy.ClientOptional, version: "1.0") } };
+        Assert(apiOnly.Evaluate(hello, null, commit: true) == null && apiOnly.IsCatalogComplete &&
+            !apiOnly.CanQuarantine(_ => { }, Array.Empty<ModCapabilityEntry>()), "registered API version alone cannot confirm a plugin DLL");
+        var withPlugin = new WorldPrefabAuthority(owner.Database, unpinned, null, null, null, null);
+        hello.Capabilities = RadioCaps(HudGuid);
+        Assert(withPlugin.Evaluate(hello, null, commit: true) == null && withPlugin.CanQuarantine(_ => { }, hello.Capabilities),
+            "GUID-only plugin matches the operator's exact version");
+        hello.Capabilities[0].Version = "1.1";
+        Assert(!withPlugin.CanQuarantine(_ => { }, hello.Capabilities), "changed live DLL version invalidates the empty confirmation");
+    }
+
+    private static void TestLateCatalogAcrossReload(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-late-reload", ShareMods = false,
+            RequiredModGuids = new List<string> { RadioGuid + "@1.0" } };
+        string dir = Path.Combine(root, cfg.WorldId);
+        var wire = new ModApiSmokeTransport();
+        var player = IdentityCrypto.GenerateIdentity();
+        using (var seed = new WorldServerHost(dir, wire, cfg))
+        {
+            TrashCrate(seed.Database, 65200, Vector3.zero, prefab: 43052);
+            TrashCrate(seed.Database, 65201, Vector3.zero, 65200);
+            AuthenticateModClient(seed, wire, 94, player, "Early", null, out bool refused, RadioCaps());
+            Assert(!refused && seed.PrefabAuthority.Hidden.Contains(65201), "empty registration hides tree");
+        }
+        using (var first = new WorldServerHost(dir, new NullTransport(), cfg))
+            Assert(first.PrefabAuthority.Hidden.Contains(65201), "first restart retains hidden tree");
+        using var host = new WorldServerHost(dir, wire, cfg);
+        var db = host.Database;
+        var cache = db.Sidecars[WorldPrefabAuthority.Key];
+        var offer = new HelloExtMsg { Capabilities = RadioCaps(), ClientPrefabGroups = new[] { RadioGroup() } };
+        Assert(host.PrefabAuthority.Evaluate(offer, null, learnLate: true) == null && !db.AllowsPrefab(43052) &&
+            db.Sidecars[WorldPrefabAuthority.Key] == cache && host.PrefabAuthority.Hidden.Contains(65201), "probe is read-only");
+        AuthenticateModClient(host, wire, 95, player, "Empty", null, out bool rejected, RadioCaps());
+        Assert(!rejected, "empty join after two restarts");
+        void Offer(HelloExtMsg h, HelloExtAckMsg a) => h.ClientPrefabGroups = offer.ClientPrefabGroups;
+        AuthenticateModClient(host, wire, 96, IdentityCrypto.GenerateIdentity(), "Other", null, out rejected, RadioCaps(), configureSignedHello: Offer);
+        Assert(rejected && !db.AllowsPrefab(43052), "other player blocks late learning");
+        host.OnPeerDisconnected(95, "ready");
+        host.Checkpoints.BeforeCurrentManifestPublishForTest = () => throw new IOException("injected prefab checkpoint failure");
+        AuthenticateModClient(host, wire, 97, player, "Ready", null, out rejected, RadioCaps(), configureSignedHello: Offer);
+        Assert(rejected && db.AllowsPrefab(43052), "failed checkpoint rejects admission after learning");
+        host.Checkpoints.BeforeCurrentManifestPublishForTest = null;
+        long generation = host.Checkpoints.CurrentGeneration;
+        AuthenticateModClient(host, wire, 98, player, "Retry", null, out rejected, RadioCaps(), configureSignedHello: Offer);
+        Assert(!rejected && host.Checkpoints.CurrentGeneration > generation && host.PrefabAuthority.Hidden.Count == 0 &&
+            db.Items[65201].ParentItemId == 65200 && AdminItemTrash.Read(db).Count == 0, "checkpoint retry restores original IDs");
+        host.OnPeerDisconnected(98, "next catalog");
+        cfg.RequiredModGuids.Add(HudGuid + "@1.0");
+        cfg.ConfirmedNonItemMods.Add(HudGuid + "@1.0");
+        cfg.AccessChangesSessionOnly = true;
+        host.ExecuteAdminCommand("reload-config");
+        var caps = RadioCaps().Concat(RadioCaps(HudGuid)).ToArray();
+        TrashCrate(db, 65202, Vector3.zero, prefab: 43056);
+        AuthenticateModClient(host, wire, 99, player, "Declared", null, out rejected, caps, configureSignedHello: Offer);
+        Assert(!rejected && AdminItemTrash.Read(db).Single().Rows.Single().ItemId == 65202, "declared empty permits quarantine");
+        host.OnPeerDisconnected(99, "release");
+        var late = RadioGroup(HudGuid);
+        late.PrefabIndices = new ushort[] { 43052 };
+        offer.ClientPrefabGroups = new[] { RadioGroup(), late };
+        offer.Capabilities = caps;
+        var previous = host.PrefabAuthority;
+        // The wire codec itself refuses duplicates across groups. Exercise the
+        // authority's independent check directly, then send a vanilla claim on wire.
+        Assert(previous.Evaluate(offer, null, learnLate: true)?.Contains("slot conflict") == true, "late owner cannot reuse a claimed slot");
+        late.PrefabIndices = new ushort[] { 53 };
+        AuthenticateModClient(host, wire, 100, player, "Conflict", null, out rejected, caps, configureSignedHello: Offer);
+        Assert(rejected && host.PrefabAuthority == previous && !db.AllowsPrefab(43056), "late slot conflict leaves old authority intact");
+        var log = new List<string>();
+        host.LogSink = log.Add;
+        late.PrefabIndices = new ushort[] { 43056 };
+        AuthenticateModClient(host, wire, 101, player, "Late", null, out rejected, caps, configureSignedHello: Offer);
+        Assert(!rejected && db.AllowsPrefab(43056) && log.Any(s => s.Contains(HudGuid) && s.Contains("ConfirmedNonItemMods")) &&
+            db.Items[65202].Placement == ItemPlacementKind.Tombstone && AdminItemTrash.Read(db).Count == 1,
+            "verified late slots override the declaration without automatic recovery or duplicate trash");
+    }
+
     private static void TestQualifiedApiPrefabVersion(string root)
     {
         const string apiVersion = "2.1", pluginVersion = "2.1.0";

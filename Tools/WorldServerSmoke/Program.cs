@@ -124,6 +124,9 @@ internal static partial class Program
         Test("WorldPrefabAuthority reload, capacity, belt, hand and cargo", () => TestPrefabReload(tempRoot));
         Test("WorldPrefabAuthority asynchronous registration and live removal", () => TestLatePrefabRegistration(tempRoot));
         Test("WorldPrefabAuthority unresolved empty registration survives restart", () => TestPrefabLateRecovery(tempRoot));
+        Test("WorldPrefabAuthority incomplete catalog hidden closure", () => TestIncompleteCatalogHiddenClosure(tempRoot));
+        Test("WorldPrefabAuthority confirmed non-item and removed catalog", () => TestConfirmedNonItemAndRemovedCatalog(tempRoot));
+        Test("WorldPrefabAuthority late catalog across reload", () => TestLateCatalogAcrossReload(tempRoot));
         Test("WorldPrefabAuthority qualified API version differs from plugin version", () => TestQualifiedApiPrefabVersion(tempRoot));
         Test("WorldPrefabAuthority mixed manifest and sidecar budgets", () => TestMixedPrefabManifest(tempRoot));
         Test("BetterPorts dock reopens only on the last server departure", TestBetterPortsDockDeparture);

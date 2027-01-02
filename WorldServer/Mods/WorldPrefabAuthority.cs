@@ -36,6 +36,10 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<string> _contentMods = new HashSet<string>(Guids);
         private readonly HashSet<string> _sharedOnly = new HashSet<string>(Guids);
         private readonly Dictionary<string, string> _qualifiedNativeRequirements = new Dictionary<string, string>(Guids);
+        private readonly HashSet<string> _confirmedNonItems = new HashSet<string>(Guids);
+        private readonly Dictionary<string, string> _emptyConflicts = new Dictionary<string, string>(Guids);
+        private readonly bool _invalidDeclaration;
+        private bool _embeddedSlotConflict;
         private readonly HashSet<int> _overrideSlots = new HashSet<int>();
         private readonly bool _embedded, _pinFirst;
         internal HashSet<uint> Hidden = new HashSet<uint>();
@@ -52,11 +56,50 @@ namespace SailwindCoop.WorldServer
                 caps.Any(c => FirstPinOwner(c, registrations))));
         internal IEnumerable<int> ExtraSlots => _allowed;
         internal bool IsCatalogComplete => _embedded || (!_pinFirst && _required.Keys.All(_known.ContainsKey));
-        // A missing group on an otherwise admitted plugin is not proof that its
-        // directory is permanently empty. Keep unknown durable items hidden, not
-        // in trash, until all expected catalogs are conclusively populated.
-        internal bool HasUnresolvedEmptyGroup => !_embedded &&
-            _known.Values.Any(snapshot => snapshot.Slots.Length == 0);
+
+        private string EmptyCatalogBlocker(string guid, string expected, string version, IEnumerable<ModCapabilityEntry> livePlugins)
+        {
+            if (_emptyConflicts.TryGetValue(guid, out string reason)) return reason;
+            if (version.Length == 0) return "unknown plugin version";
+            if ((expected.Length != 0 && !Guids.Equals(expected, version)) ||
+                livePlugins.Any(p => Guids.Equals(p?.Guid?.Trim(), guid) && !Guids.Equals(p.Version?.Trim(), version)))
+                return "conflicting plugin version";
+            return _confirmedNonItems.Contains(guid + "@" + version) ? null : "empty catalog may still register items";
+        }
+
+        // A declaration is evidence for quarantine only. It never grants a slot,
+        // completes a catalog, or prevents later registration.
+        internal bool CanQuarantine(Action<string> log, IEnumerable<ModCapabilityEntry> livePlugins)
+        {
+            if (_invalidDeclaration) log("[Prefabs] WARNING Ignored invalid ConfirmedNonItemMods entry. Expected guid@version.");
+            // Startup buffers a limited number of messages. Keep every blocking owner in one diagnostic.
+            var blockers = new List<string>();
+            var confirmed = new List<string>();
+            if (_pinFirst && !_embedded) blockers.Add("waiting for first mod inventory pin");
+            foreach (var pair in _required)
+            {
+                string guid = pair.Key;
+                if (!_known.TryGetValue(guid, out var snapshot))
+                {
+                    blockers.Add(guid + " " + pair.Value + " (waiting for catalog)");
+                    continue;
+                }
+                string spec = guid + "@" + snapshot.Version;
+                if (snapshot.Slots.Length != 0)
+                {
+                    if (_confirmedNonItems.Contains(spec))
+                        log("[Prefabs] WARNING " + spec + " reports item slots despite ConfirmedNonItemMods. Using its verified catalog.");
+                    continue;
+                }
+                string reason = EmptyCatalogBlocker(guid, pair.Value, snapshot.Version, livePlugins);
+                if (reason == null) confirmed.Add(spec);
+                else blockers.Add(spec + " (" + reason + ")");
+            }
+            if (blockers.Count != 0) log("[Prefabs] Holding unknown items. " + string.Join(", ", blockers) + ".");
+            if (confirmed.Count != 0) log("[Prefabs] ConfirmedNonItemMods permits empty catalogs for " + string.Join(", ", confirmed) + ".");
+            return IsCatalogComplete && blockers.Count == 0;
+        }
+
         internal bool IsAllowed(int slot) => VanillaItemCatalog.Items.ContainsKey(slot) || _allowed.Contains(slot);
         internal bool Unknown(ItemRecord item) => IsCatalogComplete && item.Placement != ItemPlacementKind.Tombstone &&
             !IsAllowed(item.PrefabIndex);
@@ -65,6 +108,11 @@ namespace SailwindCoop.WorldServer
             WorldContentCatalog content, ServerModCompatCoordinator compat, ServerModCatalogSnapshot catalog)
         {
             _db = db;
+            foreach (string spec in config.ConfirmedNonItemMods ?? new List<string>())
+            {
+                if (ServerConfig.ValidNonItemSpec(spec)) _confirmedNonItems.Add(spec);
+                else _invalidDeclaration = true;
+            }
             _embedded = config.EmbeddedPrefabs != null;
             _pinFirst = config.PinFirstClientMods && compat?.HasPinnedCapabilities != true;
             if (items != null)
@@ -92,7 +140,13 @@ namespace SailwindCoop.WorldServer
                 if (_contentMods.Contains(guid)) return;
                 if (shared && !ServerModCompatCoordinator.IsWorldCriticalOrFeatureMod(guid)) _sharedOnly.Add(guid);
                 else _sharedOnly.Remove(guid);
-                if (!_required.ContainsKey(guid) || !string.IsNullOrWhiteSpace(version)) _required[guid] = version?.Trim() ?? "";
+                version = version?.Trim() ?? "";
+                if (_required.TryGetValue(guid, out string prior) && prior.Length != 0)
+                {
+                    if (version.Length == 0) return;
+                    if (!Guids.Equals(prior, version)) _emptyConflicts[guid] = "conflicting required versions";
+                }
+                _required[guid] = version;
             }
             if (config.AutoRequireSharedClientMods && catalog != null)
                 foreach (var entry in catalog.Entries)
@@ -105,14 +159,18 @@ namespace SailwindCoop.WorldServer
                 ServerModCompatCoordinator.ParseRequiredSpec(spec, out string guid, out string version);
                 if (NativeContentAdmission.ReadMapQualifier(version, out uint map, out string registered))
                 {
+                    _emptyConflicts[guid] = "native item map";
                     if (map != 0) _qualifiedNativeRequirements[guid] = registered;
-                    version = registered;
+                    version = null; // API version is applied separately below.
                 }
                 Require(guid, version);
             }
             if (compat != null)
                 foreach (var api in compat.PersistentPrefabPins())
+                {
+                    _emptyConflicts[api.ModGuid] = "persistent prefab pin";
                     Require(api.ModGuid, _required.ContainsKey(api.ModGuid) ? null : api.ModVersion);
+                }
 
             // A qualified map speaks the registered API version, not the
             // plugin DLL version. Keep it independent of config ordering and
@@ -122,6 +180,8 @@ namespace SailwindCoop.WorldServer
 
             void AddManagedSlots()
             {
+                _emptyConflicts[ModConsumable.ModGuid] = "known item slots";
+                _emptyConflicts[KemyNavigationWire.Guid] = "known item slots";
                 if (_required.ContainsKey(ModConsumable.ModGuid))
                     for (int id = ModConsumable.FirstBox; ModConsumable.IsPrefab(id); id++) _allowed.Add(id);
                 if (_required.ContainsKey(KemyNavigationWire.Guid))
@@ -140,18 +200,19 @@ namespace SailwindCoop.WorldServer
                 foreach (var pair in _required)
                     if (!_known.ContainsKey(pair.Key)) Add(pair.Key, pair.Value, null);
             }
-            else if (db.Sidecars.TryGetValue(Key, out var bytes))
+            if (db.Sidecars.TryGetValue(Key, out var bytes))
             {
                 try { Read(bytes); }
                 catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is ArgumentException || ex is FormatException)
                 {
                     // This is a cache, not the item ledger. Discard partial grants before
                     // admitting anyone and learn the required owners again.
+                    CacheProblem = ex.Message;
+                    if (_embedded) return;
                     _known.Clear();
                     _allowed.Clear();
                     _allowed.UnionWith(_explicit);
                     AddManagedSlots();
-                    CacheProblem = ex.Message;
                 }
             }
         }
@@ -205,8 +266,13 @@ namespace SailwindCoop.WorldServer
                         (j > 0 && group.PrefabIndices[j - 1] >= id))
                         throw new InvalidDataException("Invalid world prefab snapshot slot.");
                 }
-                if (_required.TryGetValue(guid, out string expected) && (expected.Length == 0 || Guids.Equals(expected, version)))
-                    Add(guid, version, group);
+                if (!_required.TryGetValue(guid, out string expected) || (expected.Length != 0 && !Guids.Equals(expected, version))) continue;
+                if (!_embedded) Add(guid, version, group);
+                else if (length != 0 && _known[guid].Slots.Length == 0)
+                {
+                    _emptyConflicts[guid] = "previously recorded item slots";
+                    _embeddedSlotConflict = true;
+                }
             }
             if (reader.BaseStream.Position != bytes.Length) throw new InvalidDataException("Trailing world prefab data.");
         }
@@ -221,7 +287,7 @@ namespace SailwindCoop.WorldServer
             var expected = new Dictionary<string, string>(_required, Guids);
             foreach (var api in hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>())
                 if (!string.IsNullOrWhiteSpace(api?.ModGuid)) versions[api.ModGuid.Trim()] = api.ModVersion ?? "";
-            if (!ServerModCompatCoordinator.NormalizeCapabilities(hello.Capabilities, out _, out var caps, out string error))
+            if (!ServerModCompatCoordinator.NormalizeCapabilities(hello.Capabilities, out var plugins, out var caps, out string error))
                 return error;
             foreach (var cap in caps)
             {
@@ -310,13 +376,21 @@ namespace SailwindCoop.WorldServer
                     _required[guid] = expected[guid];
                     _known.Remove(guid);
                     reported.TryGetValue(guid, out var group);
-                    Add(guid, versions.TryGetValue(guid, out var version) ? version : expected[guid], group);
+                    string version = versions.TryGetValue(guid, out var reportedVersion) ? reportedVersion : expected[guid];
+                    // A registration under a different GUID can satisfy admission, but
+                    // its API version cannot attest to an empty plugin build.
+                    if (group == null && !plugins.ContainsKey(guid) && !_qualifiedNativeRequirements.ContainsKey(guid) &&
+                        !_sharedOnly.Contains(guid)) version = "";
+                    Add(guid, version, group);
                 }
             return null;
         }
 
         internal bool Save()
         {
+            // A temporarily empty embedded directory cannot erase evidence of
+            // slots for the same build. Its live allowlist never uses the cache.
+            if (_embeddedSlotConflict) return false;
             // An Embedded owner supplies the reference directly. Anonymous groups are only
             // meaningful while this owner is present and must never authorize a dedicated slot.
             var entries = _known.Where(p => p.Key.Length != 0).OrderBy(p => p.Key, Guids).ToArray();

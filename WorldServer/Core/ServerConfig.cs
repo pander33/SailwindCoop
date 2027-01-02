@@ -634,6 +634,17 @@ namespace SailwindCoop.WorldServer
         public List<string> BlacklistIds = new List<string>();
         public bool RequireVerifiedSteamIdentity;
         public List<string> RequiredModGuids = new List<string>();
+        /// <summary>Operator-verified plugin builds without item prefabs. Never grants slots or requires installation.</summary>
+        public List<string> ConfirmedNonItemMods = new List<string>();
+        internal string ConfirmedNonItemModsProblem = "";
+
+        internal static bool ValidNonItemSpec(string spec)
+        {
+            int at = spec?.IndexOf('@') ?? -1;
+            return at > 0 && ModIdHasher.IsValidModGuid(spec.Substring(0, at)) &&
+                Version.TryParse(spec.Substring(at + 1), out var version) &&
+                spec.Substring(at + 1) == version.ToString();
+        }
         public bool PinFirstClientMods;
         /// <summary>When false (default), rejects known map-override mods (Terra Incognita, Scrambled Seas, Ship Shuffle) unless explicitly listed in RequiredModGuids or self-synced via Mod API.</summary>
         public bool AllowUnsupportedDedicatedMods;
@@ -854,6 +865,7 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrEmpty(AdminToken)) dict["AdminToken"] = AdminToken;
             if (RequireVerifiedSteamIdentity) dict["RequireVerifiedSteamIdentity"] = true;
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
+            if (ConfirmedNonItemMods != null && ConfirmedNonItemMods.Count > 0) dict["ConfirmedNonItemMods"] = ConfirmedNonItemMods;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AllowUnsupportedDedicatedMods != defaults.AllowUnsupportedDedicatedMods) dict["AllowUnsupportedDedicatedMods"] = AllowUnsupportedDedicatedMods;
             if (OrphanedPrefabPolicy != defaults.OrphanedPrefabPolicy) dict["OrphanedPrefabPolicy"] = OrphanedPrefabPolicy;
@@ -1047,6 +1059,11 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequireVerifiedSteamIdentity = SimpleJson.GetBool(map, "RequireVerifiedSteamIdentity", cfg.RequireVerifiedSteamIdentity);
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
+            cfg.ConfirmedNonItemMods = SimpleJson.GetStringList(map, "ConfirmedNonItemMods");
+            cfg.ConfirmedNonItemMods.RemoveAll(spec => !ValidNonItemSpec(spec));
+            if (map.TryGetValue("ConfirmedNonItemMods", out object declarations) &&
+                (!(declarations is List<object> list) || list.Count != cfg.ConfirmedNonItemMods.Count))
+                cfg.ConfirmedNonItemModsProblem = "Ignored invalid ConfirmedNonItemMods value. Expected an array of guid@version strings.";
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AllowUnsupportedDedicatedMods = SimpleJson.GetBool(map, "AllowUnsupportedDedicatedMods", cfg.AllowUnsupportedDedicatedMods);
             if (map.TryGetValue("OrphanedPrefabPolicy", out object orphanPolicy))

@@ -10,14 +10,28 @@ namespace HarmonyLib
     internal static class Priority { public const int First = 800, Last = 0; }
     internal static class AccessTools { public static MethodInfo Method(Type type, string name) => throw new NotSupportedException(); }
     internal class HarmonyMethod { public HarmonyMethod(Type type, string name) { } public int priority; }
-    internal class Patch { }
+    internal class Patch { public MethodInfo PatchMethod { get; set; } }
     internal class Harmony
     {
         internal static Harmony GetPatchInfo(MethodInfo method) => null;
         internal Patch[] Prefixes = Array.Empty<Patch>(), Postfixes = Array.Empty<Patch>(),
-            Transpilers = Array.Empty<Patch>(), Finalizers = Array.Empty<Patch>();
-        public void Patch(MethodInfo method, HarmonyMethod prefix, HarmonyMethod postfix, HarmonyMethod finalizer) => throw new NotSupportedException();
+            Transpilers = Array.Empty<Patch>(), Finalizers = Array.Empty<Patch>(), ILManipulators = Array.Empty<Patch>();
+        public void Patch(MethodInfo method, HarmonyMethod prefix, HarmonyMethod postfix = null, HarmonyMethod finalizer = null) => throw new NotSupportedException();
+        public Harmony CreateProcessor(MethodInfo method) => throw new NotSupportedException();
+        public void Patch() => throw new NotSupportedException();
     }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    internal struct Scene { }
+    internal enum LoadSceneMode { Single, Additive }
+    internal static class SceneManager { internal static Action<Scene, LoadSceneMode> sceneLoaded; }
+}
+
+namespace SailwindCoop.WorldServer
+{
+    internal static class VanillaItemCatalog { internal static readonly Dictionary<int, object> Items = new(); }
 }
 
 namespace SailwindCoop
@@ -37,6 +51,7 @@ namespace SailwindCoop.Runtime
 
 namespace SailwindCoop.Sync
 {
+    internal static class ClientPrefabScanner { internal static string ResolvePatchOwner(HarmonyLib.Patch patch) => throw new NotSupportedException(); }
     internal static class KemyNavigationCompat { internal static bool Ready() => false; }
     internal static class PlayerHomeCompat { internal static bool DeedsReady => false; }
     internal static class RadRefinementsCompat { internal static bool KnifeCutReady; }

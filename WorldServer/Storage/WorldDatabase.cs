@@ -939,12 +939,14 @@ namespace SailwindCoop.WorldServer
                 player = pr.Clone();
                 player.Currencies = (int[])(crew.Treasury ?? new int[4]).Clone();
             }
+            bool Unavailable(uint id) => id != 0 && (PrefabAuthority.Hidden.Contains(id) ||
+                (Items.TryGetValue(id, out var item) && item != null && !AllowsPrefab(item.PrefabIndex)));
             if (!fullWorldExport && PrefabAuthority != null && player.BeltItemIds != null &&
-                Array.Exists(player.BeltItemIds, PrefabAuthority.Hidden.Contains))
+                Array.Exists(player.BeltItemIds, Unavailable))
             {
                 player = player.Clone();
                 for (int i = 0; i < player.BeltItemIds.Length; i++)
-                    if (PrefabAuthority.Hidden.Contains(player.BeltItemIds[i])) player.BeltItemIds[i] = 0;
+                    if (Unavailable(player.BeltItemIds[i])) player.BeltItemIds[i] = 0;
             }
             Vector3 spawnPos = player.SupportPos;
             if (player.SupportKind == SupportAnchorKind.Vessel &&

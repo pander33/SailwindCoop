@@ -4,6 +4,7 @@
     <Compile Include="../../Sync/Items/SharedPrefabRegistry.cs" Link="SharedPrefabRegistry.cs" />
     <Compile Include="../../Sync/Items/NativeContentBindings.cs" Link="NativeContentBindings.cs" />
     <Compile Include="../../Sync/Items/PrefabsDirectoryPatches.cs" Link="PrefabsDirectoryPatches.cs" />
+    <Compile Include="../../Sync/Items/PrefabPatchObserverState.cs" Link="PrefabPatchObserverState.cs" />
     <Compile Include="../../ModApi/ModApiRuntime.NativeAdmission.cs" Link="ModApiRuntime.NativeAdmission.cs" />
     <Compile Include="../../Net/Messages/NativeContentAdmission.cs" Link="NativeContentAdmission.cs" />
     <Compile Include="../../Net/Messages/PlayerHomeDeed.cs" Link="PlayerHomeDeed.cs" />

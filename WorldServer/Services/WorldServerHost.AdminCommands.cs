@@ -674,6 +674,8 @@ namespace SailwindCoop.WorldServer
                             (disk, fields) => RequireMatchingLiveAccessConfig(cfgPath, disk, fields)) && diskCfg != null)
                         {
                             Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
+                            Config.ConfirmedNonItemMods = diskCfg.ConfirmedNonItemMods ?? new List<string>();
+                            Config.ConfirmedNonItemModsProblem = diskCfg.ConfirmedNonItemModsProblem;
                             Config.PinFirstClientMods = diskCfg.PinFirstClientMods;
                             Config.UnknownModPolicy = diskCfg.UnknownModPolicy;
                             Config.UnknownModPolicyProblem = diskCfg.UnknownModPolicyProblem;

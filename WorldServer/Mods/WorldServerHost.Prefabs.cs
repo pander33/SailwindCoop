@@ -21,13 +21,14 @@ namespace SailwindCoop.WorldServer
         private void ConfigureWorldPrefabs(ServerModCatalogSnapshot catalog)
         {
             if (Config.OrphanedPrefabPolicyProblem.Length != 0) PrefabLog("[Prefabs] " + Config.OrphanedPrefabPolicyProblem);
+            if (Config.ConfirmedNonItemModsProblem.Length != 0) PrefabLog("[Prefabs] WARNING " + Config.ConfirmedNonItemModsProblem);
             Config.RequireEmbeddedItemMods();
             lock (WalTx.SyncRoot)
             {
-                Database.PrefabAuthority = new WorldPrefabAuthority(Database, Config, ItemCatalog, _worldContent, ModCompat, catalog);
-                if (PrefabAuthority.CacheProblem != null)
-                    PrefabLog("[Prefabs] Ignoring unreadable item catalog cache. " + PrefabAuthority.CacheProblem);
-                if (!_offlineMaintenanceMode) SaveWorldPrefabs();
+                var next = new WorldPrefabAuthority(Database, Config, ItemCatalog, _worldContent, ModCompat, catalog);
+                if (next.CacheProblem != null)
+                    PrefabLog("[Prefabs] Ignoring unreadable item catalog cache. " + next.CacheProblem);
+                PublishWorldPrefabs(next);
             }
         }
 
@@ -69,10 +70,9 @@ namespace SailwindCoop.WorldServer
                         string problem = next.Evaluate(hello, null, commit: true,
                             learnLate: !_onlineSessionByPlayerId.Keys.Any(id => id != player));
                         if (problem != null) throw new InvalidDataException(problem);
-                        Database.PrefabAuthority = next;
-                        _pendingPrefabCheckpoint = true;
+                        PublishWorldPrefabs(next, admission: true);
                     }
-                    if (_pendingPrefabCheckpoint) SaveWorldPrefabs();
+                    else if (_pendingPrefabCheckpoint) CheckpointWorldPrefabs();
                 }
                 return true;
             }
@@ -86,53 +86,128 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void SaveWorldPrefabs()
+        private void CheckpointWorldPrefabs()
         {
-            _pendingPrefabCheckpoint |= PrefabAuthority.Save();
-            if (PrefabAuthority.IsCatalogComplete) _pendingPrefabCheckpoint |= ProtectOrphanedItems();
-            else PrefabLog("[Prefabs] Learning required mod catalogs. Orphan cleanup deferred until admission.");
             if (_pendingPrefabCheckpoint && WriteAndPruneCheckpoint(adminBaseline: true) == null)
                 throw new IOException("Could not checkpoint the world item catalog.");
             _pendingPrefabCheckpoint = false;
         }
 
-        private bool ProtectOrphanedItems()
+        private sealed class HiddenClosure
+        {
+            internal ItemRecord[] Unknown;
+            internal readonly HashSet<uint> Hidden = new HashSet<uint>();
+            internal readonly List<List<uint>> Trees = new List<List<uint>>();
+        }
+
+        private static HiddenClosure BuildHiddenClosure(IEnumerable<ItemRecord> items, WorldPrefabAuthority authority)
         {
             // Use the same sale preimages as CloneCommittedSnapshot. Otherwise an unpaid sale
             // hides the root until the next checkpoint resurrects it outside the trash.
-            var active = Database.Items.Values.Where(i => i != null).Select(i => i.BeforeSale ?? i)
+            var active = items.Where(i => i != null).Select(i => i.BeforeSale ?? i)
                 .Where(i => i.Placement != ItemPlacementKind.Tombstone).ToArray();
-            var unknown = active.Where(PrefabAuthority.Unknown).OrderBy(i => i.ItemId).ToArray();
-            PrefabAuthority.Hidden.Clear();
-            if (unknown.Length == 0) return false;
+            var unknown = active.Where(i => !authority.IsAllowed(i.PrefabIndex)).OrderBy(i => i.ItemId).ToArray();
+            var closure = new HiddenClosure { Unknown = unknown };
+            if (unknown.Length == 0) return closure;
             var children = active.ToLookup(i => i.ParentItemId);
-            var hidden = new HashSet<uint>(unknown.Select(i => i.ItemId));
+            var hidden = closure.Hidden;
+            hidden.UnionWith(unknown.Select(i => i.ItemId));
             var queue = new Queue<uint>(hidden);
             while (queue.Count > 0)
                 foreach (var child in children[queue.Dequeue()])
                     if (hidden.Add(child.ItemId)) queue.Enqueue(child.ItemId);
-            // A provisional buy is not owned yet. Putting it into recoverable trash would
-            // let an unpaid purchase survive a restart and be restored for free.
-            bool retiredPurchase = false;
-            foreach (uint id in hidden)
-                if (Database.Items[id].UnpaidPurchase)
+
+            // A second pass starts only at component roots. Seeding the order with
+            // every unknown slot would put nested unknowns ahead of their parents.
+            var visited = new HashSet<uint>();
+            void Collect(uint root)
+            {
+                var tree = new List<uint> { root };
+                visited.Add(root);
+                for (int i = 0; i < tree.Count; i++)
+                    foreach (var child in children[tree[i]])
+                        if (visited.Add(child.ItemId)) tree.Add(child.ItemId);
+                closure.Trees.Add(tree);
+            }
+            foreach (var root in unknown)
+                if (!hidden.Contains(root.ParentItemId)) Collect(root.ItemId);
+            if (visited.Count != hidden.Count)
+            {
+                // Start on the cycle itself, so a branch cannot be quarantined separately.
+                var rows = active.ToDictionary(i => i.ItemId);
+                foreach (var root in unknown)
                 {
-                    RetireUnpaidPurchaseRow(Database.Items[id]);
-                    retiredPurchase = true;
+                    if (visited.Contains(root.ItemId)) continue;
+                    var path = new HashSet<uint>();
+                    var node = root;
+                    while (path.Add(node.ItemId)) node = rows[node.ParentItemId];
+                    while (authority.IsAllowed(node.PrefabIndex)) node = rows[node.ParentItemId];
+                    Collect(node.ItemId);
                 }
-            if (retiredPurchase) return ProtectOrphanedItems(); // Children may now be detached.
-            PrefabAuthority.Hidden = hidden;
-            var summary = string.Join(", ", unknown.GroupBy(i => i.PrefabIndex).Select(g => "#" + g.Key + " x" + g.Count()));
-            PrefabLog("[Prefabs] WARNING item_unknown_prefab: " + summary + ". Including descendants: " + hidden.Count +
-                ". Policy: " + Config.OrphanedPrefabPolicy + ".");
-            if (PrefabAuthority.HasUnresolvedEmptyGroup)
-                PrefabLog("[Prefabs] Empty required catalog may still register items. Holding unknown item trees without quarantine.");
-            int room = Config.OrphanedPrefabPolicy == "Warn" || PrefabAuthority.HasUnresolvedEmptyGroup ? 0 :
-                AdminItemTrash.MaxRows - AdminItemTrash.CountRows(AdminItemTrash.Read(Database));
+            }
+            return closure;
+        }
+
+        // Called under WalTx.SyncRoot. Never expose a new allowlist with an old or empty closure.
+        private void PublishWorldPrefabs(WorldPrefabAuthority next, bool admission = false)
+        {
+            var previous = PrefabAuthority?.Hidden;
+            var closure = BuildHiddenClosure(Database.Items.Values, next);
+            if (!_offlineMaintenanceMode && next.IsCatalogComplete)
+            {
+                // An unpaid purchase must never be recoverable from trash. Retiring it
+                // can detach children, so rebuild before publishing or writing the cache.
+                var unpaid = closure.Hidden.Select(id => Database.Items[id]).Where(i => i.UnpaidPurchase).ToArray();
+                foreach (var row in unpaid) RetireUnpaidPurchaseRow(row);
+                if (unpaid.Length != 0) closure = BuildHiddenClosure(Database.Items.Values, next);
+            }
+            next.Hidden = closure.Hidden;
+            if (!_offlineMaintenanceMode) _pendingPrefabCheckpoint |= next.Save() || admission;
+            Database.PrefabAuthority = next;
+            if (_offlineMaintenanceMode) return;
+
+            bool canTrash = next.CanQuarantine(PrefabLog, _sessionsById.Values.SelectMany(s => s.Capabilities ?? Array.Empty<ModCapabilityEntry>())
+                .Concat(Config.EmbeddedPlugins ?? Array.Empty<ModCapabilityEntry>()));
+            if (closure.Unknown.Length != 0)
+            {
+                var summary = string.Join(", ", closure.Unknown.GroupBy(i => i.PrefabIndex).Select(g => "#" + g.Key + " x" + g.Count()));
+                PrefabLog("[Prefabs] WARNING item_unknown_prefab: " + summary + ". Including descendants: " + next.Hidden.Count +
+                    ". Policy: " + Config.OrphanedPrefabPolicy + ".");
+                if (canTrash && Config.OrphanedPrefabPolicy == "Trash")
+                    _pendingPrefabCheckpoint |= ProtectOrphanedItems(closure.Trees);
+            }
+            if (_sessionsById.Count != 0) UpdatePrefabVisibility(previous, closure);
+            CheckpointWorldPrefabs();
+        }
+
+        private void UpdatePrefabVisibility(HashSet<uint> previous, HiddenClosure closure)
+        {
+            foreach (var tree in closure.Trees)
+                for (int i = tree.Count - 1; i >= 0; i--)
+                {
+                    uint id = tree[i];
+                    if (!closure.Hidden.Contains(id)) continue; // TrashItems already sent the removal.
+                    if (previous?.Contains(id) != true)
+                        PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)id) });
+                    // Publishing a removal normally schedules live rows for revival.
+                    ClearAllPeersEvictedLiveItem(id);
+                }
+            if (previous == null) return;
+            foreach (uint id in previous)
+            {
+                if (closure.Hidden.Contains(id) || !Database.Items.TryGetValue(id, out var item) || !IsRevivableNonCustodyPlacement(item)) continue;
+                foreach (var peer in _sessionsById.Values)
+                    if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck ||
+                        peer.Stage == PeerJoinStage.LoadingBootstrap) MarkPeerEvictedLiveItem(peer, id);
+            }
+        }
+
+        private bool ProtectOrphanedItems(List<List<uint>> trees)
+        {
+            int room = AdminItemTrash.MaxRows - AdminItemTrash.CountRows(AdminItemTrash.Read(Database));
             int needed = (Database.Sidecars.ContainsKey(AdminItemTrash.Key) ? 0 : 1) +
                 (Database.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey) ? 0 : 1);
             if (!CheckpointWriter.HasSidecarRoom(Database, needed)) room = 0;
-            var visited = new HashSet<uint>();
             int moved = 0;
             const int payloadLimit = WalJournal.MaxRecordBytes - 1024;
             var batch = new List<AdminItemTrash.Entry>();
@@ -147,15 +222,11 @@ namespace SailwindCoop.WorldServer
                 batch.Clear();
                 batchBytes = 0;
             }
-            // Process top-level unknown roots first. A remaining component can only be a cycle.
-            foreach (var root in unknown.OrderBy(i => hidden.Contains(i.ParentItemId)).ToArray())
+            foreach (var tree in trees)
             {
-                if (room == 0) break;
-                if (!hidden.Contains(root.ItemId) || !visited.Add(root.ItemId)) continue;
-                var tree = new List<uint> { root.ItemId };
-                for (int i = 0; i < tree.Count; i++)
-                    foreach (var child in children[tree[i]])
-                        if (hidden.Contains(child.ItemId) && visited.Add(child.ItemId)) tree.Add(child.ItemId);
+                if (room <= 0) break;
+                var root = Database.Items[tree[0]];
+                root = root.BeforeSale ?? root;
                 // A tombstone cannot retain a typed socket or wall bond. Moving collateral
                 // or bound freight independently would invalidate its other durable ledger.
                 // Keep the entire tree hidden until those dependencies can be resolved.
@@ -183,15 +254,7 @@ namespace SailwindCoop.WorldServer
                 room -= tree.Count;
             }
             Flush();
-            // TrashItems already sent despawns. Warn and capacity overflow keep their
-            // durable rows but must retire live replicas and queued catch-up copies too.
-            if (_sessionsById.Count != 0)
-                foreach (uint id in hidden)
-                {
-                    ClearAllPeersEvictedLiveItem(id);
-                    PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)id) });
-                }
-            PrefabLog("[Prefabs] Moved " + moved + " item(s) to admin trash. " + hidden.Count + " remain hidden.");
+            PrefabLog("[Prefabs] Moved " + moved + " item(s) to admin trash. " + PrefabAuthority.Hidden.Count + " remain hidden.");
             return moved > 0;
         }
     }
