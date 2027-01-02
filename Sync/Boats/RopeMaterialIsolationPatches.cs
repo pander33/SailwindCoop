@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
         // blocks (including writes made during the interaction) and avoids static UV sharing.
         private static readonly Dictionary<int, RopeUvLease> OverriddenRenderers = new Dictionary<int, RopeUvLease>();
         private static readonly Dictionary<Material, Material> AnimatedSources = new Dictionary<Material, Material>();
+        private static readonly WinchFallbackCycles<LineRenderer> WinchFallbacks = new WinchFallbackCycles<LineRenderer>();
 
         private sealed class RopeUvLease
         {
@@ -40,18 +41,20 @@ namespace SailwindCoop.Sync
         }
 
         // Native or modded rope renderers can also be destroyed outside clone teardown.
-        // The nonserialized id is deliberately rebound only by a real active lease.
+        // The nonserialized binding belongs to a real lease or vanilla winch cycle.
         internal sealed class RopeUvOwner : MonoBehaviour
         {
             private int _id;
+            private LineRenderer _renderer;
             internal bool Matches(int id) => _id == id;
-            internal void Bind(int id) => _id = id;
-            private void OnDisable() => ReleaseOwned();
-            private void OnDestroy() => ReleaseOwned();
-            private void ReleaseOwned()
+            internal void Bind(int id, LineRenderer renderer) { _id = id; _renderer = renderer; }
+            private void OnDisable() => ReleaseOwned(false);
+            private void OnDestroy() => ReleaseOwned(true);
+            private void ReleaseOwned(bool destroyed)
             {
                 try
                 {
+                    if (destroyed) WinchFallbacks.Remove(_id, _renderer);
                     if (OverriddenRenderers.TryGetValue(_id, out var lease) && ReferenceEquals(lease.Owner, this))
                     {
                         OverriddenRenderers.Remove(_id);
@@ -61,7 +64,6 @@ namespace SailwindCoop.Sync
                 catch (Exception e) { Report(e); }
             }
         }
-        private static bool _usedVanillaWinchFallback;
 
         private static readonly AccessTools.FieldRef<GPButtonRopeWinch, LineRenderer> WinchRopeEffectRef =
             InitFieldRef<GPButtonRopeWinch, LineRenderer>("ropeEffect");
@@ -77,6 +79,8 @@ namespace SailwindCoop.Sync
 
         private static readonly FieldInfo WinchRopeEffectField =
             typeof(GPButtonRopeWinch).GetField("ropeEffect", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo WinchPullMatField =
+            typeof(GPButtonRopeWinch).GetField("pullMaterial", BindingFlags.Static | BindingFlags.NonPublic);
         private static readonly FieldInfo ButtonIsClickedField =
             typeof(GoPointerButton).GetField("isClicked", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo ButtonStickyClickedByField =
@@ -172,13 +176,16 @@ namespace SailwindCoop.Sync
 
                 int id = lr.GetInstanceID();
                 bool active = __instance.rope != null && (ReadIsClicked(__instance) || ReadStickyClickedBy(__instance) != null);
+                if (WinchFallbacks.ContinueFallback(id, lr, active)) return true;
                 if (active)
                 {
                     var mat = lr.sharedMaterial;
-                    if (mat == null || !mat.HasProperty(MainTexStId))
+                    // A rebind can leave the static pull installed.
+                    if (mat == null || !mat.HasProperty(MainTexStId) || mat == (WinchPullMatField?.GetValue(null) as Material))
                     {
                         ClearRendererOverride(lr);
-                        _usedVanillaWinchFallback = true;
+                        BindOwner(lr, id);
+                        WinchFallbacks.BeginFallback(id, lr);
                         return true;
                     }
 
@@ -189,11 +196,6 @@ namespace SailwindCoop.Sync
                 else if (OverriddenRenderers.ContainsKey(id))
                 {
                     ClearRendererOverride(lr);
-                }
-                else if (_usedVanillaWinchFallback)
-                {
-                    var mat = lr.sharedMaterial;
-                    if (mat == null || !mat.HasProperty(MainTexStId)) return true;
                 }
                 return false;
             }
@@ -295,6 +297,16 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Report(e); }
         }
 
+        private static RopeUvOwner BindOwner(LineRenderer lr, int id)
+        {
+            RopeUvOwner owner = null;
+            foreach (var candidate in lr.GetComponents<RopeUvOwner>())
+                if (candidate.Matches(id) || candidate.Matches(0)) { owner = candidate; break; }
+            if (owner == null) owner = lr.gameObject.AddComponent<RopeUvOwner>();
+            owner.Bind(id, lr);
+            return owner;
+        }
+
         private static void ApplyUv(LineRenderer lr, Vector4 st)
         {
             int id = lr.GetInstanceID();
@@ -310,11 +322,7 @@ namespace SailwindCoop.Sync
                 var source = lr.sharedMaterial;
                 if (source != null && AnimatedSources.TryGetValue(source, out var original)) source = original;
                 if (source == null || !source.HasProperty(MainTexStId)) return;
-                RopeUvOwner owner = null;
-                foreach (var candidate in lr.GetComponents<RopeUvOwner>())
-                    if (candidate.Matches(id) || candidate.Matches(0)) { owner = candidate; break; }
-                if (owner == null) owner = lr.gameObject.AddComponent<RopeUvOwner>();
-                owner.Bind(id);
+                var owner = BindOwner(lr, id);
                 var owned = new Material(source);
                 lease = new RopeUvLease { Renderer = lr, Source = source, Owned = owned, Owner = owner };
                 try
@@ -338,6 +346,7 @@ namespace SailwindCoop.Sync
         {
             if (lr == null) return;
             int id = lr.GetInstanceID();
+            WinchFallbacks.Remove(id, lr);
             if (!OverriddenRenderers.TryGetValue(id, out var lease)) return;
             OverriddenRenderers.Remove(id);
             lease.Release();
@@ -354,14 +363,14 @@ namespace SailwindCoop.Sync
         }
         internal static void ClearOverridesUnder(GameObject root)
         {
-            if (root == null || OverriddenRenderers.Count == 0) return;
+            if (root == null || (OverriddenRenderers.Count == 0 && WinchFallbacks.Count == 0)) return;
             foreach (var lr in root.GetComponentsInChildren<LineRenderer>(true))
                 if (lr != null) ClearRendererOverride(lr);
         }
 
         internal static void Clear()
         {
-            _usedVanillaWinchFallback = false;
+            WinchFallbacks.Clear();
             if (OverriddenRenderers.Count == 0) return;
             foreach (var lease in OverriddenRenderers.Values)
             {

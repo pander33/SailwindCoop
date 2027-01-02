@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Compile Include="..\..\Sync\Boats\AdminDeckGeometryPolicy.cs" Link="Sync\Boats\AdminDeckGeometryPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\SailColorSourceOwnership.cs" Link="Sync\Boats\SailColorSourceOwnership.cs" />
+    <Compile Include="..\..\Sync\Boats\WinchFallbackCycles.cs" Link="Sync\Boats\WinchFallbackCycles.cs" />
     <Compile Include="..\..\Runtime\Session\AdminDeckReleaseGate.cs" Link="Runtime\Session\AdminDeckReleaseGate.cs" />
     <Compile Include="..\..\Net\Messages\ClientPrefabGroup.cs" />
     <Compile Include="..\..\Sync\Items\PrefabInventoryBuilder.cs" />

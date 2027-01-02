@@ -8,6 +8,7 @@ internal static class BoatMaterialLifecycleTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test(nameof(TestWinchFallbackCycle), TestWinchFallbackCycle);
         test("Boat material lifecycle: sail color respects foreign canvas ownership", () =>
         {
             using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
@@ -70,7 +71,55 @@ internal static class BoatMaterialLifecycleTests
         });
     }
 
-    private sealed class TestMaterial { internal int Color; }
+    private static void TestWinchFallbackCycle()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var type = plugin.MainModule.Types.Single(t => t.Name == "RopeMaterialIsolationPatches");
+        var prefix = type.Methods.Single(m => m.Name == "PreWinchUpdateMaterial");
+        Require(Calls(prefix, "ContinueFallback") && Calls(prefix, "BeginFallback"),
+            "winch needs per-renderer fallback through release even when pullMaterial supports UVs");
+        var calls = prefix.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
+        Require(calls.IndexOf("ContinueFallback") < calls.IndexOf("get_sharedMaterial") &&
+            calls.IndexOf("ClearRendererOverride") >= 0 && calls.IndexOf("ClearRendererOverride") < calls.IndexOf("BeginFallback") &&
+            prefix.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "WinchPullMatField"),
+            "check the cycle before material, release the lease before fallback, and reject static pull after rebind");
+        Require(Calls(type.Methods.Single(m => m.Name == "PreWinchAttachToController"), "ClearRendererOverride") &&
+            Calls(type.Methods.Single(m => m.Name == "ClearRendererOverride"), "Remove") &&
+            Calls(type.NestedTypes.Single(t => t.Name == "RopeUvOwner").Methods.Single(m => m.Name == "ReleaseOwned"), "Remove"),
+            "rebind and destruction must release renderer state");
+
+        var cycles = new WinchFallbackCycles<object>();
+        var a = new object();
+        var b = new object();
+        var pull = new TestMaterial { SupportsUv = true };
+        foreach (var unsupported in new[] { null, new TestMaterial() })
+        {
+            bool Vanilla(int id, object renderer, bool active, TestMaterial mat)
+            {
+                if (cycles.ContinueFallback(id, renderer, active)) return true;
+                if (!active || (mat != null && mat.SupportsUv && mat != pull)) return false;
+                cycles.BeginFallback(id, renderer);
+                return true;
+            }
+            Require(Vanilla(1, a, true, unsupported) && !Vanilla(2, b, true, new TestMaterial { SupportsUv = true }),
+                "unsupported winch must not change its supported neighbor");
+            Require(Vanilla(1, a, true, pull) && Vanilla(2, b, true, unsupported) && cycles.Count == 2,
+                "vanilla owns the second active frame and independent overlapping cycles");
+            Require(Vanilla(1, a, false, pull) && !Vanilla(1, a, false, unsupported) && cycles.Count == 1,
+                "only the first release must restore defaultMaterial");
+            cycles.Remove(2, b);
+            Require(!cycles.ContinueFallback(2, b, true) && Vanilla(2, b, true, pull),
+                "reattach clears the cycle but cannot lease a leftover shared pull");
+            Require(!cycles.ContinueFallback(2, a, true) && cycles.Count == 0, "a recycled ID must not inherit fallback");
+            cycles.BeginFallback(2, a);
+            cycles.Remove(2, b);
+            Require(cycles.ContinueFallback(2, a, true), "delayed destruction must spare the new renderer");
+            cycles.Clear();
+            Require(cycles.Count == 0, "scene cleanup removes all cycles");
+        }
+    }
+
+    private sealed class TestMaterial { internal int Color; internal bool SupportsUv; }
     private sealed class TestSail
     {
         internal TestMaterial Source, Worn;
