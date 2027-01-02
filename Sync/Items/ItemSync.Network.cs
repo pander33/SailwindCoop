@@ -1738,12 +1738,45 @@ namespace SailwindCoop.Sync
                 if (e == null) continue;
                 if (e.PendingInteraction != null && !_deferredRejectedDrops.ContainsKey(e.InstanceId) &&
                     (isLeader || e.Gate.PendingRequest != e.PendingInteraction.RequestId))
+                {
+                    TryRecoverExpiredInteraction(e);
                     e.PendingInteraction = null;
+                }
                 if (isLeader && (e.PendingDrop || e.PendingDropHandover) && now > e.PendingDropUntil)
                     e.PendingDrop = e.PendingDropHandover = false;
             }
+            FlushExpiredInteractionRecovery(now);
         }
 
+        private void TryRecoverExpiredInteraction(ItemEntry entry)
+        {
+            var request = entry.PendingInteraction;
+            if (request == null || !entry.Gate.TakeExpiredRequest(request.RequestId)) return;
+            var route = CurrentPendingDropRouteKey();
+            // No replay or authoritative mutation, and no request addressed to a former writer.
+            if (route.Leader == 0 || route.IsLeader || route.Bubble != entry.RequestBubble || route.Epoch != entry.RequestEpoch) return;
+            if (!_expiredInteractionRecoveryRoute.Equals(route))
+            {
+                _expiredInteractionRecovery = default;
+                _expiredInteractionRecoveryRoute = route;
+            }
+            // Retain a single coalesced intent until the ordinary baseline can be requested.
+            // The existing 5s cadence limits requests, but is not a permanent per-route budget.
+            _expiredInteractionRecovery.Queue();
+        }
+
+        private void FlushExpiredInteractionRecovery(float now)
+        {
+            var route = CurrentPendingDropRouteKey();
+            if (!_expiredInteractionRecoveryRoute.Equals(route))
+            {
+                _expiredInteractionRecovery = default;
+                _expiredInteractionRecoveryRoute = route;
+            }
+            bool canSend = route.IsValid && route.Leader != 0 && !route.IsLeader &&
+                IsClientSession && _baselineReady && GameState.playing && !GameState.currentlyLoading;
+            if (_expiredInteractionRecovery.TakeWhenReady(now, hasPending: true, canRequest: canSend)) SendReadyPing();
+        }
         /// <summary>Send one unreliable Pose for a locally-carried item (hand or belt).</summary>
         private void StreamLocalPose(ShipItem item)
         {

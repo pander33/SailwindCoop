@@ -880,6 +880,19 @@ internal static partial class Program
             var queue = Activator.CreateInstance(queueType, ins, null, new object[] { 128, 8 }, null);
             var enqBefore = queueType.GetMethod("TryEnqueueBeforeApply", ins);
             var enqApplied = queueType.GetMethod("TryEnqueueAppliedReply", ins);
+            var stampType = plugin.GetType("SailwindCoop.Sync.DeferredReplyStamp", true);
+            var blankStamp = Activator.CreateInstance(stampType);
+            var stampCtor = stampType.GetConstructors(ins).Single();
+            var support = new object();
+            object Stamp(uint revision, uint actor, uint request, uint holder, ulong placement, object frame) =>
+                stampCtor.Invoke(new object[] { revision, actor, request, holder, placement, frame, 0, -1, -1, false, false });
+            var stamp = Stamp(3, 5, 11, 0, 7, support);
+            var stampEquals = stampType.GetMethod("Equals", new[] { stampType });
+            bool SameStamp(object other) => (bool)stampEquals.Invoke(stamp, new[] { other });
+            Assert(SameStamp(Stamp(3, 5, 11, 0, 7, support)) && !SameStamp(Stamp(4, 5, 11, 0, 7, support)) &&
+                !SameStamp(Stamp(3, 6, 11, 0, 7, support)) && !SameStamp(Stamp(3, 5, 11, 9, 7, support)) &&
+                !SameStamp(Stamp(3, 5, 11, 0, 8, support)) && !SameStamp(Stamp(3, 5, 11, 0, 7, new object())),
+                "deferred reply cannot correlate a newer revision, requester, custody, placement observation or support");
             var dequeueHead = queueType.GetMethod("TryDequeueHeadForDrain", ins);
             var requeueHead = queueType.GetMethod("RequeueAtHead", ins);
             var removeMismatched = queueType.GetMethod("RemoveMismatchedRoutes", ins);
@@ -926,7 +939,7 @@ internal static partial class Program
             // Simulate head1 applied once, then TryBuildAcceptedItemState failed -> AppliedReply queued at HEAD ahead of req 12.
             object zeroVec = Activator.CreateInstance(vec3Type);
             object boatFrame = Enum.Parse(frameType, "Boat");
-            Assert(enqApplied.Invoke(queue, new object[] { 5u, 100, 42, 11u, Enum.Parse(actionType, "Drop"), route1, entryObj, itemObj, 1000L, boatFrame, (ushort)10001, zeroVec, false, true, 10.5f, true }).ToString() == "Enqueued",
+            Assert(enqApplied.Invoke(queue, new object[] { 5u, 100, 42, 11u, Enum.Parse(actionType, "Drop"), route1, entryObj, itemObj, 1000L, boatFrame, (ushort)10001, zeroVec, false, true, 10.5f, true, blankStamp }).ToString() == "Enqueued",
                 "post-apply reply stored without re-execution");
             // When actor 5 is blocked, actor 6 still drains while req 12 stays behind applied reply 11.
             blockedAdd.Invoke(blocked, new object[] { actorItemKeyCtor.Invoke(new object[] { 5u, 100 }) });
@@ -1001,8 +1014,9 @@ internal static partial class Program
                 "refusal checks BlocksPendingBoatDropPublication before building and never sends stale pose");
 
             var dispatchApplied = Calls("TryDispatchDeferredAppliedReply");
-            Assert(dispatchApplied.Contains("StageAcceptedAckCorrelation") &&
+            Assert(dispatchApplied.Contains("DeckAuthorityHeld") &&
                 dispatchApplied.Contains("TryBuildAcceptedItemState") &&
+                dispatchApplied.Contains("StageAcceptedAckCorrelation") &&
                 dispatchApplied.Contains("RestoreAcceptedAckCorrelation") &&
                 dispatchApplied.Contains("ApplyAcceptedReplyCorrelation") &&
                 dispatchApplied.Contains("RecordHostSentPose") &&
@@ -1015,6 +1029,84 @@ internal static partial class Program
                 !dispatchApplied.Contains("EnterFreeDynamic"),
                 "deferred applied reply dispatches one reliable state without ever re-executing the action");
 
+            // A deferred response must report the current placement, never replay the earlier throw.
+            // Exercise the real gate with a deterministic clock; only an expired pending request
+            // (including an expiry noticed by a rejected old state) may request recovery once.
+            var gateType = plugin.GetType("SailwindCoop.Sync.ItemStateGate", true);
+            var gateClock = gateType.GetField("Clock", stat);
+            var oldClock = gateClock.GetValue(null);
+            long nowMs = 0;
+            try
+            {
+                gateClock.SetValue(null, (Func<long>)(() => nowMs));
+                object gate = Activator.CreateInstance(gateType, nonPublic: true);
+                var begin = gateType.GetMethod("Begin", ins);
+                var take = gateType.GetMethod("TakeExpiredRequest", ins);
+                var cancel = gateType.GetMethod("Cancel", ins);
+                var receive = gateType.GetMethod("Receive", ins);
+                bool Expired(uint id) => (bool)take.Invoke(gate, new object[] { id });
+                begin.Invoke(gate, new object[] { 11u });
+                nowMs = 4999;
+                Assert(!Expired(11), "no recovery before the real gate timeout");
+                nowMs = 5000;
+                Assert(!Expired(12) && Expired(11) && !Expired(11), "expired request recovered exactly once by identity");
+                begin.Invoke(gate, new object[] { 13u });
+                cancel.Invoke(gate, new object[] { 1u, 13u, 1u });
+                nowMs = 10000;
+                Assert(!Expired(13), "ordinary cancellation is not a timeout");
+                begin.Invoke(gate, new object[] { 14u });
+                receive.Invoke(gate, new object[] { 10u, 5L, 1u, 14u, 1u, false, false });
+                nowMs = 15000;
+                Assert(!Expired(14), "accepted response needs no baseline");
+                begin.Invoke(gate, new object[] { 15u });
+                nowMs = 20000;
+                receive.Invoke(gate, new object[] { 9u, 4L, 1u, 15u, 1u, false, false });
+                Assert(Expired(15), "rejected old state cannot consume missing-reply recovery");
+                // The actual ItemSync receive path stages a copy before committing the native projection.
+                begin.Invoke(gate, new object[] { 16u });
+                nowMs = 25000;
+                var capture = gateType.GetMethod("CaptureSnapshot", ins);
+                var snapshot = capture.Invoke(gate, null);
+                var snapshotType = snapshot.GetType();
+                var snapshotReceive = snapshotType.GetMethod("Receive", ins);
+                var commit = gateType.GetMethods(ins).Single(m => m.Name == "Commit" && m.GetParameters()[0].ParameterType.IsByRef);
+                Assert((bool)snapshotReceive.Invoke(snapshot, new object[] { 11u, 6L, 1u, 16u, 1u, false, false }), "fresh response stages after timeout");
+                commit.Invoke(gate, new object[] { snapshot });
+                Assert(!Expired(16), "committed fresh staged state clears timeout recovery");
+                begin.Invoke(gate, new object[] { 17u });
+                nowMs = 30000;
+                snapshot = capture.Invoke(gate, null);
+                Assert(!(bool)snapshotReceive.Invoke(snapshot, new object[] { 9u, 4L, 1u, 17u, 1u, false, false }), "old staged response rejected");
+                Assert(Expired(17), "discarding a rejected staged response cannot hide the actual timeout");
+            }
+            finally { gateClock.SetValue(null, oldClock); }
+            // Test the production coalescer rather than an arbitrary retry loop: two independent
+            // expiries during the cooldown remain queued and no lifetime limit starves later ones.
+            var reconcileType = plugin.GetType("SailwindCoop.Sync.ItemMembershipReconcileRequest", true);
+            object recovery = Activator.CreateInstance(reconcileType);
+            var queueRecovery = reconcileType.GetMethod("Queue", ins);
+            var takeRecovery = reconcileType.GetMethod("TakeWhenReady", ins);
+            bool TakeRecovery(float now, bool ready) => (bool)takeRecovery.Invoke(recovery, new object[] { now, true, ready });
+            queueRecovery.Invoke(recovery, null);
+            Assert(!TakeRecovery(0, false) && TakeRecovery(1, true), "queued recovery survives loading and sends once ready");
+            queueRecovery.Invoke(recovery, null); queueRecovery.Invoke(recovery, null);
+            Assert(!TakeRecovery(5.9f, true) && TakeRecovery(6, true) && !TakeRecovery(6, true), "parallel timeouts coalesce through cooldown");
+            for (int i = 0; i < 4; i++)
+            {
+                queueRecovery.Invoke(recovery, null);
+                Assert(TakeRecovery(11 + i * 5, true), "later independent timeout still has a recovery opportunity on the same route");
+            }
+            var deferredStores = sync.Methods.Single(m => m.Name == "TryDispatchDeferredAppliedReply").Body.Instructions
+                .Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is Mono.Cecil.FieldReference)
+                .Select(i => ((Mono.Cecil.FieldReference)i.Operand).Name).ToList();
+            Assert(!dispatchApplied.Contains("ConvertDropWireVelocity") && !deferredStores.Contains("ReleasedCargoRevision") &&
+                !deferredStores.Contains("ReleasedCargoUntil") && !deferredStores.Contains("WasActive") &&
+                dispatchApplied.IndexOf("CaptureDeferredReplyStamp") < dispatchApplied.IndexOf("StageAcceptedAckCorrelation") &&
+                dispatchApplied.IndexOf("ShouldAdvanceCorrelation") < dispatchApplied.IndexOf("CommitDeferredCargoReleaseWitness"),
+                "late applied reply must not publish the prior throw or reset activity/cargo release of a newer placement");
+            Assert(Calls("PruneLocalPickupReasserts").Contains("TryRecoverExpiredInteraction") && Calls("PruneLocalPickupReasserts").Contains("FlushExpiredInteractionRecovery") &&
+                Calls("FlushExpiredInteractionRecovery").Contains("TakeWhenReady") && Calls("FlushExpiredInteractionRecovery").Contains("SendReadyPing"),
+                "a missing applied reply must request bounded current-route baseline recovery after gate timeout");
             var schedMethod = sync.Methods.Single(m => m.Name == "ScheduleFreeDynamic");
             Assert(schedMethod.ReturnType.FullName == "System.Boolean" &&
                 schedMethod.Parameters.Any(p => p.Name == "validatedScope") &&

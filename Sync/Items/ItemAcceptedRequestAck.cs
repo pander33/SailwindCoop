@@ -353,6 +353,25 @@ namespace SailwindCoop.Sync
         Overflow = 2,
     }
 
+    // Local, transient proof of the placement to which the delayed response belongs.
+    // A changed revision, actor correlation or support observation supersedes it.
+    internal readonly struct DeferredReplyStamp : IEquatable<DeferredReplyStamp>
+    {
+        internal readonly uint Revision, Requester, Request, Holder;
+        internal readonly ulong Placement;
+        internal readonly object Support;
+        internal readonly int Crate, Cargo, Slot;
+        internal readonly bool Attached, Nailed;
+        internal DeferredReplyStamp(uint revision, uint requester, uint request, uint holder, ulong placement,
+            object support, int crate, int cargo, int slot, bool attached, bool nailed)
+        {
+            Revision = revision; Requester = requester; Request = request; Holder = holder; Placement = placement;
+            Support = support; Crate = crate; Cargo = cargo; Slot = slot; Attached = attached; Nailed = nailed;
+        }
+        public bool Equals(DeferredReplyStamp other) => Revision == other.Revision && Requester == other.Requester &&
+            Request == other.Request && Holder == other.Holder && Placement == other.Placement && ReferenceEquals(Support, other.Support) &&
+            Crate == other.Crate && Cargo == other.Cargo && Slot == other.Slot && Attached == other.Attached && Nailed == other.Nailed;
+    }
     internal sealed class DeferredAcceptedRequest<TEntry, TItem, TPeer>
         where TEntry : class
         where TItem : class
@@ -377,6 +396,7 @@ namespace SailwindCoop.Sync
         internal readonly bool AttachedDrop;
         internal readonly bool MemberReleased;
         internal readonly float Deadline;
+        internal readonly DeferredReplyStamp ReplyStamp;
 
         internal DeferredAcceptedRequest(
             DeferredAcceptedRequestKind kind,
@@ -397,7 +417,7 @@ namespace SailwindCoop.Sync
             Vector3 dropVel,
             bool attachedDrop,
             bool memberReleased,
-            float deadline)
+            float deadline, DeferredReplyStamp replyStamp = default)
         {
             Kind = kind;
             Actor = actor;
@@ -418,6 +438,7 @@ namespace SailwindCoop.Sync
             AttachedDrop = attachedDrop;
             MemberReleased = memberReleased;
             Deadline = deadline;
+            ReplyStamp = replyStamp;
         }
     }
 
@@ -531,7 +552,7 @@ namespace SailwindCoop.Sync
             bool attachedDrop,
             bool memberReleased,
             float now,
-            bool atHead)
+            bool atHead, DeferredReplyStamp replyStamp)
         {
             if (actor == 0 || instanceId <= 0 || requestId == 0 || !route.IsValid)
                 return DeferredAcceptedEnqueueResult.Overflow;
@@ -569,7 +590,7 @@ namespace SailwindCoop.Sync
                 dropVel: dropVel,
                 attachedDrop: attachedDrop,
                 memberReleased: memberReleased,
-                deadline: now + AcceptedRequestAckPolicy.DeferredLifetimeSeconds);
+                deadline: now + AcceptedRequestAckPolicy.DeferredLifetimeSeconds, replyStamp: replyStamp);
 
             if (atHead && firstSameIndex >= 0)
                 _items.Insert(firstSameIndex, deferred);

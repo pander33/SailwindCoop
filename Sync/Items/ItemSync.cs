@@ -689,6 +689,8 @@ namespace SailwindCoop.Sync
         private readonly HashSet<AcceptedRequestActorItemKey> _deferredAcceptedBlockedScratch =
             new HashSet<AcceptedRequestActorItemKey>();
         private PendingDropBaselineRequestGate _pendingDropBaselineGate;
+        private ItemMembershipReconcileRequest _expiredInteractionRecovery;
+        private PendingDropRouteKey _expiredInteractionRecoveryRoute;
         private readonly HashSet<ShipItem> _suppressNextDrop = new HashSet<ShipItem>();
         private bool _pendingDedicatedManifest;
 
@@ -3775,6 +3777,7 @@ namespace SailwindCoop.Sync
             _deferredAcceptedRequests.Clear();
             _deferredAcceptedBlockedScratch.Clear();
             _pendingDropBaselineGate.Reset();
+            _expiredInteractionRecovery = default; _expiredInteractionRecoveryRoute = default;
             _suppressNextDrop.Clear();
             ClearOperations();
             PreserveHostIdsForOfflineRejoin();

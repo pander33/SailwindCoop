@@ -1258,6 +1258,13 @@ namespace SailwindCoop.Sync
         private static void ApplyAcceptedReplyCorrelation(ItemStateMsg state, in AcceptedRequestAckSnapshot snapshot)
             => AcceptedRequestAckPolicy.ApplyReplyCorrelation(state, in snapshot);
 
+        private DeferredReplyStamp CaptureDeferredReplyStamp(ItemEntry entry)
+        {
+            ReadInventoryAndCargo(entry.Item, out int slot, out int cargo);
+            return new DeferredReplyStamp(entry.Revision, entry.AckRequester, entry.AckRequest, entry.HolderNetId,
+                CapturePreDropPlacementObservation(entry.InstanceId), ItemSupportBoat(entry.Item), CrateIdOf(entry), cargo,
+                slot >= 0 ? slot : entry.InventorySlot, IsProxyAttached(entry.Item), entry.Item.nailed);
+        }
         private void EnqueueDeferredAppliedReply(
             ItemEntry entry,
             ItemRequestMsg msg,
@@ -1286,7 +1293,7 @@ namespace SailwindCoop.Sync
                 attachedDrop,
                 memberReleased,
                 Time.unscaledTime,
-                atHead);
+                atHead, CaptureDeferredReplyStamp(entry));
         }
 
         private static Vector3 ConvertDropWireVelocity(ItemStateMsg state, CoordFrame srcFrame, ushort srcBoatIndex, Vector3 srcVel)
@@ -1316,45 +1323,42 @@ namespace SailwindCoop.Sync
             DeferredAcceptedRequest<ItemEntry, ShipItem, LiteNetLib.NetPeer> deferred,
             ItemEntry entry)
         {
-            bool preWasActive = entry.WasActive;
-            if (deferred.Action == ItemAction.Drop) entry.WasActive = false;
-            StageAcceptedAckCorrelation(entry, deferred.Actor, deferred.RequestId, allowCorrelation: true,
-                out var ackSnap, previousWasActiveOverride: preWasActive);
-            if (!TryBuildAcceptedItemState(entry, out var state, out bool pendingRelease))
+            // The action already ran. A late reply describes the *current* authoritative state,
+            // not the old throw or an earlier holder's pose. In particular it must not replace
+            // the correlation used by a newer cargo-release witness or ambient snapshots.
+            // Correlation also identifies the requester to ordinary server cargo accounting.
+            // When a later placement supersedes this action, never attach the old requester to it.
+            // The member's normal pending timeout requests a fresh current baseline instead.
+            if (!deferred.ReplyStamp.Equals(CaptureDeferredReplyStamp(entry)) ||
+                !AcceptedRequestAckPolicy.ShouldAdvanceCorrelation(entry.AckRequester, entry.AckRequest, deferred.Actor, deferred.RequestId))
+                return true;
+            if (DeckAuthorityHeld(entry)) return false;
+            StageAcceptedAckCorrelation(entry, deferred.Actor, deferred.RequestId, allowCorrelation: true, out var ack);
+            if (!TryBuildAcceptedItemState(entry, out var state, out _))
             {
-                RestoreAcceptedAckCorrelation(entry, in ackSnap);
+                RestoreAcceptedAckCorrelation(entry, in ack);
                 return false;
             }
-            ApplyAcceptedReplyCorrelation(state, in ackSnap);
-            if (deferred.Action == ItemAction.RodHook)
-            {
-                ZeroInactiveStateVelocity(entry, state);
-            }
-            else if (deferred.Action == ItemAction.Drop)
-            {
-                if (!pendingRelease)
-                    state.Vel = ConvertDropWireVelocity(state, deferred.DropFrame, deferred.DropBoatIndex, deferred.DropVel);
-            }
-            else if (deferred.Action != ItemAction.State && deferred.Action != ItemAction.Unseal &&
-                state.HolderNetId == deferred.Actor)
-            {
-                state.PoseTick = deferred.PoseTick;
-            }
+            ApplyAcceptedReplyCorrelation(state, in ack);
             RecordHostSentPose(entry, state, clearDeferredFar: true);
-            if (deferred.Action == ItemAction.Drop)
-            {
-                entry.WasActive = !deferred.AttachedDrop && !InCrate(entry.Item) && !entry.Item.nailed &&
-                    !ItemComponents.InStove(entry.Item) && !IsHanging(entry.Item);
-                entry.ActiveQuietSeconds = 0f;
-                entry.ReleasedCargoRevision = deferred.MemberReleased && state.HolderNetId == 0 && state.CrateId == 0 &&
-                    state.CargoPort < 0 && state.InventorySlot < 0 && !state.Attached && !state.Nailed
-                    ? state.Revision : 0;
-                entry.ReleasedCargoUntil = Time.realtimeSinceStartup + 5f;
-            }
+            CommitDeferredCargoReleaseWitness(entry, deferred, state);
             SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             return true;
         }
 
+        private static void CommitDeferredCargoReleaseWitness(ItemEntry entry,
+            DeferredAcceptedRequest<ItemEntry, ShipItem, LiteNetLib.NetPeer> deferred, ItemStateMsg state)
+        {
+            // Restore evidence only for the exact unsuperseded member drop. Its original 5s
+            // release window keeps running while the reply waits; never restart the clock.
+            if (deferred.Action != ItemAction.Drop || !deferred.MemberReleased || state.HolderNetId != 0 ||
+                state.CrateId != 0 || state.CargoPort >= 0 || state.InventorySlot >= 0 || state.Attached || state.Nailed)
+                return;
+            float remaining = deferred.Deadline + (5f - AcceptedRequestAckPolicy.DeferredLifetimeSeconds) - Time.unscaledTime;
+            if (remaining <= 0f) return;
+            entry.ReleasedCargoRevision = state.Revision;
+            entry.ReleasedCargoUntil = Time.realtimeSinceStartup + remaining;
+        }
         private bool DeferredAcceptedActorCurrent(uint actor)
         {
             if (actor == 0 || !SessionGateway.IsBubbleLeader()) return false;

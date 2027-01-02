@@ -14,7 +14,7 @@ namespace SailwindCoop.Sync
         internal static Func<long> Clock = () => System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / System.Diagnostics.Stopwatch.Frequency;
         /// <summary>Diagnostics only: raised with the abandoned request id.</summary>
         internal static Action<uint> Expired;
-        private uint _pending, _revision;
+        private uint _pending, _revision, _expiredRequest;
         private long _pendingSince;
         private long _poseTick = long.MinValue;
         private bool _haveState;
@@ -24,7 +24,7 @@ namespace SailwindCoop.Sync
         internal bool HasState => _haveState;
         internal struct Snapshot
         {
-            internal uint Pending, Revision;
+            internal uint Pending, Revision, ExpiredRequest;
             internal long PendingSince, PoseTick;
             internal bool HaveState;
             internal bool Receive(uint revision, long poseTick, uint requester, uint request, uint localPlayer,
@@ -33,7 +33,7 @@ namespace SailwindCoop.Sync
                 newRevision = newPose = false;
                 if (Pending != 0 && Clock() - PendingSince >= PendingTimeoutMs)
                 {
-                    uint abandoned = Pending; Pending = 0;
+                    uint abandoned = Pending; Pending = 0; ExpiredRequest = abandoned;
                     try { Expired?.Invoke(abandoned); } catch { }
                 }
                 bool ack = Pending != 0 && requester == localPlayer && request == Pending;
@@ -44,7 +44,7 @@ namespace SailwindCoop.Sync
                 newRevision = !HaveState || delta > 0;
                 newPose = newRevision || poseTick > PoseTick;
                 if (!newRevision && !newPose && !ack) return false;
-                HaveState = true; Revision = revision;
+                HaveState = true; Revision = revision; ExpiredRequest = 0;
                 if (newPose) PoseTick = poseTick;
                 return true;
             }
@@ -80,16 +80,16 @@ namespace SailwindCoop.Sync
 
         internal Snapshot CaptureSnapshot() => new Snapshot
         {
-            Pending = _pending, PendingSince = _pendingSince, Revision = _revision, PoseTick = _poseTick, HaveState = _haveState
+            Pending = _pending, PendingSince = _pendingSince, Revision = _revision, PoseTick = _poseTick, HaveState = _haveState, ExpiredRequest = _expiredRequest
         };
         internal void Commit(in Snapshot accepted)
         {
             _pending = accepted.Pending; _pendingSince = accepted.PendingSince;
-            _revision = accepted.Revision; _poseTick = accepted.PoseTick; _haveState = accepted.HaveState;
+            _revision = accepted.Revision; _poseTick = accepted.PoseTick; _haveState = accepted.HaveState; _expiredRequest = accepted.ExpiredRequest;
         }
-        internal ItemStateGate Copy() => new ItemStateGate { _pending = _pending, _pendingSince = _pendingSince, _revision = _revision, _poseTick = _poseTick, _haveState = _haveState };
+        internal ItemStateGate Copy() => new ItemStateGate { _pending = _pending, _pendingSince = _pendingSince, _revision = _revision, _poseTick = _poseTick, _haveState = _haveState, _expiredRequest = _expiredRequest };
         internal void Commit(ItemStateGate accepted)
-        { _pending = accepted._pending; _pendingSince = accepted._pendingSince; _revision = accepted._revision; _poseTick = accepted._poseTick; _haveState = accepted._haveState; }
+        { _pending = accepted._pending; _pendingSince = accepted._pendingSince; _revision = accepted._revision; _poseTick = accepted._poseTick; _haveState = accepted._haveState; _expiredRequest = accepted._expiredRequest; }
         internal ItemApplyStatus Apply(ItemStateGate accepted, Func<ItemApplyStatus> apply)
         {
             var status = apply();
@@ -97,14 +97,27 @@ namespace SailwindCoop.Sync
             return status;
         }
         internal void Cancel(uint requester, uint request, uint localPlayer)
-        { if (_pending != 0 && requester == localPlayer && request == _pending) _pending = 0; }
+        {
+            if (requester != localPlayer) return;
+            if (_pending != 0 && request == _pending) _pending = 0;
+            if (request == _expiredRequest) _expiredRequest = 0;
+        }
+        // A missing reply can leave an optimistic projection with no later traffic. Only a real
+        // timeout of this exact request, not cancellation or successful state application, needs recovery.
+        internal bool TakeExpiredRequest(uint request)
+        {
+            Expire();
+            if (request == 0 || _expiredRequest != request) return false;
+            _expiredRequest = 0;
+            return true;
+        }
         internal void ForgetPose() { _poseTick = long.MinValue; }
-        internal void Clear() { _pending = _revision = 0; _haveState = false; _poseTick = long.MinValue; }
-        internal void Begin(uint request) { if (request != 0) { _pending = request; _pendingSince = Clock(); } }
+        internal void Clear() { _pending = _revision = _expiredRequest = 0; _haveState = false; _poseTick = long.MinValue; }
+        internal void Begin(uint request) { if (request != 0) { _pending = request; _expiredRequest = 0; _pendingSince = Clock(); } }
         private void Expire()
         {
             if (_pending == 0 || Clock() - _pendingSince < PendingTimeoutMs) return;
-            uint abandoned = _pending; _pending = 0;
+            uint abandoned = _pending; _pending = 0; _expiredRequest = abandoned;
             try { Expired?.Invoke(abandoned); } catch { }
         }
         internal bool Receive(uint revision, long poseTick, uint requester, uint request, uint localPlayer,
@@ -120,7 +133,7 @@ namespace SailwindCoop.Sync
             newRevision = !_haveState || delta > 0;
             newPose = newRevision || poseTick > _poseTick;
             if (!newRevision && !newPose && !ack) return false;
-            _haveState = true; _revision = revision;
+            _haveState = true; _revision = revision; _expiredRequest = 0;
             if (newPose) _poseTick = poseTick;
             return true;
         }
