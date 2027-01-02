@@ -695,6 +695,48 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        internal bool CanSendReliableItemState(ItemStateMsg state, ulong expectedSession, long expectedTicket,
+            uint expectedBubble, uint expectedEpoch)
+        {
+            if (state == null || state.InstanceId <= 0 || !HasPublishedWorldSession || !IsConnected ||
+                _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected)
+                return false;
+            if (State != DedicatedClientState.Playing || SessionId != expectedSession || JoinTicket != expectedTicket ||
+                _authority == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader ||
+                _authority.ActiveBubbleId != expectedBubble || _authority.ActiveBubbleEpoch != expectedEpoch)
+                return false;
+            if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(MsgType.ItemState) && !_joinCommitted)
+                return false;
+            return CanPublishPrefab(state.PrefabIndex) &&
+                   CanSendScopedMessage(state) &&
+                   ItemSync.Instance?.BlockHandoverItemMessage(state) != true;
+        }
+
+        internal bool TrySendReliableItemState(ItemStateMsg state, ulong expectedSession, long expectedTicket,
+            uint expectedBubble, uint expectedEpoch)
+        {
+            if (!CanSendReliableItemState(state, expectedSession, expectedTicket, expectedBubble, expectedEpoch))
+                return false;
+            try
+            {
+                if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(MsgType.ItemState))
+                {
+                    var writer = _scopedItemStreamOut ?? (_scopedItemStreamOut = new NetDataWriter());
+                    if (!ScopedItemStreams.TryWrite(writer, _authority.ActiveBubbleId, _authority.ActiveBubbleEpoch, AssignedNetId, state))
+                        return false;
+                    if (_serverPeer.SendWritten(writer, DeliveryMethod.ReliableOrdered))
+                        PeerExt.ReportOversized(MsgType.RelayStampedEnvelope, writer.Length);
+                    return true;
+                }
+                PeerExt.Send(_serverPeer, state, DeliveryMethod.ReliableOrdered);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         internal bool SendWalletTransfer(MoneyTransferMsg msg) => msg != null &&
             HasPublishedWorldSession && IsConnected && CanSendScopedMessage(msg) &&
             _serverPeer.SendDedicatedWalletTransfer(msg);

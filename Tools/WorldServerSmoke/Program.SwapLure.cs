@@ -369,4 +369,161 @@ internal static partial class Program
         Refused(()=>SailwindCoop.Server.PortableWorldTransferCli.WriteWorldOnly(fixture.Source,json,ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(fixture.Source,"server.config.json"),true,out _)),"lossy portable JSON must reject atomic lure world");
         Assert(!File.Exists(json),"portable refusal happens before publication");
     }
+
+    private static void TestSwapLureOrderedFlush(string tempRoot)
+    {
+        var cfg = FishingConfig(tempRoot, "swap-lure-ordered-flush");
+        var mod = MakeModRec(SwapLureWire.ModGuid, ModRequirementPolicy.ClientOptional, SwapLureWire.Schema, 0x21D1A590u, "1.7.2");
+        mod.Flags |= SwapLureWire.Flag;
+        var caps = new[] { new ModCapabilityEntry { Guid = "com.raddude.betterfishing", Version = "1.7.2", FeatureFlags = (ulong)ModFeatures.BetterFishing } };
+        var leaderId = IdentityCrypto.GenerateIdentity();
+        var observerId = IdentityCrypto.GenerateIdentity();
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), transport, cfg);
+        Assert(PeerExt.ChannelFor(MsgType.ItemState) == PeerExt.InteractiveChannel &&
+            PeerExt.ChannelFor(MsgType.ModPacketReliable) == PeerExt.InteractiveChannel,
+            "ItemState and SwapLure ModPacketReliable must share InteractiveChannel for ordered flush");
+
+        var position = EconomyEngine.MerchantAnchor(0);
+        host.Database.AddStarterVessel(10, position);
+        host.Database.GetOrCreatePlayer(leaderId.PlayerId, "Leader", "").SupportPos = position;
+        host.Database.GetOrCreatePlayer(observerId.PlayerId, "Observer", "").SupportPos = position;
+        void OfferFishing(HelloExtMsg hello, HelloExtAckMsg _) => hello.ClientPrefabGroups = new[] {
+            new ClientPrefabGroup { OwnerGuid = caps[0].Guid, PrefabIndices = new ushort[] { 800, 802, 803, 804, 805 } } };
+        uint nLeader = AuthenticateModClient(host, transport, 90, leaderId, "Leader", new[] { mod }, out bool denied,
+            capabilities: caps, gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1, configureSignedHello: OfferFishing);
+        Assert(!denied, "qualified leader joins");
+        uint nObserver = AuthenticateModClient(host, transport, 91, observerId, "Observer", new[] { mod }, out denied,
+            capabilities: caps, gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1, configureSignedHello: OfferFishing);
+        Assert(!denied, "qualified observer joins");
+        SendModWireMsg(host, 90, new PlayerStateMsg { NetId = nLeader, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        SendModWireMsg(host, 91, new PlayerStateMsg { NetId = nObserver, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        host.Tick(host.ClockMs + 500L);
+
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(nLeader));
+        Assert(bubble.LeaderNetId == nLeader, "player A must be bubble leader");
+
+        const uint rodId = 16500, lureId = 16501, secondLureId = 16502;
+        host.Database.Items[rodId] = new ItemRecord
+        {
+            ItemId = rodId, PrefabIndex = SwapLureWire.RodPrefab, IsSold = true, Health = 1f, Amount = 0f,
+            ItemRevision = 5u, Placement = ItemPlacementKind.WorldShore, LocalPos = position,
+            OwnerPlayerId = leaderId.PlayerId, AccessMode = ItemAccessMode.Personal
+        };
+        host.Database.Items[lureId] = new ItemRecord
+        {
+            ItemId = lureId, PrefabIndex = 803, IsSold = true, Health = 0.75f, Amount = 1f,
+            ItemRevision = 2u, Placement = ItemPlacementKind.WorldShore, LocalPos = position,
+            OwnerPlayerId = leaderId.PlayerId, AccessMode = ItemAccessMode.Personal
+        };
+        host.Database.Items[secondLureId] = HeldConsume(secondLureId, 804, leaderId.PlayerId, 1f, 0.5f);
+        host.Database.NextItemId = secondLureId + 1;
+
+        void SendSwap(uint sid, ushort op, byte[] payload)
+        {
+            var session = host.SessionsByNetIdInternal.Values.Single(x => x.SessionId == sid);
+            SendModWireMsg(host, sid, new ModPacketReliableMsg
+            {
+                ModId = SwapLureWire.ModId, MessageId = op, RoutingTarget = ModRoutingTarget.ToWorldServer,
+                PeerNetId = session.NetId, BubbleEpoch = session.Routing.BubbleEpoch,
+                Payload = SwapLureWire.WrapIngress(session.Routing.BubbleId, session.Routing.BubbleEpoch, payload)
+            });
+        }
+        bool TryReadSwapBody(ModPacketReliableMsg packet, uint netId, out byte[] body)
+        {
+            body = null;
+            if (packet == null || packet.Payload == null || packet.Payload.Length < 8) return false;
+            var session = host.SessionsByNetIdInternal[netId];
+            return packet.BubbleEpoch == session.Routing.BubbleEpoch &&
+                SwapLureWire.TryUnwrapIngress(packet.Payload, session.Routing.BubbleId, session.Routing.BubbleEpoch, packet.Payload.Length - 8, out body);
+        }
+
+        // 1. Simulate lost Unreliable rod revision 6 after revision 5: WorldServer still holds rev 5 / health 1f.
+        // Without the reliable rod flush, only flushing held (rev 3) before SwapLure(rodRev=6, incomingRev=3) fails.
+        var heldFlush1 = new ItemStateMsg
+        {
+            InstanceId = (int)lureId, PrefabIndex = 803, Tick = host.Database.ServerTick + 1,
+            Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = position, Rot = Quaternion.identity,
+            HolderNetId = nLeader, Amount = 1f, Health = 0.75f, Sold = true, Revision = 3u,
+            CargoPort = -1, InventorySlot = -1
+        };
+        transport.Sent.Clear();
+        SendModWireMsg(host, 90, heldFlush1);
+        Assert(host.Database.Items[lureId].ItemRevision == 3u &&
+            host.Database.Items[lureId].Placement == ItemPlacementKind.PlayerHand &&
+            host.Database.Items[rodId].ItemRevision == 5u,
+            "held reached server at rev 3 while lost unreliable rod rev 6 left server at rev 5");
+
+        var missingRodFlushReq = new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rodId, 6u, lureId, 3u, 0u);
+        SendSwap(90, SwapLureWire.RequestId, missingRodFlushReq.Encode());
+        var rejectedPacket = transport.Sent.Where(s => s.SessionId == 90).Select(s => s.Msg)
+            .OfType<ModPacketReliableMsg>().LastOrDefault(m => m.MessageId == SwapLureWire.ResponseId);
+        Assert(TryReadSwapBody(rejectedPacket, nLeader, out var rejBody) &&
+            SwapLureWire.TryRead(rejBody, out SwapLureWire.Reply rejReply) && !rejReply.Applied &&
+            host.Database.Items[lureId].Placement == ItemPlacementKind.PlayerHand &&
+            host.Database.Items[rodId].ItemRevision == 5u,
+            "omitting reliable rod flush after lost unreliable rev 6 rejects SwapLure without changing items");
+
+        // 2. #27 fix: leader unconditionally sends TWO reliable ItemStateMsgs (rodState rev 6, then held rev 3)
+        // on Interactive/ReliableOrdered right before SwapLure RequestId(rodRev=6, incomingRev=3, slotRev=0).
+        var rodReliableFlush = new ItemStateMsg
+        {
+            InstanceId = (int)rodId, PrefabIndex = SwapLureWire.RodPrefab, Tick = host.Database.ServerTick + 2,
+            Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = position, Rot = Quaternion.identity,
+            HolderNetId = 0u, Amount = 0f, Health = 0f, Sold = true, Revision = 6u,
+            CargoPort = -1, InventorySlot = -1
+        };
+        var heldReliableFlush = new ItemStateMsg
+        {
+            InstanceId = (int)lureId, PrefabIndex = 803, Tick = host.Database.ServerTick + 2,
+            Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = position, Rot = Quaternion.identity,
+            HolderNetId = nLeader, Amount = 1f, Health = 0.75f, Sold = true, Revision = 3u,
+            CargoPort = -1, InventorySlot = -1
+        };
+        var opId = Guid.NewGuid();
+        var swapReq = new SwapLureWire.Request(opId, host.Database.WorldEpoch, rodId, 6u, lureId, 3u, 0u);
+
+        transport.Sent.Clear();
+        SendModWireMsg(host, 90, rodReliableFlush);
+        SendModWireMsg(host, 90, heldReliableFlush);
+        SendSwap(90, SwapLureWire.RequestId, swapReq.Encode());
+
+        var replyPacket = transport.Sent.Where(s => s.SessionId == 90).Select(s => s.Msg)
+            .OfType<ModPacketReliableMsg>().Single(m => m.MessageId == SwapLureWire.ResponseId);
+        Assert(TryReadSwapBody(replyPacket, nLeader, out var okBody) &&
+            SwapLureWire.TryRead(okBody, out SwapLureWire.Reply okReply) &&
+            okReply.Applied && okReply.Id == opId &&
+            okReply.Projection.SlotRevision == 1u && okReply.Projection.RodRevision == 7u &&
+            okReply.Projection.LurePrefab == 803 && okReply.Projection.Health == 0.75f &&
+            host.Database.Items[rodId].ItemRevision == 7u && host.Database.Items[rodId].Health == 1f &&
+            host.Database.Items[lureId].Placement == ItemPlacementKind.Tombstone,
+            "two reliable Interactive flushes before SwapLure succeed once with exact revisions (6->7, 3->tombstone)");
+        Assert(transport.Sent.Any(s => s.SessionId == 91 && s.Msg is ModPacketReliableMsg m && m.MessageId == SwapLureWire.ProjectionId),
+            "observer receives canonical projection after ordered flush swap");
+
+        // 3. Idempotent retry with the same GUID returns the exact committed receipt without a second mutation or observer broadcast.
+        ulong opAfterCommit = host.Database.LastOperationId;
+        transport.Sent.Clear();
+        SendSwap(90, SwapLureWire.RequestId, swapReq.Encode());
+        var retryPacket = transport.Sent.Where(s => s.SessionId == 90).Select(s => s.Msg)
+            .OfType<ModPacketReliableMsg>().Single(m => m.MessageId == SwapLureWire.ResponseId);
+        Assert(host.Database.LastOperationId == opAfterCommit &&
+            TryReadSwapBody(retryPacket, nLeader, out var retryBody) &&
+            SwapLureWire.TryRead(retryBody, out SwapLureWire.Reply retryReply) &&
+            retryReply.Applied && retryReply.Id == opId && retryReply.Projection.RodRevision == 7u &&
+            !transport.Sent.Any(s => s.SessionId == 91 && s.Msg is ModPacketReliableMsg m && m.ModId == SwapLureWire.ModId),
+            "idempotent retry with same GUID recalls exact receipt without repeating mutation or observer projection");
+
+        // 4. Stale slotRevision=0 against now-active slot revision 1 refuses without altering second lure or rod.
+        transport.Sent.Clear();
+        var staleSlotReq = new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rodId, 7u, secondLureId, 1u, 0u);
+        SendSwap(90, SwapLureWire.RequestId, staleSlotReq.Encode());
+        var staleSlotPacket = transport.Sent.Where(s => s.SessionId == 90).Select(s => s.Msg)
+            .OfType<ModPacketReliableMsg>().Single(m => m.MessageId == SwapLureWire.ResponseId);
+        Assert(TryReadSwapBody(staleSlotPacket, nLeader, out var staleBody) &&
+            SwapLureWire.TryRead(staleBody, out SwapLureWire.Reply staleReply) && !staleReply.Applied &&
+            host.Database.Items[secondLureId].Placement == ItemPlacementKind.PlayerHand &&
+            host.Database.Items[rodId].ItemRevision == 7u,
+            "stale slotRevision=0 against active slot must not mutate items");
+    }
 }

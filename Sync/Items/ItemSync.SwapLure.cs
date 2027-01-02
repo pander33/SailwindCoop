@@ -17,6 +17,47 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private readonly struct SwapLureLeaderCut
+        {
+            internal readonly ulong SessionId;
+            internal readonly long JoinTicket;
+            internal readonly uint BubbleId;
+            internal readonly uint BubbleEpoch;
+
+            internal SwapLureLeaderCut(ulong sessionId, long joinTicket, uint bubbleId, uint bubbleEpoch)
+            {
+                SessionId = sessionId;
+                JoinTicket = joinTicket;
+                BubbleId = bubbleId;
+                BubbleEpoch = bubbleEpoch;
+            }
+        }
+
+        private static bool TryCaptureSwapLureLeaderCut(uint myNetId, out SwapLureLeaderCut cut)
+        {
+            cut = default;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var client = coop?.Dedicated;
+            var auth = coop?.Authority;
+            if (myNetId == 0u || client == null || auth == null || !client.HasPublishedWorldSession ||
+                !client.IsConnected || client.SessionId == 0UL || client.WorldEpoch == 0UL ||
+                !auth.HasBubbleAssignment || !auth.IsBubbleLeader || auth.LeaderNetId != myNetId ||
+                auth.ActiveBubbleId == 0u || auth.ActiveBubbleEpoch == 0u)
+                return false;
+            cut = new SwapLureLeaderCut(client.SessionId, client.JoinTicket, auth.ActiveBubbleId, auth.ActiveBubbleEpoch);
+            return true;
+        }
+
+        private static void CommitSwapLureFlushedState(ItemEntry entry, ItemStateMsg state, uint finalRevision)
+        {
+            entry.Revision = finalRevision;
+            entry.LastSemantic = state;
+            entry.InstrumentEpoch.Observe(state.Revision, state.Requester, state.RequestId);
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
+            entry.SentRevision = finalRevision;
+            entry.SemanticActive = false;
+        }
+
         internal bool TryPrepareSwapLureInputs(ShipItemFishingRod rod, PickupableItem input,
             out uint rodId, out uint rodRevision, out uint sourceId, out uint sourceRevision)
         {
@@ -28,11 +69,13 @@ namespace SailwindCoop.Sync
                 return false;
             if (rodEntry.InstanceId <= 0 || sourceEntry.InstanceId <= 0 ||
                 !SwapLureWire.ValidId((uint)rodEntry.InstanceId) || !SwapLureWire.ValidId((uint)sourceEntry.InstanceId) ||
+                rodEntry.InstanceId == sourceEntry.InstanceId ||
                 rodEntry.PrefabIndex != SwapLureWire.RodPrefab || !SwapLureWire.IsLure(sourceEntry.PrefabIndex) ||
                 _tombstones.Contains(rodEntry.InstanceId) || _tombstones.Contains(sourceEntry.InstanceId) ||
                 _localClaimed.Contains(rodEntry.InstanceId) || _localClaimed.Contains(sourceEntry.InstanceId) ||
                 _blockedDeckSpawns.ContainsKey(rodEntry.InstanceId) || _blockedDeckSpawns.ContainsKey(sourceEntry.InstanceId) ||
-                HasPendingDynamic(rod))
+                HasPendingDynamic(rod) || HasPendingDynamic(source) || sourceEntry.PendingDrop ||
+                BlocksPendingBoatDropPublication(rodEntry) || BlocksPendingBoatDropPublication(sourceEntry))
                 return false;
 
             uint myNetId = SessionGateway.LocalNetId();
@@ -73,49 +116,87 @@ namespace SailwindCoop.Sync
                 if ((!rodEntry.HasHostSentSpawn && !KnownServerItem(rodEntry.InstanceId)) ||
                     (!sourceEntry.HasHostSentSpawn && !KnownServerItem(sourceEntry.InstanceId)))
                     return false;
-                // Leader pickups and rod scalar deltas (e.g., DetachHook -> health=0) stream via 15 Hz poses.
-                // Flush ReliableOrdered states on Interactive ahead of SwapLureV1 so WorldServer sees
-                // PlayerHand + settled rod health/revision.
+                if (!TryCaptureSwapLureLeaderCut(myNetId, out var cut))
+                    return false;
                 ushort rodBoat = rod.currentActualBoat != null ? BoatLocator.IndexOf(rod.currentActualBoat) : BoatLocator.NoBoat;
-                if (rodBoat != BoatLocator.NoBoat && DeckAuthorityHeld(rodBoat)) return false;
+                ushort sourceBoat = source.currentActualBoat != null ? BoatLocator.IndexOf(source.currentActualBoat) : BoatLocator.NoBoat;
+                if ((rodBoat != BoatLocator.NoBoat && DeckAuthorityHeld(rodBoat)) ||
+                    (sourceBoat != BoatLocator.NoBoat && DeckAuthorityHeld(sourceBoat)))
+                    return false;
 
-                var rodState = BuildStateInto(rodEntry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                // Build and validate BOTH independent states before mutating any revision or sending anything.
+                long tick = _clock.ServerTick;
+                var rodState = BuildStateInto(rodEntry, tick, new ItemStateMsg(), allowReuse: false,
                     includePose: true, authorRevision: false);
+                var held = BuildStateInto(sourceEntry, tick, new ItemStateMsg(), allowReuse: false,
+                    includePose: true, authorRevision: false);
+
                 ushort rodStateBoat = rodState.Frame == CoordFrame.Boat ? rodState.BoatIndex : BoatLocator.NoBoat;
-                if (rodState.HolderNetId != 0u || rodState.InventorySlot >= 0 ||
-                    rodState.CrateId != 0 || rodState.CargoPort >= 0 ||
-                    DeckAuthorityHeld(rodStateBoat) || BlockHandoverItemMessage(rodState))
-                    return false;
-                if (rodState.Revision > rodEntry.Revision) rodEntry.Revision = rodState.Revision;
-                if (!IsBeltProjectionPending(rodEntry.InstanceId) && !DeckAuthorityHeld(rodEntry) &&
-                    !ItemSemanticState.Settled(rodEntry.LastSemantic, rodState, LampFull(rodEntry)))
-                {
-                    if (++rodEntry.Revision == 0) ++rodEntry.Revision;
-                    rodEntry.LastSemantic = rodState;
-                    rodState.Revision = rodEntry.Revision;
-                    rodEntry.InstrumentEpoch.Observe(rodState.Revision, rodState.Requester, rodState.RequestId);
-                    RecordHostSentPose(rodEntry, rodState, clearDeferredFar: true);
-                    SessionGateway.Send(rodState, DeliveryMethod.ReliableOrdered);
-                }
-
-                var held = BuildStateInto(sourceEntry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
-                    includePose: true, authorRevision: false);
                 ushort heldBoat = held.Frame == CoordFrame.Boat ? held.BoatIndex : BoatLocator.NoBoat;
-                if (held.HolderNetId != myNetId || held.InventorySlot >= 0 ||
-                    held.CrateId != 0 || held.CargoPort >= 0 ||
-                    DeckAuthorityHeld(heldBoat) || BlockHandoverItemMessage(held))
+                bool rodValid = rodState.InstanceId == rodEntry.InstanceId &&
+                    rodState.PrefabIndex == SwapLureWire.RodPrefab &&
+                    rodState.HolderNetId == 0u && rodState.InventorySlot < 0 &&
+                    rodState.CrateId == 0 && rodState.CargoPort < 0 &&
+                    !IsBeltProjectionPending(rodEntry.InstanceId) && !DeckAuthorityHeld(rodEntry) &&
+                    !DeckAuthorityHeld(rodStateBoat) && !BlockHandoverItemMessage(rodState) &&
+                    SessionGateway.CanSendReliableItemState(rodState, cut.SessionId, cut.JoinTicket, cut.BubbleId, cut.BubbleEpoch);
+                bool heldValid = held.InstanceId == sourceEntry.InstanceId &&
+                    SwapLureWire.IsLure(held.PrefabIndex) &&
+                    held.HolderNetId == myNetId && held.InventorySlot < 0 &&
+                    held.CrateId == 0 && held.CargoPort < 0 &&
+                    !IsBeltProjectionPending(sourceEntry.InstanceId) && !DeckAuthorityHeld(sourceEntry) &&
+                    !DeckAuthorityHeld(heldBoat) && !BlockHandoverItemMessage(held) &&
+                    SessionGateway.CanSendReliableItemState(held, cut.SessionId, cut.JoinTicket, cut.BubbleId, cut.BubbleEpoch);
+                if (!rodValid || !heldValid)
                     return false;
-                if (held.Revision > sourceEntry.Revision) sourceEntry.Revision = held.Revision;
-                if (!IsBeltProjectionPending(sourceEntry.InstanceId) && !DeckAuthorityHeld(sourceEntry) &&
-                    !ItemSemanticState.Settled(sourceEntry.LastSemantic, held, LampFull(sourceEntry)))
+
+                // Unconditionally flush BOTH rodState then held on Interactive / ReliableOrdered on the same cut
+                // before SwapLureV1 RequestId, even if rodState was already settled locally by an earlier Unreliable send.
+                var rodPlan = new SwapLureLeaderItemFlushState
                 {
-                    if (++sourceEntry.Revision == 0) ++sourceEntry.Revision;
-                    sourceEntry.LastSemantic = held;
+                    Revision = rodEntry.Revision,
+                    TrackedRevision = GetTrackedRevision(rodEntry.InstanceId),
+                    SentRevision = rodEntry.SentRevision,
+                    SemanticChanged = !ItemSemanticState.Settled(rodEntry.LastSemantic, rodState, LampFull(rodEntry)),
+                    SemanticActive = rodEntry.SemanticActive,
+                    Valid = true,
+                };
+                var sourcePlan = new SwapLureLeaderItemFlushState
+                {
+                    Revision = sourceEntry.Revision,
+                    TrackedRevision = GetTrackedRevision(sourceEntry.InstanceId),
+                    SentRevision = sourceEntry.SentRevision,
+                    SemanticChanged = !ItemSemanticState.Settled(sourceEntry.LastSemantic, held, LampFull(sourceEntry)),
+                    SemanticActive = sourceEntry.SemanticActive,
+                    Valid = true,
+                };
+
+                if (!BetterFishingLureContract.TryPlanLeaderFlush(in rodPlan, in sourcePlan,
+                        out uint nextRodRev, out uint nextSourceRev))
+                    return false;
+
+                rodState.Revision = nextRodRev;
+                held.Revision = nextSourceRev;
+
+                if (!SessionGateway.TrySendReliableItemState(rodState, cut.SessionId, cut.JoinTicket, cut.BubbleId, cut.BubbleEpoch))
+                {
+                    rodEntry.SemanticActive = true;
+                    return false;
                 }
-                held.Revision = sourceEntry.Revision;
-                sourceEntry.InstrumentEpoch.Observe(held.Revision, held.Requester, held.RequestId);
-                RecordHostSentPose(sourceEntry, held, clearDeferredFar: true);
-                SessionGateway.Send(held, DeliveryMethod.ReliableOrdered);
+                CommitSwapLureFlushedState(rodEntry, rodState, nextRodRev);
+
+                if (!SessionGateway.TrySendReliableItemState(held, cut.SessionId, cut.JoinTicket, cut.BubbleId, cut.BubbleEpoch))
+                {
+                    sourceEntry.SemanticActive = true;
+                    return false;
+                }
+                CommitSwapLureFlushedState(sourceEntry, held, nextSourceRev);
+
+                rodId = (uint)rodEntry.InstanceId;
+                rodRevision = nextRodRev;
+                sourceId = (uint)sourceEntry.InstanceId;
+                sourceRevision = nextSourceRev;
+                return true;
             }
 
             uint rRev = GetTrackedRevision(rodEntry.InstanceId);

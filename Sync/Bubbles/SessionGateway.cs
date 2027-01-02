@@ -142,6 +142,18 @@ namespace SailwindCoop.Sync
                 CoopBehaviour.Instance.Dedicated.Send(message, method);
         }
 
+        internal static bool CanSendReliableItemState(ItemStateMsg state, ulong expectedSession, long expectedTicket,
+            uint expectedBubble, uint expectedEpoch) =>
+            IsGameplayConnected() &&
+            CoopBehaviour.Instance.Dedicated.CanSendReliableItemState(
+                state, expectedSession, expectedTicket, expectedBubble, expectedEpoch);
+
+        internal static bool TrySendReliableItemState(ItemStateMsg state, ulong expectedSession, long expectedTicket,
+            uint expectedBubble, uint expectedEpoch) =>
+            IsGameplayConnected() &&
+            CoopBehaviour.Instance.Dedicated.TrySendReliableItemState(
+                state, expectedSession, expectedTicket, expectedBubble, expectedEpoch);
+
         internal static bool SendOfficeWages(WorldAdminEnvelopeMsg msg) =>
             CoopBehaviour.Instance?.Dedicated?.SendOfficeWages(msg) == true;
 

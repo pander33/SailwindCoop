@@ -145,5 +145,94 @@ namespace SailwindCoop.Sync
             prefixResult = false;
             return false;
         }
+
+        internal static uint PlanSwapLureFlushRevision(uint entryRevision, uint trackedRevision, bool semanticChanged)
+        {
+            uint next = Math.Max(entryRevision, trackedRevision);
+            if (semanticChanged)
+            {
+                if (++next == 0u) ++next;
+            }
+            else if (next == 0u)
+            {
+                next = 1u;
+            }
+            return next;
+        }
+
+        internal static bool TryPlanLeaderFlush(
+            in SwapLureLeaderItemFlushState rod,
+            in SwapLureLeaderItemFlushState source,
+            out uint nextRodRevision,
+            out uint nextSourceRevision)
+        {
+            nextRodRevision = nextSourceRevision = 0u;
+            if (!rod.Valid || !source.Valid) return false;
+            uint r = PlanSwapLureFlushRevision(rod.Revision, rod.TrackedRevision, rod.SemanticChanged);
+            uint s = PlanSwapLureFlushRevision(source.Revision, source.TrackedRevision, source.SemanticChanged);
+            if (r == 0u || s == 0u) return false;
+            nextRodRevision = r;
+            nextSourceRevision = s;
+            return true;
+        }
+
+        internal static SwapLureLeaderFlushResult ExecuteLeaderFlush(
+            ref SwapLureLeaderItemFlushState rod,
+            ref SwapLureLeaderItemFlushState source,
+            Func<uint, bool> sendRod,
+            Func<uint, bool> sendSource)
+        {
+            if (sendRod == null || sendSource == null ||
+                !TryPlanLeaderFlush(in rod, in source, out uint nextRodRev, out uint nextSourceRev))
+                return new SwapLureLeaderFlushResult(false, 0u, 0u, 0);
+
+            if (!sendRod(nextRodRev))
+            {
+                rod.SemanticActive = true;
+                return new SwapLureLeaderFlushResult(false, 0u, 0u, 0);
+            }
+            rod.Revision = nextRodRev;
+            rod.TrackedRevision = Math.Max(rod.TrackedRevision, nextRodRev);
+            rod.SentRevision = nextRodRev;
+            rod.SemanticActive = false;
+
+            if (!sendSource(nextSourceRev))
+            {
+                source.SemanticActive = true;
+                return new SwapLureLeaderFlushResult(false, 0u, 0u, 1);
+            }
+            source.Revision = nextSourceRev;
+            source.TrackedRevision = Math.Max(source.TrackedRevision, nextSourceRev);
+            source.SentRevision = nextSourceRev;
+            source.SemanticActive = false;
+
+            return new SwapLureLeaderFlushResult(true, nextRodRev, nextSourceRev, 2);
+        }
+    }
+
+    internal struct SwapLureLeaderItemFlushState
+    {
+        internal uint Revision;
+        internal uint TrackedRevision;
+        internal uint SentRevision;
+        internal bool SemanticChanged;
+        internal bool SemanticActive;
+        internal bool Valid;
+    }
+
+    internal readonly struct SwapLureLeaderFlushResult
+    {
+        internal readonly bool Ready;
+        internal readonly uint RodRevision;
+        internal readonly uint SourceRevision;
+        internal readonly int SentCount;
+
+        internal SwapLureLeaderFlushResult(bool ready, uint rodRevision, uint sourceRevision, int sentCount)
+        {
+            Ready = ready;
+            RodRevision = rodRevision;
+            SourceRevision = sourceRevision;
+            SentCount = sentCount;
+        }
     }
 }

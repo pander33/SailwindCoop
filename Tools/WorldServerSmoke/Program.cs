@@ -573,6 +573,7 @@ internal static partial class Program
             {
                 RunHostThisGameTests(root);
                 Test(nameof(TestCarryoverLaterCartOwnership), () => TestCarryoverLaterCartOwnership(root));
+                Test(nameof(TestSwapLureOrderedFlush), () => TestSwapLureOrderedFlush(root));
                 Console.WriteLine("WorldServer HostThisGame: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 && _passed > 0 ? 0 : 1;
             }
@@ -1337,6 +1338,7 @@ internal static partial class Program
             Test("Modded ships: a ship outside the catalogue can be bought", TestUnlistedShipSale);
             RunHostThisGameTests(tempRoot);
             Test(nameof(TestCarryoverLaterCartOwnership), () => TestCarryoverLaterCartOwnership(tempRoot));
+            Test(nameof(TestSwapLureOrderedFlush), () => TestSwapLureOrderedFlush(tempRoot));
         }
         finally
         {

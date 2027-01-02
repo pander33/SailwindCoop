@@ -60,6 +60,8 @@ internal static partial class Program
         });
         Test("Better Fishing SwapLureV1: readiness fence gates pending member hands and leader reliable hand flush is wired",
             VerifyBetterFishingSwapLureReadiness);
+        Test("TestLureFlushAndSlotWait: leader validates both items then flushes rod and held reliably before SwapLure",
+            VerifyBetterFishingSwapLureOrderedFlush);
         Test("Better Fishing shop mesh contract rewrites MakeShopItem mesh copy and rejects branch labels",
             VerifyBetterFishingShopMeshContract);
         Test("Better Fishing shared-world settings are tracked in ModCatalog",
@@ -255,12 +257,127 @@ internal static partial class Program
 
         var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
         var prepare = sync.Methods.Single(m => m.Name == "TryPrepareSwapLureInputs");
+        var commit = sync.Methods.Single(m => m.Name == "CommitSwapLureFlushedState");
         Assert(prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CanSubmitSwapLure") &&
             prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasPendingDynamic") &&
             prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "KnownServerItem") &&
-            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
-            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "SessionGateway" && mr.Name == "Send"),
-            "ItemSync.TryPrepareSwapLureInputs must check pending dynamic/spawn readiness, evaluate CanSubmitSwapLure, record leader pose, and flush leader states via SessionGateway.Send");
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CommitSwapLureFlushedState") &&
+            commit.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "SessionGateway" && mr.Name == "TrySendReliableItemState"),
+            "ItemSync.TryPrepareSwapLureInputs must check pending dynamic/spawn readiness, evaluate CanSubmitSwapLure, commit flushed leader state, and flush both leader states via SessionGateway.TrySendReliableItemState");
+    }
+
+    private static void VerifyBetterFishingSwapLureOrderedFlush()
+    {
+        // 1. Revision planning: dirty bumps once skipping 0, settled keeps exact revision, tracked wins over lower entry.
+        Assert(BetterFishingLureContract.PlanSwapLureFlushRevision(5u, 5u, semanticChanged: true) == 6u,
+            "dirty state bumps revision once");
+        Assert(BetterFishingLureContract.PlanSwapLureFlushRevision(6u, 6u, semanticChanged: false) == 6u,
+            "already-settled state keeps exact revision without extra bump");
+        Assert(BetterFishingLureContract.PlanSwapLureFlushRevision(4u, 7u, semanticChanged: false) == 7u,
+            "higher tracked revision wins over stale local entry revision");
+        Assert(BetterFishingLureContract.PlanSwapLureFlushRevision(uint.MaxValue, uint.MaxValue, semanticChanged: true) == 1u,
+            "revision wrap skips zero");
+
+        // 2. Invalid held produces 0 sends and 0 revision mutations on rod.
+        var sentOrder = new List<string>();
+        var rodState = new SwapLureLeaderItemFlushState { Revision = 5, TrackedRevision = 5, SentRevision = 5, SemanticChanged = true, SemanticActive = false, Valid = true };
+        var badHeld = new SwapLureLeaderItemFlushState { Revision = 2, TrackedRevision = 2, SentRevision = 2, SemanticChanged = false, SemanticActive = false, Valid = false };
+        var badRes = BetterFishingLureContract.ExecuteLeaderFlush(ref rodState, ref badHeld,
+            rev => { sentOrder.Add("rod:" + rev); return true; },
+            rev => { sentOrder.Add("held:" + rev); return true; });
+        Assert(!badRes.Ready && badRes.SentCount == 0 && sentOrder.Count == 0 && rodState.Revision == 5 && rodState.SentRevision == 5,
+            "invalid held must abort before bumping rod revision or sending rodState");
+
+        // 3. Settled rod (after lost unreliable rev 6 with SemanticActive=true) + dirty held -> unconditionally sends BOTH rod(6) then held(3).
+        var settledRod = new SwapLureLeaderItemFlushState { Revision = 6, TrackedRevision = 6, SentRevision = 6, SemanticChanged = false, SemanticActive = true, Valid = true };
+        var dirtyHeld = new SwapLureLeaderItemFlushState { Revision = 2, TrackedRevision = 2, SentRevision = 2, SemanticChanged = true, SemanticActive = true, Valid = true };
+        var okRes = BetterFishingLureContract.ExecuteLeaderFlush(ref settledRod, ref dirtyHeld,
+            rev => { sentOrder.Add("rod:" + rev); return true; },
+            rev => { sentOrder.Add("held:" + rev); return true; });
+        Assert(okRes.Ready && okRes.SentCount == 2 && okRes.RodRevision == 6 && okRes.SourceRevision == 3 &&
+            sentOrder.SequenceEqual(new[] { "rod:6", "held:3" }) &&
+            settledRod.SentRevision == 6 && !settledRod.SemanticActive &&
+            dirtyHeld.Revision == 3 && dirtyHeld.SentRevision == 3 && !dirtyHeld.SemanticActive,
+            "settled rod must still flush reliably before held, sync SentRevision, clear SemanticActive, and return exact sent revisions");
+
+        // 4. Failed send keeps SemanticActive=true and aborts transaction without sending subsequent packets.
+        sentOrder.Clear();
+        var failRod = new SwapLureLeaderItemFlushState { Revision = 5, TrackedRevision = 5, SentRevision = 5, SemanticChanged = true, SemanticActive = false, Valid = true };
+        var okHeld = new SwapLureLeaderItemFlushState { Revision = 2, TrackedRevision = 2, SentRevision = 2, SemanticChanged = false, SemanticActive = false, Valid = true };
+        var failRodRes = BetterFishingLureContract.ExecuteLeaderFlush(ref failRod, ref okHeld,
+            rev => { sentOrder.Add("rod:" + rev); return false; },
+            rev => { sentOrder.Add("held:" + rev); return true; });
+        Assert(!failRodRes.Ready && failRodRes.SentCount == 0 && sentOrder.SequenceEqual(new[] { "rod:6" }) &&
+            failRod.SemanticActive && failRod.Revision == 5 && failRod.SentRevision == 5,
+            "failed rod send must keep settle needed, leave rod revision uncommitted, and not send held");
+
+        sentOrder.Clear();
+        var okRod2 = new SwapLureLeaderItemFlushState { Revision = 5, TrackedRevision = 5, SentRevision = 5, SemanticChanged = true, SemanticActive = true, Valid = true };
+        var failHeld = new SwapLureLeaderItemFlushState { Revision = 2, TrackedRevision = 2, SentRevision = 2, SemanticChanged = true, SemanticActive = false, Valid = true };
+        var failHeldRes = BetterFishingLureContract.ExecuteLeaderFlush(ref okRod2, ref failHeld,
+            rev => { sentOrder.Add("rod:" + rev); return true; },
+            rev => { sentOrder.Add("held:" + rev); return false; });
+        Assert(!failHeldRes.Ready && failHeldRes.SentCount == 1 && sentOrder.SequenceEqual(new[] { "rod:6", "held:3" }) &&
+            okRod2.Revision == 6 && okRod2.SentRevision == 6 && !okRod2.SemanticActive &&
+            failHeld.SemanticActive && failHeld.Revision == 2 && failHeld.SentRevision == 2,
+            "failed held send must keep held settle needed and abort transaction after rod committed");
+
+        // 5. Cecil IL verification: both BuildStateInto & both validations precede TryPlanLeaderFlush and BOTH unconditional sends.
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var prepare = sync.Methods.Single(m => m.Name == "TryPrepareSwapLureInputs");
+        var calls = prepare.Body.Instructions
+            .Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name)
+            .ToList();
+
+        int firstBuild = calls.IndexOf("BuildStateInto");
+        int secondBuild = calls.LastIndexOf("BuildStateInto");
+        int firstCanSend = calls.IndexOf("CanSendReliableItemState");
+        int secondCanSend = calls.LastIndexOf("CanSendReliableItemState");
+        int planIdx = calls.IndexOf("TryPlanLeaderFlush");
+        int firstSend = calls.IndexOf("TrySendReliableItemState");
+        int secondSend = calls.LastIndexOf("TrySendReliableItemState");
+        int firstCommit = calls.IndexOf("CommitSwapLureFlushedState");
+        int secondCommit = calls.LastIndexOf("CommitSwapLureFlushedState");
+
+        Assert(firstBuild >= 0 && secondBuild > firstBuild,
+            "TryPrepareSwapLureInputs must build both rodState and held via BuildStateInto");
+        Assert(firstCanSend > secondBuild && secondCanSend > firstCanSend && planIdx > secondCanSend,
+            "both rodState and held must be built and validated before planning revisions or sending anything");
+        Assert(firstSend > planIdx && firstCommit > firstSend && secondSend > firstCommit && secondCommit > secondSend,
+            "TryPrepareSwapLureInputs must unconditionally send rodState then held reliably and commit each after send");
+        Assert(calls.Count(c => c == "HasPendingDynamic") >= 2 &&
+            calls.Count(c => c == "BlocksPendingBoatDropPublication") >= 2 &&
+            calls.Count(c => c == "BlockHandoverItemMessage") >= 2,
+            "both rod and held check delayed drop, pending drop publication block, and handover");
+
+        var commit = sync.Methods.Single(m => m.Name == "CommitSwapLureFlushedState");
+        var commitFields = commit.Body.Instructions
+            .Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is FieldReference)
+            .Select(i => ((FieldReference)i.Operand).Name)
+            .ToList();
+        var commitCalls = commit.Body.Instructions
+            .Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name)
+            .ToList();
+        Assert(commitFields.Contains("Revision") && commitFields.Contains("LastSemantic") &&
+            commitFields.Contains("SentRevision") && commitFields.Contains("SemanticActive") &&
+            commitCalls.Contains("Observe") && commitCalls.Contains("RecordHostSentPose"),
+            "CommitSwapLureFlushedState must sync Revision, LastSemantic, InstrumentEpoch, RecordHostSentPose, SentRevision, and clear SemanticActive");
+
+        var session = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+        var trySend = session.Methods.Single(m => m.Name == "TrySendReliableItemState");
+        var trySendCalls = trySend.Body.Instructions
+            .Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name)
+            .ToList();
+        Assert(trySendCalls.Contains("CanSendReliableItemState") &&
+            trySendCalls.Contains("TryWrite") &&
+            trySendCalls.Contains("SendWritten") &&
+            trySendCalls.Contains("Send"),
+            "DedicatedClientSession.TrySendReliableItemState must validate the active cut and transmit via Interactive/ReliableOrdered");
     }
     private static void VerifySwapLureGrantFence()
     {
