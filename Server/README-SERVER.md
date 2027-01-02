@@ -8,7 +8,15 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds (protocol **158**). Update the server and all clients together. The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.7** and matching SailwindCoop Dedicated server and client builds. The published 0.21.0 release uses protocol 158; the unreleased main branch uses protocol 163. Update the server and all clients together. The current world profile is mandatory; matching version labels alone are not sufficient.
+
+## Upcoming development changes
+
+The features below are in the main branch and are not part of the published 0.21.0 downloads. See the [player-facing changelog](../CHANGELOG.md#unreleased). Final in-game acceptance remains pending.
+
+- Port cargo carts are individual per player, independently of crew ownership. Existing clearly owned cart contents migrate to their owner's cart; unowned legacy contents remain accessible until withdrawn. With protected-item policy, players cannot put someone else's protected cargo in their private cart.
+- Owners can enable all-night shops and shipyards and configure respawning of one-time world items. See the upcoming settings and console commands below. Ordinary forage continues to use its existing respawn behavior.
+- Required item catalogs must agree on the installed item content, not just mod names and versions. Do not remove required item mods from an existing world without a backup. Unknown saved items may be hidden pending catalog registration or placed in recoverable admin trash according to the policy below.
 
 ## Teams and ownership
 
@@ -412,8 +420,8 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
 | `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
 | `PassOutRecoverToPort` | bool | `false` | When `false` (default), passing out from needs on a non-sunk boat wakes the player in place on deck (survival needs floor, half recovery fee). Set `true` for vanilla-style port recovery on pass-out. |
-| `ShopsOpenAtNight` | bool | `false` | When `false` (default), shops and shipyards close from 18:00 to 07:00 local solar time, as in vanilla. Set `true` to keep them open all night for every player. Prices, stock and restocking do not change. |
-| `SecretItemRespawnDays` | int | `100` | In-game days before collected one-time world items respawn; `0` keeps the vanilla permanent pickup behavior. |
+| `ShopsOpenAtNight` | bool | `false` | Upcoming. When `false` (default), shops and shipyards close from 18:00 to 07:00 local solar time, as in vanilla. Set `true` to keep them open all night for every player. Prices, stock and restocking do not change. |
+| `SecretItemRespawnDays` | int | `100` | Upcoming. In-game days before collected one-time world items respawn; `0` keeps the vanilla permanent pickup behavior. |
 | `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
@@ -437,7 +445,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
-| `OrphanedPrefabPolicy` | string | `Trash` | Quarantines saved items from unavailable prefab catalogs for admin recovery. `Warn` retains their durable rows without projecting them. If a required catalog reports no slots, registration may still be pending: unknown item trees are kept hidden rather than moved to trash until the catalogs can establish their availability. |
+| `OrphanedPrefabPolicy` | string | `Trash` | Upcoming. Quarantines saved items from unavailable prefab catalogs for admin recovery. `Warn` retains their durable rows without projecting them. If a required catalog reports no slots, registration may still be pending: unknown item trees are kept hidden rather than moved to trash until the catalogs can establish their availability. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
 | `AutoRequireSharedClientMods` | bool | `false` | When `true`, a joining client must have every mod from the shared client mod catalog that affects the shared world, in the same version. Local-only mods are not required. |
 | `EnforceSimulationConfigs` | bool | `false` | When `true`, a client whose shared-world mod settings differ from the files in `ClientConfigsDirectory` cannot join. When `false`, the player only sees a warning. |
@@ -500,8 +508,8 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `backup` — writes a fresh checkpoint and queues a verified ZIP (local standalone console only).
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `passout [boat|port]` — inspects or switches needs pass-out mode live (`boat` = wake on deck, `port` = vanilla port recovery) and broadcasts the setting to connected players.
-- `nightshops [on|off]` — inspects or switches `ShopsOpenAtNight` live (`on` = shops and shipyards stay open all night, `off` = vanilla hours) and broadcasts the setting to connected players.
-- `secretrespawn [days|off]` — inspects or switches the respawn interval for one-time world items.
+- `nightshops [on|off]` — upcoming; inspects or switches `ShopsOpenAtNight` live (`on` = shops and shipyards stay open all night, `off` = vanilla hours) and broadcasts the setting to connected players.
+- `secretrespawn [days|off]` — upcoming; inspects or switches the respawn interval for one-time world items.
 - `kick <netId|playerName>` — disconnects the matching online player.
 - `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and all personal and disbanded-crew vessels including starter boats, clones, stored and trashed vessels and their cargo. Surviving crews keep their fleets. Quarantine, active rentals and occupied vessels can block reset before disconnection. A successful reset prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.
@@ -617,7 +625,7 @@ Inside `WorldDirectory`:
   - `markets.bin`
   - `sidecars/sidecars.pack` and individual `<key>.bin` sidecar files (`world_spawn`, `modapi:v1`, mod compat sidecars)
 
-A checkpoint already at its packed sidecar-entry limit can defer migration of an older native forage baseline instead of making that world unloadable. The old template and existing sidecars are preserved; those legacy permanent pickups remain permanent until normal mod-state cleanup has freed sufficient space and the world has been reopened. The log reports when new shop, forage and door state can only be kept in memory. Native Solo export refuses an incomplete snapshot rather than overwriting a save with missing cooldowns. Do not remove sidecars manually to make room.
+In the upcoming update, a checkpoint already at its packed sidecar-entry limit can defer migration of an older native forage baseline instead of making that world unloadable. The old template and existing sidecars are preserved; those legacy permanent pickups remain permanent until normal mod-state cleanup has freed sufficient space and the world has been reopened. The log reports when new shop, forage and door state can only be kept in memory. Native Solo export refuses an incomplete snapshot rather than overwriting a save with missing cooldowns. Do not remove sidecars manually to make room.
 
 
 

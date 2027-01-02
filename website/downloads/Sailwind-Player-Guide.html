@@ -137,17 +137,30 @@ footer{margin-bottom:0}
 <path d="M91 23Q68 48 69 76Q81 71 91 80Z M100 22Q122 41 125 71Q108 71 100 80Z M135 39L154 75Q141 71 135 76Z M78 41L49 78L63 75Z" fill="#f1ddb0" stroke-width="1.6"/>
 <path d="M87 31Q73 52 72 71M103 29Q119 51 121 68M104 35Q115 53 118 65M89 66L73 72M89 69L78 72M89 72L84 73M102 71L116 66M102 74L119 68M138 51L149 72M57 74L66 62M25 42q6-2 10 3 2-6 10-7M154 24q5 0 7 4 3-5 10-4"/>
 <path d="M5 95l29-1 8-2 17 4h81l14-4 14 2h27M20 99h56m7 1h34m9-1h52M54 103h38m7 1h45M27 89h13m121 0h19"/></svg><h1 id="sailwind-co-op-player-guide">Sailwind Co-op <span>Player Guide</span></h1>
-<p>This guide is for SailwindCoop 0.21.0. It explains what changes when you sail with other players.</p>
+<p>This guide covers the published SailwindCoop 0.21.0 release and clearly marked upcoming changes. The upcoming update is not part of the 0.21.0 download. Use the same build as your server or host.</p>
 <p>A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind <strong>1.0.7</strong> and matching SailwindCoop client and server
 builds. Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.</p>
+<h3 id="upcoming-update">Upcoming update</h3>
+<p>These changes are in development builds, not the current 0.21.0 public download. Gameplay changes still need final in-game acceptance.</p>
+<ul>
+<li><strong>Everyone must update:</strong> use matching builds on the server, host and all clients.</li>
+<li><strong>Personal port cargo carts:</strong> each player gets their own storage at the cart. Items you take out can be shared again, and existing clearly owned cargo is moved into the owner&#39;s cart.</li>
+<li><strong>Night shops and returning treasures:</strong> world owners can keep shops and shipyards open at night. Hidden, one-time world items can respawn after a configurable interval (100 in-game days by default).</li>
+<li><strong>Sailing together:</strong> improved deck cargo movement, anchor and winch behavior when several players share a boat, and smoother waves as groups of ships meet or separate.</li>
+<li><strong>Ship appearance and prices:</strong> improved synchronization of paint, dirt, sails and ropes on owned ships, including refits; shipyard paint and repair quotes use the correct prices and exchange rates.</li>
+<li><strong>Fishing and navigation:</strong> improved fishing rods, chip logs, floats and lines when players pick up, store or hand over these tools. More reliable lure changes with Better Fishing.</li>
+<li><strong>Postal Expansion:</strong> ordinary cargo and mail missions can be accepted again; crewmates&#39; mission boards and special letter hand-ins are more consistent.</li>
+<li><strong>World items and mods:</strong> improved item recognition when joining with several content mods, protection of unavailable saved items, and more reliable timing for collected items to return after saving, restarting or moving a world.</li>
+<li><strong>Connection reliability:</strong> more reliable transitions between groups of players, fewer lingering item copies and clearer information when connecting.</li>
+</ul>
 </section>
 <section><h2 id="start-here"><span>Chapter I</span>Start Here<i class="ornament"><svg viewBox="0 0 70 26" aria-hidden="true" fill="currentColor"><path d="M35 0l2 9 10 3-10 2-2 10-2-10-10-2 10-3z"/><path stroke="currentColor" fill="none" d="M1 11q5-4 10 0t10 0M1 15q5-4 10 0t10 0M49 11q5-4 10 0t10 0M49 15q5-4 10 0t10 0"/></svg></i></h2>
 <ol>
 <li>Get the same version as the server or host, plus the address and passcode if the server is
 not listed on the <strong>Co-op</strong> page.
-The client and server need matching SailwindCoop <strong>0.21.0</strong> builds, Sailwind <strong>1.0.7</strong>
+The client and server need matching SailwindCoop <strong>0.21.0</strong> builds (or the same forthcoming build for everyone), Sailwind <strong>1.0.7</strong>
 and a matching world profile.</li>
 <li>Install SailwindCoop as described in the README or use the server's download link, then start
 Sailwind.</li>
@@ -347,12 +360,11 @@ elixirs, oakum, oil, candles, tobacco);</li>
 <li>spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on
 map tables;</li>
 <li>crates and crate unsealing;</li>
-<li>cargo carrier membership;</li>
+<li>port cargo carts (upcoming: individual storage for each player; under <code>CoopProtected</code>/<code>StrictPersonal</code>, another player's protected items cannot be stored into your personal cart);</li>
 <li>fishing rod cast visuals, rod hook state, and caught fish authoring;</li>
 <li>personal belt transitions.</li>
 </ul>
-<p>Belt inventory is private to the player and saved by the Dedicated server. Items taken back out
-become visible to other players when held or placed in the shared world.</p>
+<p>Belt inventory is private to the player and saved by the server. In the upcoming update, port cargo carts also provide individual storage: clearly owned legacy cargo moves into its owner's cart, while unowned legacy items remain accessible until withdrawn. Items taken back out become visible to other players when held or placed in the shared world.</p>
 </section>
 <section><h2 id="food-drink-consumables-and-tools"><span>Chapter XI</span>Food, Drink, Consumables, And Tools<i class="ornament"><svg viewBox="0 0 70 26" aria-hidden="true" fill="currentColor"><path d="M35 0l2 9 10 3-10 2-2 10-2-10-10-2 10-3z"/><path stroke="currentColor" fill="none" d="M1 11q5-4 10 0t10 0M1 15q5-4 10 0t10 0M49 11q5-4 10 0t10 0M49 15q5-4 10 0t10 0"/></svg></i></h2>
 <ul>
@@ -423,6 +435,7 @@ unless the operator enables port recovery (<code>PassOutRecoverToPort = true</co
 <p>The Dedicated server controls world time and sleep.</p>
 <ul>
 <li>World time advances on the server's clock.</li>
+<li>Upcoming: shops and shipyards still close from 18:00 to 07:00 local solar time by default. The world owner can keep them open: <code>ShopsOpenAtNight</code> or <code>nightshops on</code> on a Dedicated server, <strong>Night shops</strong> in <strong>World controls</strong> with <strong>Host this game</strong>.</li>
 <li>Time is skipped only when <strong>every eligible player lies down</strong> (a paid tavern night counts):
 whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
 shared world clock: adaptively up to <strong>16 times</strong> normal speed in open sea (ramping <code>4× → 8× → 12× → 16×</code>),
@@ -467,13 +480,10 @@ client, and the entrance then shows <strong>Open</strong> for everyone, includin
 open the same hot spring again.</p>
 </section>
 <section><h2 id="sea-waves-and-weather"><span>Chapter XVII</span>Sea, Waves, And Weather<i class="ornament"><svg viewBox="0 0 70 26" aria-hidden="true" fill="currentColor"><path d="M35 0l2 9 10 3-10 2-2 10-2-10-10-2 10-3z"/><path stroke="currentColor" fill="none" d="M1 11q5-4 10 0t10 0M1 15q5-4 10 0t10 0M49 11q5-4 10 0t10 0M49 15q5-4 10 0t10 0"/></svg></i></h2>
-<p>The sea is calculated from the server's clock and the active bubble simulation, so it matches on
-every machine.</p>
+<p>The sea and local weather follow the active nearby group of ships. World time follows the server's clock.</p>
 <ul>
-<li>Wave shape, size and direction, wind, time of day and the weather cycle all run on the server's
-clock.</li>
-<li>The water is drawn at the same instant as the boat, so hull and wave stay in step even on a slow
-link.</li>
+<li>Wave shape, size and direction stay synchronized within the active group. Wind and weather can change when you sail into another group; they are not yet one global simulation.</li>
+<li>Upcoming: the water and nearby ships use a shared presentation clock, with smoother wave transitions when groups merge or separate.</li>
 <li>The sea stops while the world is paused, and resumes with it.</li>
 </ul>
 <p>If the water ever looks different on one machine, press <strong>Dump water state</strong> (<strong>F8 -&gt; Settings
@@ -486,7 +496,7 @@ two <code>debug/water-*.txt</code> files - they are plain <code>key = value</cod
 <li>Boat purchases are confirmed by the Dedicated server, which sets the price and assigns the boat
 to your crew. A simultaneous second buyer is refused without being charged.</li>
 <li>Shipyard refits and paint are paid in your client and then synchronized to the server save.
-Complex customization is only partly synchronized.</li>
+Complex customization is only partly synchronized. Upcoming: improved paint and repair quotes, including current exchange rates.</li>
 </ul>
 <p>Avoid making rapid shipyard changes during unstable connections.</p>
 </section>

@@ -4,9 +4,15 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-- **Everyone must update:** protocol 160. Update the Dedicated server, host, and all clients together.
-- **Night shops:** the world owner can keep shops and shipyards open all night. Set `ShopsOpenAtNight` or use `nightshops on` on a Dedicated server, or **Night shops** in **World controls** with **Host this game**. Off by default, so vanilla hours (07:00-18:00) stay.
-- **Individual port cargo carts (protocol 159):** port cargo carts (`CargoCarrier`) are now individual per player — each player sees and withdraws only their own stored cart items. Under `CoopProtected` / `StrictPersonal`, another player's protected items cannot be placed into your personal cart. Existing worlds migrate personal cart items into their owners' carts automatically, while unowned legacy cart items remain accessible until withdrawn.
+- **Everyone must update:** use matching builds on the server, host and all clients.
+- **Personal port cargo carts:** each player gets their own storage at the cart. Items you take out can be shared again, and existing clearly owned cargo is moved into the owner's cart.
+- **Night shops and returning treasures:** world owners can keep shops and shipyards open at night. Hidden, one-time world items can respawn after a configurable interval (100 in-game days by default).
+- **Sailing together:** improved deck cargo movement, anchor and winch behavior when several players share a boat, and smoother waves as groups of ships meet or separate.
+- **Ship appearance and prices:** improved synchronization of paint, dirt, sails and ropes on owned ships, including refits; shipyard paint and repair quotes use the correct prices and exchange rates.
+- **Fishing and navigation:** improved fishing rods, chip logs, floats and lines when players pick up, store or hand over these tools. More reliable lure changes with Better Fishing.
+- **Postal Expansion:** ordinary cargo and mail missions can be accepted again; crewmates' mission boards and special letter hand-ins are more consistent.
+- **World items and mods:** improved item recognition when joining with several content mods, protection of unavailable saved items, and more reliable timing for collected items to return after saving, restarting or moving a world.
+- **Connection reliability:** more reliable transitions between groups of players, fewer lingering item copies and clearer information when connecting.
 
 ## [0.21.0] - 2027-01-01
 

@@ -2,9 +2,9 @@
 
 For a step-by-step integration, see the [mod author guide](AUTHOR-GUIDE.md). It covers new hulls, custom controls, content, older clients and the acceptance scenarios for each integration.
 
-The current protocol is **158** for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
+The current main-branch protocol is **163** (unreleased; published 0.21.0 uses 158) for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Implementation status:** The current Dedicated target is Sailwind 1.0.7 (protocol 158). The typed client API, source bridge ABI and recommended .NET 10 Server Contracts are separately versioned at 1; see [SDK versions](VERSIONS.md). Automated smoke suites cover the client contracts, message IDs 223..228, ModStateTransaction (18) and the server plugin loader. This is not live game acceptance. See the [Mod API Guide](../MOD_API_GUIDE.md) and [SDK overview](../../Tools/ModApiSdk/README-MOD-API.md).
+> **Implementation status:** The current main-branch Dedicated target is Sailwind 1.0.7 (protocol 163; unreleased). The typed client API, source bridge ABI and recommended .NET 10 Server Contracts are separately versioned at 1; see [SDK versions](VERSIONS.md). Automated smoke suites cover the client contracts, message IDs 223..228, ModStateTransaction (18) and the server plugin loader. This is not live game acceptance. See the [Mod API Guide](../MOD_API_GUIDE.md) and [SDK overview](../../Tools/ModApiSdk/README-MOD-API.md).
 
 ## Specification Map
 

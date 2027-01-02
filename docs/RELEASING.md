@@ -34,11 +34,11 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    - `Plugin.cs` — `Version`;
    - `manifest.json` — `version_number` (`pack.ps1` refuses a mismatch);
    - `Server/SailwindCoop.Server.csproj` — `<Version>`, `Server/Cli/ServerCliOptions.cs` fallback version string, `ServerContracts/SailwindCoop.Server.Contracts.csproj` — `<Version>`, and `ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj` — `<Version>`;
-   - `CHANGELOG.md` — rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; if the protocol changed, the
+   - `CHANGELOG.md` — rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; keep the summary understandable to players (no numeric protocol IDs or internal implementation details). If the protocol changed, the
      first line says that everyone must update;
-   - `README.md` — `Current version`, `Requirements` (protocol), installation and troubleshooting version/protocol lines, and the overlay title example;
-   - `MULTIPLAYER_GUIDE.md` — the current version/protocol lines and the overlay title example;
-   - `MOD_COMPATIBILITY.md`, `Server/README-SERVER.md`, `docs/dedicated/README.md`, `docs/mod-api/README.md` — version/protocol lines;
+   - `README.md` — `Latest published release`, requirements, installation and troubleshooting version lines, and the overlay title example. Keep the matching-build warning; remove the upcoming-release notice when those changes ship.
+   - `MULTIPLAYER_GUIDE.md` — the current version and overlay title example; move the shipped upcoming changes into the ordinary guide and remove their development-only labels.
+   - `MOD_COMPATIBILITY.md`, `Server/README-SERVER.md`, `docs/dedicated/README.md`, `docs/mod-api/README.md` — update the released/development distinction and the version/protocol lines in technical references.
    - `docs/mod-api/VERSIONS.md` — regenerate with `pwsh Tools/ModApiSdk/Get-SdkVersions.ps1`;
    - `website/downloads/Sailwind-Player-Guide.html` — regenerate/sync from `MULTIPLAYER_GUIDE.md` (with `vX.Y.Z` GitHub doc links);
    - Local status notes — the header line and the release section.

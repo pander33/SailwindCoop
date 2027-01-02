@@ -1,17 +1,31 @@
 # Sailwind Co-op Player Guide
 
-This guide is for SailwindCoop 0.21.0. It explains what changes when you sail with other players.
+This guide covers the published SailwindCoop 0.21.0 release and clearly marked upcoming changes. The upcoming update is not part of the 0.21.0 download. Use the same build as your server or host.
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.7** and matching SailwindCoop client and server
-builds (protocol **158**). Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
+builds. Update the server, host and all guests together. Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
+
+### Upcoming update
+
+These changes are in development builds, not the current 0.21.0 public download. Gameplay changes still need final in-game acceptance.
+
+- **Everyone must update:** use matching builds on the server, host and all clients.
+- **Personal port cargo carts:** each player gets their own storage at the cart. Items you take out can be shared again, and existing clearly owned cargo is moved into the owner's cart.
+- **Night shops and returning treasures:** world owners can keep shops and shipyards open at night. Hidden, one-time world items can respawn after a configurable interval (100 in-game days by default).
+- **Sailing together:** improved deck cargo movement, anchor and winch behavior when several players share a boat, and smoother waves as groups of ships meet or separate.
+- **Ship appearance and prices:** improved synchronization of paint, dirt, sails and ropes on owned ships, including refits; shipyard paint and repair quotes use the correct prices and exchange rates.
+- **Fishing and navigation:** improved fishing rods, chip logs, floats and lines when players pick up, store or hand over these tools. More reliable lure changes with Better Fishing.
+- **Postal Expansion:** ordinary cargo and mail missions can be accepted again; crewmates' mission boards and special letter hand-ins are more consistent.
+- **World items and mods:** improved item recognition when joining with several content mods, protection of unavailable saved items, and more reliable timing for collected items to return after saving, restarting or moving a world.
+- **Connection reliability:** more reliable transitions between groups of players, fewer lingering item copies and clearer information when connecting.
 
 ## Start Here
 
 1. Get the same version as the server or host, plus the address and passcode if the server is
    not listed on the **Co-op** page.
-   The client and server need matching SailwindCoop **0.21.0** builds (protocol **158**), Sailwind **1.0.7**
+   The client and server need matching SailwindCoop **0.21.0** builds (or the same forthcoming build for everyone), Sailwind **1.0.7**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -211,14 +225,12 @@ Supported item behavior includes:
 - spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on
   map tables;
 - crates and crate unsealing;
-- individual per-player port cargo carts (each player sees and withdraws only their own stored cart
-  items; under `CoopProtected`/`StrictPersonal`, another player's protected items cannot be stored
+- port cargo carts (upcoming: individual storage for each player; under `CoopProtected`/`StrictPersonal`, another player's protected items cannot be stored
   into your personal cart);
 - fishing rod cast visuals, rod hook state, and caught fish authoring;
 - personal belt transitions.
 
-Belt inventory and port cargo carts are private to each player and saved by the server. Items taken
-back out become visible to other players when held or placed in the shared world.
+Belt inventory is private to the player and saved by the server. In the upcoming update, port cargo carts also provide individual storage: clearly owned legacy cargo moves into its owner's cart, while unowned legacy items remain accessible until withdrawn. Items taken back out become visible to other players when held or placed in the shared world.
 
 ## Food, Drink, Consumables, And Tools
 
@@ -292,7 +304,7 @@ Boat damage follows the bubble leader.
 The Dedicated server controls world time and sleep.
 
 - World time advances on the server's clock.
-- Shops and shipyards close from 18:00 to 07:00 local solar time, as in the base game. The world owner can keep them open:
+- Upcoming: shops and shipyards still close from 18:00 to 07:00 local solar time by default. The world owner can keep them open:
   `ShopsOpenAtNight` or `nightshops on` on a Dedicated server, **Night shops** in **World controls** with **Host this game**.
 - Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
   whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
@@ -341,13 +353,10 @@ open the same hot spring again.
 
 ## Sea, Waves, And Weather
 
-The sea is calculated from the server's clock and the active bubble simulation, so it matches on
-every machine.
+The sea and local weather follow the active nearby group of ships. World time follows the server's clock.
 
-- Wave shape, size and direction, wind, time of day and the weather cycle all run on the server's
-  clock.
-- The water is drawn at the same instant as the boat, so hull and wave stay in step even on a slow
-  link.
+- Wave shape, size and direction stay synchronized within the active group. Wind and weather can change when you sail into another group; they are not yet one global simulation.
+- Upcoming: the water and nearby ships use a shared presentation clock, with smoother wave transitions when groups merge or separate.
 - The sea stops while the world is paused, and resumes with it.
 
 If the water ever looks different on one machine, press **Dump water state** (**F8 -> Settings
@@ -361,7 +370,7 @@ Shipyard browsing is local UI, but world-changing results are confirmed through 
 - Boat purchases are confirmed by the Dedicated server, which sets the price and assigns the boat
   to your crew. A simultaneous second buyer is refused without being charged.
 - Shipyard refits and paint are paid in your client and then synchronized to the server save.
-  Complex customization is only partly synchronized.
+  Complex customization is only partly synchronized. Upcoming: improved paint and repair quotes, including current exchange rates.
 
 Avoid making rapid shipyard changes during unstable connections.
 

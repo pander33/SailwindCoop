@@ -50,6 +50,10 @@ The `.NET` server stores all world items centrally, while each bubble simulates 
 [Consumed, delivered, or destroyed] ──> Record a Tombstone with LifecycleRevision and ignore late packets.
 ```
 
+**Upcoming prefab catalog and physics changes.** At admission the current main branch compares required saved-item catalogs, including resolved owner and concrete slots. Unavailable saved item trees remain hidden while a required catalog is unresolved. A World Pack exported from a live native directory carries verified catalog information; incomplete native save conversions fail without writing a partial export. See [Mod Registration](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md) and [server recovery guidance](../../Server/README-SERVER.md).
+
+A deck item's committed support and placement stay with the authoritative world while the vessel simulation changes hands. Local non-leader deck interactions and anchor state now use the current vessel simulation route and its generation. Fishing rods and chip logs distinguish the local active tool, local belt, hidden storage and remote projections; moving between these is not a request for another player to simulate the same tool. These changes have offline coverage but still need final in-game acceptance.
+
 ### Behavior by item mechanic
 
 | Mechanic | Existing files | Contract in the new architecture |
