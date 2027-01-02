@@ -761,6 +761,85 @@ internal static partial class Program
         RequireNoDanglingReferences(fresh);
     }
 
+    private static void TestCarryoverLaterCartOwnership(string root)
+    {
+        var c = CreateCarryWorld();
+        var old = c.Old;
+        Guid owner = c.Owner.PlayerId, guest = c.First.PlayerId, host = c.HostCrew.CrewId;
+        var fresh = NextCarryGenesis(c.OwnerKey, old);
+        old.NextItemId += 100; // make a copied CCO1 row unmistakable
+        ItemRecord Cart(int prefab, Guid cartOwner, Guid player = default, Guid crew = default)
+        {
+            var item = AddTestItem(old, old.NextItemId, prefab, ItemPlacementKind.WorldShore,
+                player != Guid.Empty ? ItemAccessMode.Personal : crew != Guid.Empty ? ItemAccessMode.Crew : ItemAccessMode.Public,
+                player, crew, sceneKey: "inv:111");
+            item.CargoCarrierOwnerPlayerId = cartOwner;
+            item.LastConfirmedSceneKey = "port;inv:111;inv:9";
+            item.DaysInStorage = 4;
+            item.CargoStorageLastCountedDay = 1;
+            item.CargoStorageStayRevision = 8;
+            return item;
+        }
+        var crate = Cart(501, guest);
+        AddTestItem(old, old.NextItemId, 502, ItemPlacementKind.Container, parentItemId: crate.ItemId);
+        var stays = Cart(503, owner, crew: host);
+        var child = AddTestItem(old, old.NextItemId, 504, ItemPlacementKind.Container, ItemAccessMode.Personal,
+            guest, parentItemId: stays.ItemId);
+        child.LastConfirmedSceneKey = "port;inv:111;inv:9";
+        child.DaysInStorage = 5;
+        var lost = Cart(505, owner, guest);
+        lost.LocalPos = Vector3.zero;
+        Cart(506, Guid.Empty, crew: host);
+        Cart(507, guest, crew: host).MissionIndex = 3;
+        Cart(508, guest, owner);
+        old.Items[1].SceneKey = "inv:111"; // already written to Solo
+        old.Items[1].Placement = ItemPlacementKind.WorldShore;
+        old.Items[1].VesselId = Guid.Empty;
+        old.Items[1].CargoCarrierOwnerPlayerId = guest;
+        CargoCarrierOwnership.Save(old);
+
+        for (int round = 1; round <= 2; round++)
+        {
+            var report = HostedGuestCarryover.Apply(fresh, old, round, owner);
+            void Check(WorldDatabase db)
+            {
+                ItemRecord Row(int prefab) => db.Items.Values.Single(i => i.PrefabIndex == prefab);
+                int[] actual = db.Items.Values.Select(i => i.PrefabIndex).Where(p => p >= 501 && p <= 508).OrderBy(p => p).ToArray();
+                Assert(actual.SequenceEqual(new[] { 501, 502, 504, 505, 506 }), "cart selection: " + string.Join(",", actual));
+                Assert(Row(5).VesselId != Guid.Empty && Row(501).ItemId != crate.ItemId &&
+                    Row(502).ParentItemId == Row(501).ItemId, "Solo retained once and guest tree remapped");
+                Assert(Row(501).CargoCarrierOwnerPlayerId == guest && WorldServerHost.CargoCarrierIndex(Row(501)) == 11 &&
+                    Row(501).DaysInStorage == 4 && WorldServerHost.CargoCarrierIndex(Row(506)) == 11 &&
+                    Row(506).CargoCarrierOwnerPlayerId == Guid.Empty, "personal and shared cart roots");
+                foreach (var loose in new[] { Row(504), Row(505) })
+                    Assert(loose.ParentItemId == 0 && loose.Placement == ItemPlacementKind.WorldShore &&
+                        loose.SceneKey == "" && loose.LastConfirmedSceneKey == "port;inv:9" && loose.LocalPos != Vector3.zero &&
+                        loose.CargoCarrierOwnerPlayerId == Guid.Empty && loose.DaysInStorage == 0 &&
+                        loose.CargoStorageLastCountedDay == 0 && loose.CargoStorageStayRevision == 0, "detached " + loose.PrefabIndex);
+                RequireNoDanglingReferences(db);
+            }
+            Check(fresh);
+            Assert(!report.LeftOutSidecars.Contains(CargoCarrierOwnership.SidecarKey), "CCO1 is derived");
+            string dir = Path.Combine(root, "carry-cart-" + round);
+            using (var cp = new CheckpointWriter(dir))
+            {
+                cp.AcquireWorldLock();
+                cp.CreateFreshDurableCommandLayout(fresh.RequiredDurableFeatures);
+                cp.WriteCheckpoint(fresh, Array.Empty<OperationReceiptRecord>());
+            }
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(dir, out old, out _, out _), "cart checkpoint reopens");
+            Check(old);
+            Assert(old.Sidecars[CargoCarrierOwnership.SidecarKey].Length == 24, "one rebuilt CCO1 row");
+            if (round == 2) break;
+            using (var wal = new WalJournal(Path.Combine(dir, "wal")))
+            {
+                wal.OpenAndScan(0, out _);
+                JoinCarryOwner(CarryEngine(old, wal), old, owner);
+            }
+            fresh = NextCarryGenesis(c.OwnerKey, old);
+        }
+    }
+
     private static void TestCarryoverOldList()
     {
         // A list from an earlier build does not say what the save got, so nothing beyond the list may come.

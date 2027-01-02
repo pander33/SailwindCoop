@@ -161,6 +161,10 @@ namespace SailwindCoop.WorldServer
             {
                 if (item.OwnerPlayerId == owner || item.MissionIndex >= 0 && OfHostCrew(item)) return false;
                 var root = RootOf(old, item);
+                // A personal cart takes precedence over crew goods. Guest property in the host's
+                // cart still comes separately, just as it would from a crate left in the slot.
+                if (WorldServerHost.CargoCarrierIndex(root) >= 0 && root.CargoCarrierOwnerPlayerId != Guid.Empty)
+                    return root.CargoCarrierOwnerPlayerId != owner || OfGuest(item);
                 if (OfGuest(item) || OfGuest(root)) return true;
                 if (root.Placement == ItemPlacementKind.PlayerBelt || root.Placement == ItemPlacementKind.PlayerHand)
                     return root.HolderPlayerId != owner;
@@ -169,9 +173,10 @@ namespace SailwindCoop.WorldServer
                 return CrewOf(item) == hostCrew && hostCrew != Guid.Empty && (root.VesselId == Guid.Empty || known.Contains(root.VesselId));
             }
             var things = new List<uint>();
+            var selected = new HashSet<uint>(items);
             foreach (var item in old.Items.Values)
                 if (item != null && item.ItemId >= nextItem && item.ItemId <= int.MaxValue &&
-                    item.Placement != ItemPlacementKind.Tombstone && Comes(item)) things.Add(item.ItemId);
+                    item.Placement != ItemPlacementKind.Tombstone && Comes(item) && selected.Add(item.ItemId)) things.Add(item.ItemId);
             vessels = Joined(vessels, boats);
             items = Joined(items, things);
         }

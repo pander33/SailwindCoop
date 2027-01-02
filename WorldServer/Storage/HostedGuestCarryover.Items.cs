@@ -308,6 +308,30 @@ namespace SailwindCoop.WorldServer
                 moved = true;
                 spot = InWorld(w, root) ?? Dock(w, PersonOrOwner(w, PersonOf(w, old)));
             }
+            bool keepCart = !moved && WorldServerHost.CargoCarrierIndex(old) >= 0 &&
+                (old.CargoCarrierOwnerPlayerId == Guid.Empty || w.Carried.Contains(old.CargoCarrierOwnerPlayerId));
+            if (keepCart)
+                Tell(w, old.CargoCarrierOwnerPlayerId);
+            else
+            {
+                item.CargoCarrierOwnerPlayerId = Guid.Empty;
+                // Removing a parent or losing the depositor must never create a shared cart.
+                string scene = WithoutCartSlot(spot.Scene);
+                if (scene != spot.Scene)
+                {
+                    moved = true;
+                    if (WorldServerHost.TryGetCargoCarrierShoreAnchor(root, out Vector3 anchor))
+                        spot.Pos = anchor;
+                    else
+                        spot = Dock(w, PersonOrOwner(w, PersonOf(w, old)));
+                    spot.Scene = scene;
+                    item.LastConfirmedKind = SupportAnchorKind.Shore;
+                    item.LastConfirmedPos = spot.Pos;
+                    item.LastConfirmedRot = spot.Rot;
+                    item.LastConfirmedSceneKey = WithoutCartSlot(item.LastConfirmedSceneKey);
+                    item.DaysInStorage = item.CargoStorageLastCountedDay = 0;
+                }
+            }
             if (moved || item.Placement == ItemPlacementKind.Container)
             {
                 item.Placement = spot.Vessel != Guid.Empty ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
@@ -318,16 +342,18 @@ namespace SailwindCoop.WorldServer
             item.LocalPos = spot.Pos;
             item.LocalRot = spot.Rot;
             item.SceneKey = spot.Scene;
-            if (WorldServerHost.CargoCarrierIndex(item) >= 0 && w.Carried.Contains(old.CargoCarrierOwnerPlayerId))
-            {
-                item.CargoCarrierOwnerPlayerId = old.CargoCarrierOwnerPlayerId;
-                Tell(w, old.CargoCarrierOwnerPlayerId);
-            }
-            else
-            {
-                item.CargoCarrierOwnerPlayerId = Guid.Empty;
-            }
             return spot;
+        }
+
+        private static string WithoutCartSlot(string scene)
+        {
+            if (string.IsNullOrEmpty(scene) || scene.IndexOf("inv:", StringComparison.Ordinal) < 0) return scene;
+            return string.Join(";", Array.FindAll(scene.Split(';'), raw =>
+            {
+                string part = raw.Trim();
+                return !part.StartsWith("inv:", StringComparison.Ordinal) ||
+                    !int.TryParse(part.Substring(4), NumberStyles.None, CultureInfo.InvariantCulture, out int slot) || slot < 100;
+            }));
         }
 
         // Null when the old world has no usable place of that boat.
