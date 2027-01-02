@@ -1091,7 +1091,7 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Net/Messages/MissionOffices.cs', 'Sync/Economy/MarketSync.MissionOffices.cs', 'Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs','Net/Messages/NativeShelfGeometry.cs') | ForEach-Object {
+$sources = @('Net/Messages/MissionOffices.cs', 'Sync/Economy/MarketSync.MissionOffices.cs', 'Sync/Economy/MarketSync.MissionPrices.cs', 'Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs','Net/Messages/NativeShelfGeometry.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.
