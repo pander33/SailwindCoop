@@ -583,6 +583,10 @@ namespace SailwindCoop.WorldServer
         public bool PassOutRecoverToPort;
         /// <summary>Keeps shops and shipyards open from 18:00 to 07:00 local solar time, when vanilla closes them.</summary>
         public bool ShopsOpenAtNight;
+        public const int DefaultSecretItemRespawnDays = 100;
+        public const int MaxSecretItemRespawnDays = 3650;
+        /// <summary>In-game days after pickup before one-time / secret WorldItemSpawner spots respawn across the world (0 = never respawn, vanilla).</summary>
+        public int SecretItemRespawnDays = DefaultSecretItemRespawnDays;
         public ItemOwnershipPolicy ItemOwnershipPolicy;
         public bool PauseWhenEmpty;
         public const string WorldTime = "WorldTime", CrewOnlineTime = "CrewOnlineTime", NoDeadline = "NoDeadline";
@@ -815,6 +819,7 @@ namespace SailwindCoop.WorldServer
                 { "LockVesselsToCrew", LockVesselsToCrew },
                 { "PassOutRecoverToPort", PassOutRecoverToPort },
                 { "ShopsOpenAtNight", ShopsOpenAtNight },
+                { "SecretItemRespawnDays", SecretItemRespawnDays },
                 { "ItemOwnershipPolicy", ItemOwnershipPolicy.ToString() },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
                 { "AdminIds", AdminIds ?? new List<string>() },
@@ -998,6 +1003,8 @@ namespace SailwindCoop.WorldServer
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
             cfg.PassOutRecoverToPort = SimpleJson.GetBool(map, "PassOutRecoverToPort", cfg.PassOutRecoverToPort);
             cfg.ShopsOpenAtNight = SimpleJson.GetBool(map, "ShopsOpenAtNight", cfg.ShopsOpenAtNight);
+            cfg.SecretItemRespawnDays = Math.Max(0, Math.Min(MaxSecretItemRespawnDays,
+                SimpleJson.GetInt(map, "SecretItemRespawnDays", cfg.SecretItemRespawnDays)));
             if (map.TryGetValue("MissionTimerMode", out object timer))
                 cfg.MissionTimerMode = ParseMissionTimerMode(timer as string);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);

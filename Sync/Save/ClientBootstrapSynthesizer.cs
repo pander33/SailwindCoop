@@ -936,7 +936,11 @@ namespace SailwindCoop.Sync
             List<ItemRecord> deferredSceneItems, bool coldJoin, Dictionary<string,string> importedSource = null)
         {
             if (bootstrap == null) return container;
-            if (coldJoin) StripOldHammockTemplateState(container);
+            if (coldJoin)
+            {
+                StripOldHammockTemplateState(container);
+                SanitizeItemSpawnerCooldowns(container);
+            }
 
             ResetPersonalState(container);
             if (container.modData == null)
@@ -1290,6 +1294,21 @@ namespace SailwindCoop.Sync
             sc.tobaccoBlack = 0f;
             sc.tobaccoBrown = 0f;
             EnsureLoadSafeFields(sc);
+        }
+
+        internal static void SanitizeItemSpawnerCooldowns(SaveContainer sc)
+        {
+            if (sc?.itemSpawnerCooldowns == null) return;
+            var sanitized = (float[])sc.itemSpawnerCooldowns.Clone();
+            for (int i = 0; i < sanitized.Length; i++)
+            {
+                float cd = sanitized[i];
+                // Preserve vanilla unused slot markers (-5f in (-10f, 0f]); reset active timers
+                // and taken one-time/secret markers (-999f) so WorldServer is the sole authority.
+                if (float.IsNaN(cd) || float.IsInfinity(cd) || cd > 0f || cd <= -10f)
+                    sanitized[i] = 0f;
+            }
+            sc.itemSpawnerCooldowns = sanitized;
         }
 
         private static int ResolveContainerAncestorParentObject(

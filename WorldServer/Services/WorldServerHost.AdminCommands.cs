@@ -381,8 +381,26 @@ namespace SailwindCoop.WorldServer
             EmitLog("[Config] " + ShopsOpenAtNightText + note);
         }
 
+        private string SecretItemRespawnDaysText => "SecretItemRespawnDays=" + Config.SecretItemRespawnDays +
+            (Config.SecretItemRespawnDays > 0
+                ? " (one-time/secret world spawns respawn after " + Config.SecretItemRespawnDays + " game day(s))"
+                : " (off: vanilla permanent pickup)");
+
+        private void ApplySecretItemRespawnDaysLocked(int days, out string note)
+        {
+            note = "";
+            int clamped = Math.Max(0, Math.Min(ServerConfig.MaxSecretItemRespawnDays, days));
+            if (Config.SecretItemRespawnDays == clamped)
+                return;
+            Config.SecretItemRespawnDays = clamped;
+            note = SaveLiveRuleLocked(nameof(ServerConfig.SecretItemRespawnDays), clamped);
+            if (clamped > 0)
+                MigratePermanentForageToDays(clamped);
+            EmitLog("[Config] " + SecretItemRespawnDaysText + note);
+        }
+
         /// <summary>Saves one world rule changed while running. Returns a note for the operator when it was not saved.</summary>
-        private string SaveLiveRuleLocked(string field, bool value)
+        private string SaveLiveRuleLocked(string field, object value)
         {
             string note = "";
             string cfgPath = Config.ResolveSavePath(_worldDir);
@@ -489,7 +507,7 @@ namespace SailwindCoop.WorldServer
                 case "help":
                 case "?":
                 {
-                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], nightshops [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
+                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], nightshops [on|off], secretrespawn [days|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
 #if !THUNDERSTORE
                            ", reload-mods" +
 #endif
@@ -722,6 +740,20 @@ namespace SailwindCoop.WorldServer
                         return "Usage: nightshops [on|off]";
                     ApplyShopsOpenAtNightLocked(open, out string note);
                     return ShopsOpenAtNightText + note;
+                }
+
+                case "secretrespawn":
+                {
+                    string modeArg = (arg ?? "").Trim().ToLowerInvariant();
+                    if (modeArg.Length == 0) return SecretItemRespawnDaysText;
+                    int nextDays;
+                    if (modeArg == "off" || modeArg == "never" || modeArg == "vanilla")
+                        nextDays = 0;
+                    else if (!int.TryParse(modeArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out nextDays) ||
+                        nextDays < 0 || nextDays > ServerConfig.MaxSecretItemRespawnDays)
+                        return "Usage: secretrespawn [0.." + ServerConfig.MaxSecretItemRespawnDays + "|off]";
+                    ApplySecretItemRespawnDaysLocked(nextDays, out string note);
+                    return SecretItemRespawnDaysText + note;
                 }
 
                 case "kick":

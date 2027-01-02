@@ -1998,6 +1998,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (spot.Value <= nowHours) continue;
                 float remaining = double.IsPositiveInfinity(spot.Value) ? -999f : (float)(spot.Value - nowHours);
+                if (!double.IsPositiveInfinity(spot.Value) && remaining <= 0f) continue;
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                     new ForageTakenMsg { Spawner = spot.Key, Cooldown = remaining });
             }

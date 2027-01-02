@@ -62,6 +62,7 @@ namespace SailwindCoop.WorldServer
         public int[] PlayerCurrency = new int[4];
         public int[] PlayerReputation = new int[8];
         public float[] CurrencyRates;
+        public float[] ItemSpawnerCooldowns;
         public float Food = 100f;
         public float Water = 100f;
         public float Sleep = 100f;
@@ -768,6 +769,10 @@ namespace SailwindCoop.WorldServer
                 if (reader.Resolve(GetField(root, "currencyRates")) is float[] rates && rates.Length >= 4)
                 {
                     parsed.CurrencyRates = rates;
+                }
+                if (reader.Resolve(GetField(root, "itemSpawnerCooldowns")) is float[] cooldowns && cooldowns.Length > 0)
+                {
+                    parsed.ItemSpawnerCooldowns = cooldowns;
                 }
 
                 ObserveNativePorts(reader, root, parsed);

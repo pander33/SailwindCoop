@@ -83,14 +83,47 @@ namespace SailwindCoop.WorldServer
 
         private void HandleForageTaken(WorldClientSession session, ForageTakenMsg forageTaken)
         {
-            if (session.Stage != PeerJoinStage.Playing || !WorldServerHost.IsFiniteInternal(forageTaken.Cooldown)) return;
+            if (session.Stage != PeerJoinStage.Playing || forageTaken.Spawner < 0 ||
+                !WorldServerHost.IsFiniteInternal(forageTaken.Cooldown)) return;
+            bool isSecret = forageTaken.Cooldown <= -10f;
+            if (!isSecret && (forageTaken.Cooldown <= 0f || forageTaken.Cooldown > ServerConfig.MaxSecretItemRespawnDays * 24f))
+                return;
+            if (!_host.ForageRespawnHoursInternal.ContainsKey(forageTaken.Spawner) &&
+                _host.ForageRespawnHoursInternal.Count >= 8192)
+                return;
+
             double nowHours = ModStateStore.TotalGameHours(_host.Database.GameDay, _host.Database.TimeOfDay);
-            if ((forageTaken.Cooldown > 0f || forageTaken.Cooldown <= -10f) &&
-                (_host.ForageRespawnHoursInternal.Count < 8192 || _host.ForageRespawnHoursInternal.ContainsKey(forageTaken.Spawner)))
-                _host.ForageRespawnHoursInternal[forageTaken.Spawner] = forageTaken.Cooldown <= -10f
-                    ? double.PositiveInfinity
-                    : nowHours + forageTaken.Cooldown;
-            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
+            float effectiveCooldown = forageTaken.Cooldown;
+            double respawnUntil;
+            if (isSecret)
+            {
+                int secretDays = _host.Config.SecretItemRespawnDays;
+                if (secretDays > 0)
+                {
+                    double respawnHours = secretDays * 24.0;
+                    respawnUntil = nowHours + respawnHours;
+                    effectiveCooldown = (float)respawnHours;
+                }
+                else
+                {
+                    respawnUntil = double.PositiveInfinity;
+                    effectiveCooldown = -999f;
+                }
+            }
+            else
+            {
+                respawnUntil = nowHours + forageTaken.Cooldown;
+            }
+
+            _host.ForageRespawnHoursInternal[forageTaken.Spawner] = respawnUntil;
+
+            // Broadcast across all bubbles so distant players do not spawn a duplicate when sailing here later.
+            // When the server rewrites a one-time -999f pickup into a finite respawn timer, echo it to the
+            // taker as well so their local ItemSpawners.cooldowns replaces -999f with the finite duration.
+            bool rewritten = isSecret && effectiveCooldown > 0f;
+            var outbound = new ForageTakenMsg { Spawner = forageTaken.Spawner, Cooldown = effectiveCooldown };
+            _host.Sessions.BroadcastToPlaying(PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, outbound,
+                excludeSessionId: rewritten ? 0u : session.SessionId);
         }
 
         private void HandleSleepPresence(WorldClientSession session, SleepPresenceMsg sleepPres, long logicNowMs)
@@ -142,6 +175,7 @@ namespace SailwindCoop.WorldServer
                 _host.AdvanceMissionTimers(previousDay);
                 _host.AdvanceCargoStorageAge(previousDay);
             }
+            _host.PruneAndSyncForageRespawns(ModStateStore.TotalGameHours(_host.Database.GameDay, _host.Database.TimeOfDay), rebroadcastActive: true);
             _host.BroadcastWorldClockExternal();
         }
 

@@ -143,13 +143,9 @@ namespace SailwindCoop.WorldServer
             Database.TimeOfDay = hour;
             AdvanceMissionTimers(previous);
             AdvanceCargoStorageAge(previous);
+            PruneAndSyncForageRespawns(ModStateStore.TotalGameHours(day, hour), rebroadcastActive: true);
             if (publishDayChange)
             {
-                double nowHours = ModStateStore.TotalGameHours(day, hour);
-                var expired = new List<int>();
-                foreach (var spot in _forageRespawnHours)
-                    if (spot.Value <= nowHours) expired.Add(spot.Key);
-                foreach (int spot in expired) _forageRespawnHours.Remove(spot);
                 // Discard the fractional natural-tick remainder, including a same-day edit.
                 _clockProjection = hour;
                 _clockProjectionDay = day;

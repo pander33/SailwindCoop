@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
         public float[][] MarketsSupply;
         public PriceReport[][] MarketsKnownPrices;
         public int[][] MissionWarehouses;
+        public float[] ItemSpawnerCooldowns;
 
         public Dictionary<int, ChartData> ChartDataByInstanceId;
         private readonly Dictionary<int, int> _chartPrefabs = new Dictionary<int, int>();
@@ -231,6 +232,12 @@ namespace SailwindCoop.Sync
 
             TrySafe(() =>
             {
+                if (ItemSpawners.instance != null && ItemSpawners.instance.cooldowns != null)
+                    overlay.ItemSpawnerCooldowns = (float[])ItemSpawners.instance.cooldowns.Clone();
+            });
+
+            TrySafe(() =>
+            {
                 if (Port.ports != null && Port.ports.Length > 0)
                 {
                     int portLen = Port.ports.Length;
@@ -364,6 +371,8 @@ namespace SailwindCoop.Sync
         private static void ApplyDiskPersonalFallback(SaveContainer container, SaveContainer personal)
         {
             if (personal.savedMissions != null) container.savedMissions = personal.savedMissions;
+            if (personal.itemSpawnerCooldowns != null)
+                container.itemSpawnerCooldowns = (float[])personal.itemSpawnerCooldowns.Clone();
             OwnerPersonalOverlay.CopyDiskFields(container, personal);
             MergeModData(container, personal.modData, preserveDiceJournal: false);
         }
@@ -397,6 +406,8 @@ namespace SailwindCoop.Sync
             if (live.MarketsSupply != null) container.marketsSupply = live.MarketsSupply;
             if (live.MarketsKnownPrices != null) container.marketsKnownPrices = live.MarketsKnownPrices;
             if (live.MissionWarehouses != null) container.missionWarehouses = live.MissionWarehouses;
+            if (live.ItemSpawnerCooldowns != null)
+                container.itemSpawnerCooldowns = (float[])live.ItemSpawnerCooldowns.Clone();
 
             // Remove only specific keys actually erased by a participating adapter.
             // A subsequently re-added native value still wins over an older tombstone.

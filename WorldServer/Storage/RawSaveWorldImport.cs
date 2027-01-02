@@ -58,6 +58,7 @@ namespace SailwindCoop.WorldServer
                 db.OwnedHouses[house] = escrow.CrewId;
             VanillaOwnerImport.OpenToFirstOwner(db, escrow.CrewId);
             ServerModCompatCoordinator.SeedVanillaMarket(db, parsed.NativeSupply);
+            WorldServerHost.SeedForageIntoEphemeralSidecar(db, parsed.ItemSpawnerCooldowns);
             db.PersistSpawnSidecar();
             db.PersistHousesSidecar();
             return db;

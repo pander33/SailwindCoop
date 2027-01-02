@@ -96,13 +96,16 @@ namespace SailwindCoop.WorldServer
                     int forageCount = ReadEphemeralCount(reader, MaxEphemeralForage, 12);
                     var forage = new Dictionary<int, double>(forageCount);
                     int previousSpot = 0;
+                    int secretDays = Config != null ? Config.SecretItemRespawnDays : 0;
                     for (int i = 0; i < forageCount; i++)
                     {
                         int index = reader.ReadInt32();
                         double until = reader.ReadDouble();
-                        if ((i > 0 && index <= previousSpot) || double.IsNaN(until) || double.IsNegativeInfinity(until))
+                        if (index < 0 || (i > 0 && index <= previousSpot) || double.IsNaN(until) || double.IsNegativeInfinity(until))
                             return;
                         previousSpot = index;
+                        if (double.IsPositiveInfinity(until) && secretDays > 0)
+                            until = gameHours + secretDays * 24.0;
                         if (until > gameHours)
                             forage.Add(index, until);
                     }
@@ -139,6 +142,95 @@ namespace SailwindCoop.WorldServer
             if (count < 0 || count > maxCount || (long)count * entryLength > reader.BaseStream.Length - reader.BaseStream.Position)
                 throw new EndOfStreamException("Invalid ephemeral sidecar length.");
             return count;
+        }
+
+        // Vanilla ItemSpawners.cooldowns uses -5f for unused slots, <= 0.1f for >300 m polling,
+        // > 0.1f for active forage timers, and -999f (<= -10f) for taken one-time/secret spots.
+        internal static void SeedForageIntoEphemeralSidecar(WorldDatabase db, float[] itemSpawnerCooldowns)
+        {
+            if (db == null || itemSpawnerCooldowns == null || itemSpawnerCooldowns.Length == 0 ||
+                db.Sidecars.ContainsKey(EphemeralWorldSidecarKey))
+                return;
+
+            double gameHours = ModStateStore.TotalGameHours(db.GameDay, db.TimeOfDay);
+            var entries = new List<KeyValuePair<int, double>>();
+            for (int i = 0; i < itemSpawnerCooldowns.Length && entries.Count < MaxEphemeralForage; i++)
+            {
+                float cd = itemSpawnerCooldowns[i];
+                if (float.IsNaN(cd) || float.IsInfinity(cd)) continue;
+                if (cd <= -10f)
+                    entries.Add(new KeyValuePair<int, double>(i, double.PositiveInfinity));
+                else if (cd > 0.1f && cd <= ServerConfig.MaxSecretItemRespawnDays * 24f)
+                    entries.Add(new KeyValuePair<int, double>(i, gameHours + cd));
+            }
+            if (entries.Count == 0) return;
+
+            using (var stream = new MemoryStream(16 + entries.Count * 12))
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(EphemeralWorldSidecarV1);
+                writer.Write(0); // shop count
+                writer.Write(entries.Count);
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    writer.Write(entries[i].Key);
+                    writer.Write(entries[i].Value);
+                }
+                writer.Write(0); // door count
+                writer.Flush();
+                db.Sidecars[EphemeralWorldSidecarKey] = stream.ToArray();
+            }
+        }
+
+        internal void PruneAndSyncForageRespawns(double nowHours, bool rebroadcastActive)
+        {
+            if (_forageRespawnHours.Count == 0) return;
+            List<int> expired = null;
+            foreach (var spot in _forageRespawnHours)
+            {
+                if (!double.IsPositiveInfinity(spot.Value) &&
+                    (spot.Value <= nowHours || (float)(spot.Value - nowHours) <= 0f))
+                    (expired ?? (expired = new List<int>())).Add(spot.Key);
+            }
+            if (expired != null)
+            {
+                for (int i = 0; i < expired.Count; i++)
+                {
+                    int spot = expired[i];
+                    _forageRespawnHours.Remove(spot);
+                    Sessions?.BroadcastToPlaying(PeerExt.InteractiveChannel, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                        new ForageTakenMsg { Spawner = spot, Cooldown = 0f });
+                }
+            }
+            if (rebroadcastActive && _forageRespawnHours.Count > 0)
+            {
+                foreach (var spot in _forageRespawnHours)
+                {
+                    float remaining = double.IsPositiveInfinity(spot.Value) ? -999f : (float)(spot.Value - nowHours);
+                    if (!double.IsPositiveInfinity(spot.Value) && remaining <= 0f) continue;
+                    Sessions?.BroadcastToPlaying(PeerExt.InteractiveChannel, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                        new ForageTakenMsg { Spawner = spot.Key, Cooldown = remaining });
+                }
+            }
+        }
+
+        internal void MigratePermanentForageToDays(int days)
+        {
+            if (days <= 0 || _forageRespawnHours.Count == 0) return;
+            List<int> permanent = null;
+            foreach (var spot in _forageRespawnHours)
+                if (double.IsPositiveInfinity(spot.Value))
+                    (permanent ?? (permanent = new List<int>())).Add(spot.Key);
+            if (permanent == null) return;
+            double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+            double respawnHours = days * 24.0;
+            for (int i = 0; i < permanent.Count; i++)
+            {
+                int spot = permanent[i];
+                _forageRespawnHours[spot] = nowHours + respawnHours;
+                Sessions?.BroadcastToPlaying(PeerExt.InteractiveChannel, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                    new ForageTakenMsg { Spawner = spot, Cooldown = (float)respawnHours });
+            }
         }
     }
 }

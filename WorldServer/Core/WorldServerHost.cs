@@ -843,8 +843,10 @@ namespace SailwindCoop.WorldServer
                 // Accrue the canonical calendar delta, not the presence of acceleration.
                 if (_serverSleepWarpActive)
                     _warpSleptGameHours += deltaHours;
+                bool dayChanged = false;
                 while (Database.TimeOfDay >= 24f)
                 {
+                    dayChanged = true;
                     int prevDay = Database.GameDay;
                     nextHour = Math.Max(0d, nextHour - 24d);
                     Database.TimeOfDay = _clockProjection = (float)nextHour;
@@ -854,11 +856,6 @@ namespace SailwindCoop.WorldServer
                     _clockProjectionDay = Database.GameDay;
                     AdvanceMissionTimers(prevDay);
                     AdvanceCargoStorageAge(prevDay);
-                    double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
-                    var expiredSpots = new List<int>();
-                    foreach (var spot in _forageRespawnHours)
-                        if (spot.Value <= nowHours) expiredSpots.Add(spot.Key);
-                    foreach (int spot in expiredSpots) _forageRespawnHours.Remove(spot);
                     if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldDayChangedEvent>())
                     {
                         Events.Publish(new SailwindCoop.Server.Contracts.WorldDayChangedEvent
@@ -869,6 +866,8 @@ namespace SailwindCoop.WorldServer
                         });
                     }
                 }
+                if ((dayChanged || (int)prevTimeOfDay != (int)Database.TimeOfDay) && _forageRespawnHours.Count > 0)
+                    PruneAndSyncForageRespawns(ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay), rebroadcastActive: false);
                 TickVirtualCrew(logicNowMs);
                 if (_serverSleepWarpActive)
                     CheckServerSleepWarpCompletion(logicNowMs, prevTimeOfDay, sleepAllRested, sleepAllMorningWindow, ref sleepStateChanged);

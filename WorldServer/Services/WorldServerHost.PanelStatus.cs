@@ -582,6 +582,7 @@ namespace SailwindCoop.WorldServer
                 { "lockVesselsToCrew", config.LockVesselsToCrew },
                 { "passOutRecoverToPort", config.PassOutRecoverToPort },
                 { "shopsOpenAtNight", config.ShopsOpenAtNight },
+                { "secretItemRespawnDays", config.SecretItemRespawnDays },
                 { "sharedWallet", config.IsSingleCrewMode },
                 { "allowSteamFriendJoin", config.AllowSteamFriendJoin },
                 { "hasPasscode", !string.IsNullOrEmpty(config.Passcode) },

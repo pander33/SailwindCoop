@@ -11,7 +11,7 @@ internal static partial class Program
     private static void TestEphemeralWorldCheckpoint(string tempRoot)
     {
         const string sidecar = "world_ephemeral";
-        var config = new ServerConfig { WorldId = "ephemeral", UseRealStarterWorld = false, PauseWhenEmpty = true };
+        var config = new ServerConfig { WorldId = "ephemeral", UseRealStarterWorld = false, PauseWhenEmpty = true, SecretItemRespawnDays = 0 };
         string world = Path.Combine(tempRoot, "ephemeral-checkpoint");
         string restored = Path.Combine(tempRoot, "ephemeral-restored");
         long oldUptime = 2000000;
@@ -95,6 +95,49 @@ internal static partial class Program
                 future.ExecuteAdminCommand("save");
                 Assert(future.Database.Sidecars[sidecar].SequenceEqual(unknown), "Unknown sidecar bytes must survive saving");
             }
+        }
+
+        // Legacy permanent entries (PositiveInfinity) migrate to SecretItemRespawnDays when > 0.
+        var timedCfg = new ServerConfig { WorldId = "ephemeral", UseRealStarterWorld = false, PauseWhenEmpty = true, SecretItemRespawnDays = 100 };
+        using (var migrated = new WorldServerHost(restored, new NullTransport(), timedCfg))
+        {
+            double migratedNow = ModStateStore.TotalGameHours(migrated.Database.GameDay, migrated.Database.TimeOfDay);
+            Assert(migrated.ForageRespawnHoursInternal.ContainsKey(5) &&
+                !double.IsPositiveInfinity(migrated.ForageRespawnHoursInternal[5]) &&
+                Math.Abs(migrated.ForageRespawnHoursInternal[5] - (migratedNow + 2400.0)) < 0.01,
+                "Legacy PositiveInfinity spot migrates to 100 game days when SecretItemRespawnDays=100");
+        }
+
+        // Solo save cooldown seeding: imports -999f and >0.1f while skipping unused (-5f) and >300m poll (<=0.1f).
+        var seededDb = WorldDatabase.CreateDefault("ephemeral-seed");
+        seededDb.GameDay = 10;
+        seededDb.TimeOfDay = 12f;
+        WorldServerHost.SeedForageIntoEphemeralSidecar(seededDb, new[]
+        {
+            0f,         // ready
+            -5f,        // unused slot in vanilla ItemSpawners.cooldowns
+            0.062f,     // >300m polling backoff
+            21.5f,      // active forage cooldown
+            -999f,      // taken one-time/secret world spawn
+            float.NaN,  // malformed
+            1e30f,      // unbounded corrupt positive cooldown
+        });
+        string seededDir = Path.Combine(tempRoot, "ephemeral-seeded-import");
+        using (var writer = new CheckpointWriter(seededDir))
+            writer.WriteCheckpoint(seededDb, Array.Empty<OperationReceiptRecord>());
+        var importCfg = new ServerConfig { WorldId = "ephemeral-seed", UseRealStarterWorld = false, PauseWhenEmpty = true, SecretItemRespawnDays = 100 };
+        using (var imported = new WorldServerHost(seededDir, new NullTransport(), importCfg))
+        {
+            double importHours = ModStateStore.TotalGameHours(10, 12f);
+            Assert(imported.ForageRespawnHoursInternal.Count == 2 &&
+                !imported.ForageRespawnHoursInternal.ContainsKey(0) &&
+                !imported.ForageRespawnHoursInternal.ContainsKey(1) &&
+                !imported.ForageRespawnHoursInternal.ContainsKey(2) &&
+                !imported.ForageRespawnHoursInternal.ContainsKey(5) &&
+                !imported.ForageRespawnHoursInternal.ContainsKey(6) &&
+                Math.Abs(imported.ForageRespawnHoursInternal[3] - (importHours + 21.5)) < 0.01 &&
+                Math.Abs(imported.ForageRespawnHoursInternal[4] - (importHours + 2400.0)) < 0.01,
+                "Solo save import keeps only bounded active forage (>0.1f) and taken secret (-999f) spawners");
         }
     }
 }

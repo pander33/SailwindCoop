@@ -35,13 +35,21 @@ internal static partial class Program
         Assert(Calls(remote, "ForageSync", "RecordServerTake") &&
             Calls(Find("RecordServerTake"), "SessionGateway", "IsFromServer") &&
             Calls(remote, "CoopBehaviour", "get_PacketDiagnosticRole") &&
+            Calls(remote, "ForagePatches", "CancelDeferred") &&
+            Calls(remote, "ForagePatches", "SetReady") &&
             Calls(remote, "ForagePatches", "SetCooldown") &&
             Calls(remote, "ForagePatches", "RemoveSpawned"),
-            "Only the current server's take reaches the existing local cooldown and removal hooks");
+            "Only the current server's take reaches cooldown/removal hooks, and Cooldown=0 uses SetReady without removing spawned items");
         var patches = plugin.MainModule.Types.Single(t => t.Name == "ForagePatches");
-        Assert(Calls(patches.Methods.Single(m => m.Name == "PreFloatingUpdate"), "ForageSync", "get_IsGuest") &&
-            Calls(patches.Methods.Single(m => m.Name == "PostLoadGame"), "ForageSync", "AfterSaveLoaded"),
-            "Floating spawn ownership and reapplication after native save load are unchanged");
+        Assert(Calls(patches.Methods.Single(m => m.Name == "PreFloatingUpdate"), "ForageSync", "get_CanRunFloatingSpawner") &&
+            Calls(patches.Methods.Single(m => m.Name == "PostLoadGame"), "ForageSync", "AfterSaveLoaded") &&
+            Calls(Find("AfterSaveLoaded"), "ForagePatches", "SetReady"),
+            "Floating spawn ownership uses bubble-leader routing and AfterSaveLoaded uses SetReady for zero cooldowns");
+        var synth = plugin.MainModule.Types.Single(t => t.Name == "ClientBootstrapSynthesizer");
+        var exporter = plugin.MainModule.Types.Single(t => t.Name == "WorldPackExporter");
+        Assert(Calls(synth.Methods.Single(m => m.Name == "SynthesizeSaveContainerCore"), "ClientBootstrapSynthesizer", "SanitizeItemSpawnerCooldowns") &&
+            Calls(exporter.Methods.Single(m => m.Name == "BuildNeutralTemplateBytes"), "ClientBootstrapSynthesizer", "SanitizeItemSpawnerCooldowns"),
+            "Both neutral template export and cold join sanitize stale itemSpawnerCooldowns instead of leaving -999f or null");
         WithRuntimeAssembly(VerifyForageSessionProof);
     }
 
@@ -53,18 +61,25 @@ internal static partial class Program
         var previous = active.GetValue(null);
         var coop = FormatterServices.GetUninitializedObject(coopType);
         var clientType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
-        var auth = Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext", true));
+        var authType = asm.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+        var auth = Activator.CreateInstance(authType);
         var client = Activator.CreateInstance(clientType, auth, null, null, null);
+        coopType.GetProperty("Authority").SetValue(coop, auth);
         coopType.GetProperty("Dedicated").SetValue(coop, client);
         var phase = clientType.GetProperty("State");
         void Phase(string name) => phase.SetValue(client, Enum.Parse(phase.PropertyType, name));
         var peerField = clientType.GetField("_serverPeer", hidden);
         var current = FormatterServices.GetUninitializedObject(peerField.FieldType);
         var stale = FormatterServices.GetUninitializedObject(peerField.FieldType);
+        var connStateField = peerField.FieldType.GetField("_connectionState", hidden);
+        Assert(connStateField != null, "NetPeer._connectionState must be resolvable to test bubble-leader floating ownership");
+        connStateField.SetValue(current, Enum.Parse(connStateField.FieldType, "Connected"));
         peerField.SetValue(client, current);
         var type = asm.GetType("SailwindCoop.Sync.ForageSync", true);
         var instance = type.GetProperty("Instance");
         var previousForage = instance.GetValue(null);
+        var canFloatProp = type.GetProperty("CanRunFloatingSpawner", hidden);
+        bool CanFloat(object f) => (bool)canFloatProp.GetValue(f);
         try
         {
             active.SetValue(null, coop);
@@ -77,9 +92,13 @@ internal static partial class Program
             var accept = type.GetMethod("RecordServerTake", hidden);
             bool Accept(object peer, object message) => (bool)accept.Invoke(forage, new[] { message, peer });
 
+            Phase("Idle");
+            Assert(CanFloat(forage), "Solo play runs RandomFloatingItemSpawner");
             Phase("LoadingBootstrap");
             Assert(!Accept(current, msg), "World construction cannot accept a take before catch-up");
+            Assert(!CanFloat(forage), "LoadingBootstrap suppresses RandomFloatingItemSpawner");
             Phase("WaitingCatchUp");
+            Assert(!CanFloat(forage), "WaitingCatchUp suppresses RandomFloatingItemSpawner");
             Assert(!Accept(stale, msg) && !Accept(null, msg) && !Accept(current, null) && recorded.Count == 0,
                 "A replaced connection, absent connection or absent take cannot touch cooldowns");
             Assert(Accept(current, msg) && recorded.Count == 0,
@@ -87,11 +106,36 @@ internal static partial class Program
             Phase("Playing");
             msgType.GetField("Cooldown").SetValue(msg, -999f);
             Assert(!Accept(current, msg) && recorded.Count == 0, "A provisional Playing state cannot replace the target");
+            Assert(!CanFloat(forage), "Provisional Playing state without committed bubble leader suppresses floating spawns");
             clientType.GetField("_joinCommitted", hidden).SetValue(client, true);
             Assert(Accept(current, msg) && (float)recorded[5] == -999f, "Published WorldServer updates the same spot");
+            Assert(!CanFloat(forage), "Playing without bubble assignment suppresses floating spawns");
+            authType.GetField("_hasBubbleAssignment", hidden).SetValue(auth, true);
+            authType.GetField("_localNetId", hidden).SetValue(auth, 2u);
+            authType.GetField("_leaderNetId", hidden).SetValue(auth, 3u);
+            Assert(!CanFloat(forage), "Bubble member suppresses RandomFloatingItemSpawner");
+            authType.GetField("_leaderNetId", hidden).SetValue(auth, 2u);
+            Assert(CanFloat(forage), "Bubble leader runs RandomFloatingItemSpawner on Dedicated and Embedded");
             type.GetMethod("Clear").Invoke(forage, null);
             Phase("Failed");
             Assert(!Accept(current, msg) && recorded.Count == 0, "Disconnected sessions discard inherited cooldown targets");
+            Assert(CanFloat(forage), "Failed/disconnected session restores local floating spawner");
+
+            // Verify SanitizeItemSpawnerCooldowns clears active/secret/NaN markers while keeping unused (-5f) slots.
+            var synthType = asm.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+            var sanitize = synthType.GetMethod("SanitizeItemSpawnerCooldowns", BindingFlags.Static | BindingFlags.NonPublic);
+            var saveContainerType = sanitize.GetParameters()[0].ParameterType;
+            var sc = FormatterServices.GetUninitializedObject(saveContainerType);
+            var cdField = saveContainerType.GetField("itemSpawnerCooldowns");
+            var original = new[] { 0f, -5f, 0.06f, 24f, -999f, float.NaN, float.PositiveInfinity };
+            cdField.SetValue(sc, original);
+            sanitize.Invoke(null, new[] { sc });
+            var cleaned = (float[])cdField.GetValue(sc);
+            Assert(cleaned != null && !ReferenceEquals(cleaned, original) &&
+                cleaned[0] == 0f && cleaned[1] == -5f && cleaned[2] == 0f &&
+                cleaned[3] == 0f && cleaned[4] == 0f && cleaned[5] == 0f && cleaned[6] == 0f &&
+                original[4] == -999f,
+                "SanitizeItemSpawnerCooldowns must clone, preserve unused -5f slots, and zero active/secret/non-finite entries");
         }
         finally
         {

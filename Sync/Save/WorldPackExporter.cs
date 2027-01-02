@@ -430,6 +430,7 @@ namespace SailwindCoop.Sync
             db.IsNewWorld = false;
             db.StartRegion = (source.currentCurrency >= 0 && source.currentCurrency <= 2) ? source.currentCurrency : 0;
             db.TimeOfDay = (float.IsNaN(source.time) || float.IsInfinity(source.time) || source.time < 0f) ? 10.0f : (source.time % 24f);
+            WorldServerHost.SeedForageIntoEphemeralSidecar(db, source.itemSpawnerCooldowns);
             db.Vessels.Clear();
             db.VesselByBoatIndex.Clear();
             db.Items.Clear();
@@ -936,6 +937,10 @@ namespace SailwindCoop.Sync
             clone.alcohol = 0f;
             clone.lastVisitedPort = -1;
             clone.dayLogs = new DaySheet[21];
+            // WorldServer owns spawner cooldowns via world_ephemeral; sanitize active timers
+            // and stale -999f markers while keeping a non-null array so LoadGame overwrites
+            // any prior local session state cleanly.
+            ClientBootstrapSynthesizer.SanitizeItemSpawnerCooldowns(clone);
             // Guests receive this template. Unknown imported mod values stay in the
             // server-only checkpoint sidecar and are restored on vanilla export.
             clone.modData.Clear();

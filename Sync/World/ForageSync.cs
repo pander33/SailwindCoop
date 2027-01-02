@@ -35,6 +35,8 @@ namespace SailwindCoop.Sync
         /// <summary>A session is up: forage spots are kept in step.</summary>
         internal bool Active => SessionGateway.IsGameplayConnected();
         internal bool IsGuest => SessionGateway.IsDedicatedPlaying;
+        /// <summary>Only solo play or each bubble's leader runs <c>RandomFloatingItemSpawner</c>.</summary>
+        internal bool CanRunFloatingSpawner => !SessionGateway.IsDedicatedActive || SessionGateway.IsBubbleLeader();
 
         /// <summary>The local player took the item of a forage spot (called after the game's Update).</summary>
         internal void OnLocalTaken(int spawner, ShipItem item)
@@ -68,6 +70,15 @@ namespace SailwindCoop.Sync
             if (!RecordServerTake(msg, fromPeer)) return;
             try
             {
+                if (msg.Cooldown == 0f)
+                {
+                    // Server expiration signal: clear any pending removal and mark the spot ready
+                    // without destroying an item that may have already respawned locally on this frame.
+                    ForagePatches.CancelDeferred(msg.Spawner);
+                    if (ForagePatches.SetReady(msg.Spawner))
+                        Log("spot=" + msg.Spawner + " ready to respawn");
+                    return;
+                }
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
                 {
                     string role = CoopBehaviour.Instance?.PacketDiagnosticRole ?? "WorldServerClient";
@@ -91,7 +102,12 @@ namespace SailwindCoop.Sync
             if (!IsGuest || _receivedTakes.Count == 0) return;
             int applied = 0;
             foreach (var take in _receivedTakes)
-                if (ForagePatches.SetCooldown(take.Key, take.Value)) applied++;
+            {
+                bool ok = take.Value == 0f
+                    ? ForagePatches.SetReady(take.Key)
+                    : ForagePatches.SetCooldown(take.Key, take.Value);
+                if (ok) applied++;
+            }
             Log("save loaded: wrote " + applied + " of " + _receivedTakes.Count + " takes received before it");
             _receivedTakes.Clear();
         }
@@ -159,8 +175,8 @@ namespace SailwindCoop.Sync
             SailwindCoop.Runtime.PatchHealth.Report("Forage", load ? 2 : 1, 2);
         }
 
-        // Registered floating items are replicated by ItemSync, including to guests loading a save.
-        private static bool PreFloatingUpdate() => ForageSync.Instance?.IsGuest != true;
+        // Registered floating items are replicated by ItemSync; run the spawner in solo play and on each bubble leader.
+        private static bool PreFloatingUpdate() => ForageSync.Instance?.CanRunFloatingSpawner != false;
 
         private static void PreUpdate(object __instance, out ShipItem __state)
         {
@@ -215,6 +231,19 @@ namespace SailwindCoop.Sync
             cooldowns[spawner] = cooldown;
             return true;
         }
+
+        internal static bool SetReady(int spawner)
+        {
+            var cooldowns = ItemSpawners.instance != null ? ItemSpawners.instance.cooldowns : null;
+            if (cooldowns == null || spawner < 0 || spawner >= cooldowns.Length) return false;
+            float current = cooldowns[spawner];
+            // Only clear active timers or permanent markers (-999f); leave unused slots (-5f) and already-ready spots alone.
+            if (current <= 0f && current > -10f) return false;
+            cooldowns[spawner] = 0f;
+            return true;
+        }
+
+        internal static void CancelDeferred(int spawner) => _deferred.Remove(spawner);
 
         /// <summary>
         /// Removes this machine's item of the spot, unless the local player holds it (then both
