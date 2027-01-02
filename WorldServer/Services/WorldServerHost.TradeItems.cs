@@ -93,13 +93,19 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private GuestSale TakeGuestSale(ItemRecord row, ActiveBubble bubble)
+        private GuestSale PeekGuestSale(ItemRecord row, ActiveBubble bubble)
         {
             if (!_guestSales.TryGetValue(row.ItemId, out var sale)) return null;
-            _guestSales.Remove(row.ItemId);
             return ReferenceEquals(sale.Row, row) && row.LifecycleRevision == sale.Lifecycle &&
                 bubble.BubbleId == sale.Bubble && bubble.BubbleEpoch == sale.Epoch && bubble.LeaderNetId == sale.Leader
                 ? sale : null;
+        }
+
+        private GuestSale TakeGuestSale(ItemRecord row, ActiveBubble bubble)
+        {
+            var sale = PeekGuestSale(row, bubble);
+            _guestSales.Remove(row.ItemId);
+            return sale;
         }
 
         // Ordinary evidence remains valid for 30 seconds. Only the exact sale
@@ -191,6 +197,7 @@ namespace SailwindCoop.WorldServer
             var restored = removed.BeforeSale.Clone();
             if (!Database.AllowsPrefab(restored.PrefabIndex)) return;
             restored.BeforeSale = null;
+            restored.SaleReturnCart = default;
             // A rapid resale can be refused after its original purchase was paid;
             // the live buy flag, not the old preimage's flag, records that commit.
             restored.UnpaidPurchase = removed.UnpaidPurchase;

@@ -1152,6 +1152,15 @@ namespace SailwindCoop.WorldServer
                     return false; // Private custody and typed-departure IDs cannot be retired by an unstamped scene event.
                 long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 ItemRecord cartRoot = CargoCarrierOwnership.ResolveCartRoot(Database, rec);
+                bool markedSale = !durableFormerLeader && (dso.WalletTrade || PeekGuestSale(rec, stateBubble) != null);
+                bool sellable = !durableFormerLeader && rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Tombstone &&
+                    (rec.Placement != ItemPlacementKind.Container || (markedSale && cartRoot != null));
+                ItemRecord salePreimage = null;
+                if (sellable && markedSale)
+                {
+                    salePreimage = rec.Clone();
+                    if (!CargoCarrierOwnership.CapturePrivateSaleReturn(Database, cartRoot, salePreimage)) return false;
+                }
                 if (cartRoot != null && cartRoot.CargoCarrierOwnerPlayerId != Guid.Empty &&
                     !dso.WalletTrade && !durableFormerLeader &&
                     !ConsumeAuthorizedMemberCartSaleDespawn(iid, stateBubble.LeaderNetId, wallNowMs))
@@ -1173,12 +1182,9 @@ namespace SailwindCoop.WorldServer
                 else
                 {
                     var guestSale = TakeGuestSale(rec, stateBubble);
-                    bool markedSale = dso.WalletTrade || guestSale != null;
-                    bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Tombstone &&
-                        (rec.Placement != ItemPlacementKind.Container || (markedSale && cartRoot != null));
                     var sale = sellable ? new TradeItem { Guest = guestSale,
                         SaleCartOwner = cartRoot?.CargoCarrierOwnerPlayerId ?? Guid.Empty } : null;
-                    if (sellable && markedSale) rec.BeforeSale = rec.Clone();
+                    if (salePreimage != null) rec.BeforeSale = salePreimage;
                     Database.ReleaseContents(rec);
                     rec.Placement = ItemPlacementKind.Tombstone;
                     rec.CargoCarrierOwnerPlayerId = Guid.Empty;

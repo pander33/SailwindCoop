@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using SailwindCoop.Net;
+using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
@@ -13,6 +14,103 @@ namespace SailwindCoop.WorldServer
         internal const string SidecarKey = "item:cargo_carrier_owner.v1";
         private const uint Magic = 0x314F4343u; // CCO1
         private const int RowBytes = 4 + 16;
+
+        // Only attached to the existing transient sale preimage, never journaled or
+        // written as a second item. A committed cut may restore the unpaid row after
+        // its original parent has disappeared or moved out of this private cart.
+        internal sealed class PrivateSaleReturn
+        {
+            internal readonly Guid Owner;
+            private readonly string _scene;
+            private readonly Vector3 _position;
+            private readonly Quaternion _rotation;
+
+            internal PrivateSaleReturn(Guid owner, string scene, Vector3 position, Quaternion rotation)
+            { Owner = owner; _scene = scene; _position = position; _rotation = rotation; }
+
+            internal void RestoreDirect(ItemRecord item, int day)
+            {
+                bool sameStay = WorldServerHost.CargoCarrierIndex(item) >= 0 &&
+                    item.CargoCarrierOwnerPlayerId == Owner && item.SceneKey == _scene;
+                item.Placement = ItemPlacementKind.WorldShore;
+                item.ParentItemId = 0;
+                item.VesselId = item.HolderPlayerId = Guid.Empty;
+                item.SlotKey = 0;
+                item.SceneKey = item.LastConfirmedSceneKey = _scene;
+                item.LocalPos = item.LastConfirmedPos = _position;
+                item.LocalRot = item.LastConfirmedRot = _rotation;
+                item.LastConfirmedKind = SupportAnchorKind.Shore;
+                item.LastConfirmedVesselId = Guid.Empty;
+                item.NativeSocket = NativeSocketKind.None;
+                item.NativeWall = default;
+                item.Nailed = false;
+                item.LastLoosePose = default;
+                item.CargoCarrierOwnerPlayerId = Owner;
+                // A former child is now an independent cart row. It was never
+                // charged as a separate stored item; do not inherit its parent's age.
+                if (!sameStay)
+                {
+                    item.DaysInStorage = 0;
+                    item.CargoStorageLastCountedDay = Math.Max(1, day);
+                    item.CargoStorageStayRevision = Math.Max(1u, item.ItemRevision);
+                }
+            }
+        }
+
+        internal static bool CapturePrivateSaleReturn(WorldDatabase db, ItemRecord cart, ItemRecord preimage)
+        {
+            preimage.SaleReturnCart = default;
+            if (cart == null || cart.CargoCarrierOwnerPlayerId == Guid.Empty) return true;
+            if (!db.Players.TryGetValue(cart.CargoCarrierOwnerPlayerId, out var owner) || owner == null ||
+                WorldServerHost.CargoCarrierIndex(cart) < 0 || !WorldServerHost.TryGetCargoCarrierShoreAnchor(cart, out var pos))
+                return false;
+            var rot = pos == cart.LocalPos ? cart.LocalRot : cart.LastConfirmedRot;
+            preimage.SaleReturnCart = new PrivateSaleReturn(cart.CargoCarrierOwnerPlayerId, cart.SceneKey, pos,
+                WorldPortCatalog.NormalizeOrIdentity(rot));
+            return true;
+        }
+
+        // A private preimage must not be fed to the generic public shore recovery.
+        // Use the original private native slot if its container chain is no longer
+        // valid. If that owner no longer exists, preserve the last valid checkpoint
+        // and refuse this cut instead of guessing whom the restored item belongs to.
+        internal static void RestorePrivateSaleCuts(WorldDatabase db, List<ItemRecord> restoredSales)
+        {
+            // Generic return support is already resolved. A restored private parent
+            // can still move to its own earlier cart, changing a child's effective
+            // custody. Each correction removes a parent link; a supported chain has
+            // at most eight records. Recheck before discarding any preimage anchor.
+            for (int pass = 0; pass < 8; pass++)
+            {
+                bool moved = false;
+                foreach (var restored in restoredSales)
+                {
+                    var anchor = restored.SaleReturnCart;
+                    if (anchor == null) continue;
+                    if (!db.Players.TryGetValue(anchor.Owner, out var owner) || owner == null)
+                        throw new InvalidDataException("Cannot checkpoint a private cart sale return whose original owner is unavailable.");
+                    if (PrivateSalePlacementValid(db, restored, anchor.Owner)) continue;
+                    anchor.RestoreDirect(restored, db.GameDay);
+                    moved = true;
+                }
+                if (!moved) break;
+            }
+            foreach (var restored in restoredSales)
+            {
+                var anchor = restored.SaleReturnCart;
+                if (anchor == null) continue;
+                if (!PrivateSalePlacementValid(db, restored, anchor.Owner))
+                    throw new InvalidDataException("Cannot checkpoint a private cart sale return with unresolved custody.");
+                restored.SaleReturnCart = default;
+            }
+        }
+
+        private static bool PrivateSalePlacementValid(WorldDatabase db, ItemRecord restored, Guid owner)
+        {
+            var cart = ResolveCartRoot(db, restored, out bool valid);
+            return valid && cart?.CargoCarrierOwnerPlayerId == owner && WorldServerHost.IsReasonablePos(restored.LocalPos) &&
+                WorldServerHost.TryGetCargoCarrierShoreAnchor(cart, out _);
+        }
 
         internal static ItemRecord ResolveCartRoot(WorldDatabase db, ItemRecord item)
             => ResolveCartRoot(db, item, out _);

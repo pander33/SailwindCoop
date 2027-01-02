@@ -103,6 +103,142 @@ internal static partial class Program
             Assert(host.TryCompleteTrade(owner, accepted, now, out bool applied, out _) && applied, "owner receipt replay");
         Assert(DurableMoney(host, owner.PlayerId) == balance + 5 && sold.BeforeSale == null && Spawns(sold) == 0,
             "one credit without a rollback");
+        var paidCut = host.CaptureVanillaExportSnapshot(false);
+        Assert(paidCut.Items[sold.ItemId].Placement == ItemPlacementKind.Tombstone && paidCut.Items[sold.ItemId].BeforeSale == null,
+            "paid sale is not resurrected by the committed export cut");
+    }
+
+    private static void TestPrivateCartSaleSnapshotRecovery(string root)
+    {
+        // 0 retains normal nesting; 1 loses the parent, 2 changes cart custody,
+        // 3 moves the former support to public shore. All begin as real marked sales.
+        foreach (int change in new[] { 0, 1, 2, 3 })
+        {
+            string name = "cart-return-cut-" + change;
+            using var w = new CartWorld(root, name);
+            var host = w.Host;
+            var db = host.Database;
+            Guid owner = w.M.PlayerId, neighbor = w.B.PlayerId;
+            var cart = w.Add(cart: owner);
+            var parent = w.Add(cart);
+            var item = w.Add(parent);
+            item.LocalPos = new Vector3(1, 2, 3); // container local, never a world shore pose
+            item.LastConfirmedPos = w.At + new Vector3(30, 0, 0);
+            var beforeId = item.ItemId;
+            ScopedSend(host, w.A.SessionId, new DespawnObjectMsg
+                { Kind = (byte)NetObjKind.Item, WalletTrade = true, InstanceId = (int)beforeId });
+            Assert(item.Placement == ItemPlacementKind.Tombstone && item.BeforeSale != null, "marked nested sale has server preimage");
+            if (change == 1) db.Items.Remove(parent.ItemId);
+            if (change == 2) cart.CargoCarrierOwnerPlayerId = neighbor;
+            if (change == 3) { cart.SceneKey = ""; cart.CargoCarrierOwnerPlayerId = Guid.Empty; }
+            if (change != 0)
+            {
+                typeof(WorldServerHost).GetMethod("SweepExpiredTradeEvidence", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(host, new object[] { long.MaxValue });
+                Assert(item.TombstoneReason == "TradeReturnPending" && item.BeforeSale != null,
+                    "live rollback remains pending on invalid original support");
+            }
+            void Check(WorldDatabase cut)
+            {
+                Assert(cut.Items.TryGetValue(beforeId, out var saved) && saved.Placement != ItemPlacementKind.Tombstone &&
+                    saved.BeforeSale == null && saved.Amount == item.BeforeSale.Amount && saved.Health == item.BeforeSale.Health,
+                    "committed cut restores exactly one unpaid sale item");
+                var actualRoot = CargoCarrierOwnership.ResolveCartRoot(cut, saved);
+                Assert(actualRoot != null && actualRoot.CargoCarrierOwnerPlayerId == owner &&
+                    WorldServerHost.CargoCarrierIndex(actualRoot) == 1 &&
+                    CargoCarrierOwnership.IsVisibleTo(cut, saved, owner) && !CargoCarrierOwnership.IsVisibleTo(cut, saved, neighbor),
+                    "committed cut retains original private owner and port even after support changes " + change);
+                if (change == 0) Assert(saved.ParentItemId == parent.ItemId, "valid original nesting remains unchanged");
+                else Assert(saved.ParentItemId == 0 && saved.Placement == ItemPlacementKind.WorldShore &&
+                    saved.LocalPos == w.At && saved.SceneKey == "inv:101", "unsafe support recovers only into the captured private cart");
+            }
+            // Actual Solo export capture, then owner-specific filtering of the same cut.
+            var export = host.CaptureVanillaExportSnapshot(shuttingDown: false);
+            Check(export);
+            Assert(OwnerExportView.Create(export, neighbor).LeftItems.Contains(beforeId), "another player's Solo view cannot export private return");
+            Assert(OwnerExportView.Create(export, owner).Database.Items.ContainsKey(beforeId), "owner's Solo view retains private return");
+            Assert(host.WriteEmbeddedCheckpoint() != null, "actual checkpoint captures committed return");
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(Path.Combine(root, name), out var reopened, out _, out _), "read current checkpoint");
+            Check(reopened);
+            Assert(ReferenceEquals(db.Items[beforeId], item) && item.BeforeSale != null, "export/checkpoint never mutates live speculative row");
+        }
+        // Missing original identity is not a license to invent a different owner or
+        // write a public return. Also prove that a new sale refuses an unproved anchor.
+        using (var w = new CartWorld(root, "cart-return-owner-lost"))
+        {
+            var host = w.Host; var db = host.Database;
+            Guid owner = w.M.PlayerId;
+            var cart = w.Add(cart: owner); var item = w.Add(cart);
+            var badAnchor = cart.Clone(); badAnchor.LocalPos = badAnchor.LastConfirmedPos = Vector3.zero;
+            Assert(!CargoCarrierOwnership.CapturePrivateSaleReturn(db, badAnchor, item.Clone()), "no invented return anchor");
+            ScopedSend(host, w.A.SessionId, new DespawnObjectMsg
+                { Kind = (byte)NetObjKind.Item, WalletTrade = true, InstanceId = (int)item.ItemId });
+            Assert(item.BeforeSale != null, "valid private preimage captured");
+            var recordedOwner = db.Players[owner];
+            db.Players.Remove(owner);
+            try
+            {
+                bool refused = false;
+                try { host.CaptureVanillaExportSnapshot(false); }
+                catch (InvalidDataException) { refused = true; }
+                Assert(refused && item.BeforeSale != null && item.Placement == ItemPlacementKind.Tombstone,
+                    "owner loss refuses the cut, keeping the live preimage for recovery");
+            }
+            finally { db.Players[owner] = recordedOwner; }
+        }
+    }
+
+    private static void TestPrivateCartSaleSnapshotOrderingAndPayment(string root)
+    {
+        foreach (bool changeOwner in new[] { false, true })
+        using (var w = new CartWorld(root, "cart-return-order-" + changeOwner))
+        {
+            var host = w.Host; var db = host.Database;
+            Guid first = w.M.PlayerId, second = w.B.PlayerId;
+            var cart = w.Add(cart: first);
+            // Deliberately allocate the child before its parent. A snapshot's
+            // dictionary order must not decide which private custody survives.
+            var child = w.Add(); var parent = w.Add(cart);
+            child.Placement = ItemPlacementKind.Container; child.ParentItemId = parent.ItemId;
+            void Mark(ItemRecord row) => ScopedSend(host, w.A.SessionId, new DespawnObjectMsg
+                { Kind = (byte)NetObjKind.Item, WalletTrade = true, InstanceId = (int)row.ItemId });
+            Mark(child);
+            if (changeOwner) cart.CargoCarrierOwnerPlayerId = second;
+            Mark(parent);
+            cart.CargoCarrierOwnerPlayerId = first;
+            Assert(child.BeforeSale != null && parent.BeforeSale != null, "both private sale preimages are pending");
+            var cut = host.CaptureVanillaExportSnapshot(false);
+            var savedChild = cut.Items[child.ItemId]; var savedParent = cut.Items[parent.ItemId];
+            Assert(CargoCarrierOwnership.ResolveCartRoot(cut, savedChild)?.CargoCarrierOwnerPlayerId == first &&
+                CargoCarrierOwnership.ResolveCartRoot(cut, savedParent)?.CargoCarrierOwnerPlayerId == (changeOwner ? second : first) &&
+                (changeOwner ? savedChild.ParentItemId == 0 && savedParent.ParentItemId == 0 :
+                    savedChild.ParentItemId == parent.ItemId && savedParent.ParentItemId == cart.ItemId),
+                "later recovery of the parent cannot expose the earlier child to another cart owner");
+        }
+        string name = "cart-return-paid-after-cut";
+        using (var w = new CartWorld(root, name))
+        {
+            var host = w.Host; var db = host.Database;
+            var owner = w.M; var row = w.Add(w.Add(cart: owner.PlayerId));
+            ScopedSend(host, w.A.SessionId, new DespawnObjectMsg
+                { Kind = (byte)NetObjKind.Item, WalletTrade = true, InstanceId = (int)row.ItemId });
+            Assert(row.BeforeSale != null, "private sale remains speculative before checkpoint");
+            Assert(host.WriteEmbeddedCheckpoint() != null, "checkpoint during speculative sale");
+            string dir = Path.Combine(root, name);
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(dir, out var saved, out _, out _) &&
+                saved.Items[row.ItemId].Placement != ItemPlacementKind.Tombstone,
+                "checkpoint restores the still-unpaid private item");
+            int balance = DurableMoney(host, owner.PlayerId);
+            var payment = new WalletDeltaMsg { Seq = 1, Sale = true, TradeId = Guid.NewGuid(),
+                TradeItems = new[] { row.ItemId }, Delta = new[] { 5, 0, 0, 0 } };
+            for (int retry = 0; retry < 2; retry++)
+                Assert(host.TryCompleteTrade(owner, payment, 1000, out bool applied, out _) && applied, "payment and retry after checkpoint");
+            Assert(DurableMoney(host, owner.PlayerId) == balance + 5, "only one payment");
+            var engine = new EconomyEngine(saved, new ReceiptCache(), false, true);
+            foreach (var record in WalJournal.ScanReadOnlyForTransfer(dir, saved.LastOperationId)) engine.ApplyWalReplay(record);
+            Assert(saved.Items[row.ItemId].Placement == ItemPlacementKind.Tombstone && saved.Items[row.ItemId].BeforeSale == null,
+                "later WAL payment removes the checkpoint's returned private item exactly once");
+        }
     }
 
     private static void TestLifecycleCartProjectionRoutes(string root)

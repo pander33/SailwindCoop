@@ -459,6 +459,8 @@ internal static partial class Program
         Test(nameof(TestFormerLeaderMemberCartDeposit), () => TestFormerLeaderMemberCartDeposit(tempRoot));
         Test(nameof(TestNestedCartMoveByStateAndSpawn), () => TestNestedCartMoveByStateAndSpawn(tempRoot));
         Test("Trade " + nameof(TestPrivateCartSaleRollbackAudience), () => TestPrivateCartSaleRollbackAudience(tempRoot));
+        Test("Trade " + nameof(TestPrivateCartSaleSnapshotRecovery), () => TestPrivateCartSaleSnapshotRecovery(tempRoot));
+        Test("Trade " + nameof(TestPrivateCartSaleSnapshotOrderingAndPayment), () => TestPrivateCartSaleSnapshotOrderingAndPayment(tempRoot));
         Test("Carrier cart " + nameof(TestManagedDepositEvictsManifestCopies), () => TestManagedDepositEvictsManifestCopies(tempRoot));
         Test("Vessel " + nameof(TestLifecycleCartProjectionRoutes), () => TestLifecycleCartProjectionRoutes(tempRoot));
         Test("Cart " + nameof(TestNestedCartResetAndAdminView), () => TestNestedCartResetAndAdminView(tempRoot));
@@ -718,6 +720,17 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--private-cart-return-only"))
+            {
+                Test(nameof(TestPrivateCartSaleRollbackAudience), () => TestPrivateCartSaleRollbackAudience(tempRoot));
+                Test(nameof(TestPrivateCartSaleSnapshotRecovery), () => TestPrivateCartSaleSnapshotRecovery(tempRoot));
+                Test(nameof(TestPrivateCartSaleSnapshotOrderingAndPayment), () => TestPrivateCartSaleSnapshotOrderingAndPayment(tempRoot));
+                Test("Ordinary sale return and late receipt", () => TestSaleReturnAndLateRejectedReceipt(tempRoot));
+                Test("Ordinary item trade survives WAL-only recovery", () => TestItemsSurviveCrash(tempRoot));
+                Test("Paid crew cart trade depositor survives WAL-only recovery", () => TestPaidCartTradeCrash(tempRoot, shared: true));
+                Console.WriteLine("WorldServer private cart return: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--playable-startup-only"))
             {
                 Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));

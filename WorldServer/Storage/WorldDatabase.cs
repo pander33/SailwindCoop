@@ -857,6 +857,7 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var restored in restoredSales)
                 {
+                    if (restored.SaleReturnCart != null) continue;
                     if (restored.ParentItemId != 0 &&
                         (!copy.Items.TryGetValue(restored.ParentItemId, out var parent) ||
                          parent == null || parent.Placement == ItemPlacementKind.Tombstone))
@@ -879,6 +880,9 @@ namespace SailwindCoop.WorldServer
                         copy.RestoreHandPlacement(restored);
                 }
             }
+
+            if (committedOnly && restoredSales != null)
+                CargoCarrierOwnership.RestorePrivateSaleCuts(copy, restoredSales);
 
             if (RequiresNativeLampSockets) copy.NativeLampSocketOwnership.Restore(copy.Items.Values);
             foreach (var kv in MushroomDoses) copy.MushroomDoses[kv.Key] = kv.Value;
