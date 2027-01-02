@@ -2,16 +2,16 @@
 
 ## Joining a Dedicated server
 
-Start with Sailwind **1.0.7** and matching SailwindCoop client and Dedicated server builds. The public release is **0.21.0**; the upcoming main-branch update requires matching development builds and is not included in that download. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+Start with Sailwind **1.0.7** and matching SailwindCoop client and Dedicated server builds. This document covers **0.22.0**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
 
 For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
 
-## Upcoming compatibility changes
+## Compatibility changes in 0.22.0
 
-These changes are in development builds, not the current 0.21.0 public download. They are not blanket certification of any mod or version. Keep matching mods and shared settings, and repeat in-game acceptance before relying on them across a whole world.
+These changes are not blanket certification of any mod or version. Keep matching mods and shared settings, and repeat in-game acceptance before relying on them across a whole world.
 
 - **Better Fishing (1.7.2):** improved fishing rod, bobber and line transitions between hands, belts, containers and the shared world, and lure changes now verify the exact held lure before swapping it. Existing crate-seal and live Dedicated acceptance caveats remain.
-- **Postal Expansion (1.1.3–1.1.9):** ordinary cargo and mail can use the normal mission acceptance path again, with improved crew mission-board updates and special-letter hand-ins. The existing same-mod and leader requirements remain.
+- **Postal Expansion (1.1.3–1.1.9):** ordinary cargo and mail can use the normal mission acceptance path again, with offers generated from the shared market rather than a crewmate's personal price knowledge, and improved crew mission-board updates and special-letter hand-ins. The existing same-mod and leader requirements remain.
 - **Sail Emblems, Sail Customization, Boat Colors, and Shipyard Expansion:** improved individual ship and sail appearance, including furled sails, rope materials and paint/refit pricing. Shipyard Expansion remains unstable; this is not complete shipyard compatibility.
 - **Item-content mods:** join now compares required item catalogs and can identify items registered by several mods sharing the native item component, including Better Fishing, Kemy's Furniture and Windicators. The new detection of item registration during scene loading still needs live acceptance. Unavailable saved items are retained pending a definitive catalog check rather than silently loaded as a different item. Continue using the same installed content, and keep a backup before changing item mods.
 

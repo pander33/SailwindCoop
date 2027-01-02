@@ -2,17 +2,24 @@
 
 All notable user-facing changes are documented in this file.
 
-## [Unreleased]
+## [0.22.0] - 2027-01-02
 
 - **Everyone must update:** use matching builds on the server, host and all clients.
-- **Personal port cargo carts:** each player gets their own storage at the cart. Items you take out can be shared again, and existing clearly owned cargo is moved into the owner's cart.
+- **Personal port cargo carts:** each player gets their own storage at the cart, even in a crew. Items you take out can be shared again; purchases and recovered sales keep the correct cart owner, and existing clearly owned cargo moves into its owner's cart.
 - **Night shops and returning treasures:** world owners can keep shops and shipyards open at night. Hidden, one-time world items can respawn after a configurable interval (100 in-game days by default).
 - **Sailing together:** improved deck cargo movement, anchor and winch behavior when several players share a boat, and smoother waves as groups of ships meet or separate.
-- **Ship appearance and prices:** improved synchronization of paint, dirt, sails and ropes on owned ships, including refits; shipyard paint and repair quotes use the correct prices and exchange rates.
+- **Ship appearance and prices:** improved synchronization of paint, dirt, sails and ropes on owned ships, including refits; improved shipyard paint and repair pricing, and recovery from interrupted loads with Shipyard Expansion.
 - **Fishing and navigation:** improved fishing rods, chip logs, floats and lines when players pick up, store or hand over these tools. More reliable lure changes with Better Fishing.
-- **Postal Expansion:** ordinary cargo and mail missions can be accepted again; crewmates' mission boards and special letter hand-ins are more consistent.
+- **Mission boards and Postal Expansion:** mission offers using the standard market now use shared world prices instead of an individual player's price reports. Improved mission acceptance, crew mission boards and special letter hand-ins.
 - **World items and mods:** improved item recognition when joining with several content mods, protection of unavailable saved items, and more reliable timing for collected items to return after saving, restarting or moving a world.
 - **Connection reliability:** more reliable transitions between groups of players, fewer lingering item copies and clearer information when connecting.
+- **Help and convenience:** view admin help replies in game, use improved admin boarding controls, and eat fully burnt food as in the original game.
+
+<!--full-->
+- **Faster server mod transfers:** larger mod collections can transfer in parallel, use less network traffic and reuse matching local files.
+<!--/full-->
+
+**Server operators:** back up your world before updating; keep the backup if you need to return to an earlier release.
 
 ## [0.21.0] - 2027-01-01
 
