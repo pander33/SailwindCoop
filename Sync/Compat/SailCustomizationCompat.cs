@@ -107,14 +107,15 @@ namespace SailwindCoop.Sync
         // Refresh/LateUpdate consumes repaint against its own source and writes Worn (the
         // stored unfurled material while furled). Never tint the vendor's baked canvas,
         // take ownership of its material, or create an emblem just to change a color.
-        internal static bool TryRecolorFurledEmblem(Sail sail, Material worn, Color color, out Material nextWorn)
+        internal static bool TryRecolorFurledEmblem(Sail sail, ReefEffectAnimUniversal reef, Material worn, Color color, out Material nextWorn)
         {
             nextWorn = worn;
             bool ownsWorn = false;
-            if (_colorSource?.FieldType != typeof(Material) || _baseColor?.FieldType != typeof(Color) ||
+            if (_of == null || _current == null || _paintCanvas == null ||
+                _colorSource?.FieldType != typeof(Material) || _baseColor?.FieldType != typeof(Color) ||
                 _repaint?.FieldType != typeof(bool) || _canvasMat?.FieldType != typeof(Material) ||
-                _canvasTwin?.FieldType != typeof(Material) || _isEmptyPaint == null || worn == null ||
-                worn == Refs.emptyMaterial) return false;
+                _canvasTwin?.FieldType != typeof(Material) || _isEmptyPaint == null ||
+                sail == null || worn == null || worn == Refs.emptyMaterial) return false;
             try
             {
                 var emblem = _of.Invoke(null, new object[] { sail, false }) as UnityEngine.Object;
@@ -124,15 +125,29 @@ namespace SailwindCoop.Sync
                 var twin = canvas != null ? _canvasTwin.GetValue(canvas) as Material : null;
                 var source = _colorSource.GetValue(emblem) as Material;
                 if (source == null || source == Refs.emptyMaterial || source == mat || source == twin) return false;
+                bool verifiedPair = mat == null && twin == null &&
+                    SailColorLifecyclePatches.IsVerifiedFurledSourcePair(sail, reef, source, worn);
                 // Verify the exact representation of this sail, not ownership of
                 // the base material: Refresh can copy a shared renderer reference into source.
-                ownsWorn = worn == source || worn == mat || worn == twin ||
-                    (mat != null && mat.mainTexture != null && worn.mainTexture == mat.mainTexture) ||
-                    (twin != null && twin.mainTexture != null && worn.mainTexture == twin.mainTexture);
+                var match = SailColorSourceOwnership.ClassifyFurledEmblemWorn(
+                    source, worn, mat, twin, Refs.emptyMaterial,
+                    worn.mainTexture, mat != null ? mat.mainTexture : null, twin != null ? twin.mainTexture : null,
+                    verifiedPair);
+                ownsWorn = match != FurledEmblemMatch.None;
                 if (!ownsWorn) return false;
-                if (source.HasProperty("_Color"))
+                if (match == FurledEmblemMatch.VerifiedFurledPair)
                 {
-                    var writable = SailColorLifecyclePatches.ResolvePrivateEmblemSource(sail, source, worn, out var projectedWorn);
+                    var writable = SailColorLifecyclePatches.ResolvePrivateEmblemSource(
+                        sail, source, worn, verifiedFurledPair: true, out var projectedWorn);
+                    if (writable != source) _colorSource.SetValue(emblem, writable);
+                    SailColorLifecyclePatches.InvalidateFurledSourcePair(sail, reef);
+                    nextWorn = projectedWorn;
+                    if (writable.HasProperty("_Color")) writable.color = color;
+                }
+                else if (source.HasProperty("_Color"))
+                {
+                    var writable = SailColorLifecyclePatches.ResolvePrivateEmblemSource(
+                        sail, source, worn, verifiedFurledPair: false, out var projectedWorn);
                     // The vendor retains this private base for TakeOff and later paint jobs.
                     // Never destroy or modify its prior foreign source. Reuse an already
                     // owned base on subsequent recolors; cleaning up the sail releases it.

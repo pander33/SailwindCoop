@@ -83,6 +83,8 @@ namespace SailwindCoop.Sync
                 prefix: Callback(nameof(PreChangeSailColor)), postfix: Callback(nameof(PostChangeSailColor))));
             hooks.Install(typeof(ReefEffectAnimUniversal), "Furl", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreFurl)), postfix: Callback(nameof(PostFurl))));
+            hooks.Install(typeof(ReefEffectAnimUniversal), "Unfurl", Type.EmptyTypes, m => harmony.Patch(m,
+                postfix: Callback(nameof(PostUnfurl))));
             PatchHealth.Report("Sail color lifecycle", hooks);
         }
 
@@ -102,17 +104,43 @@ namespace SailwindCoop.Sync
             return owner;
         }
 
-        internal static Material ResolvePrivateEmblemSource(Sail sail, Material source, Material worn, out Material nextWorn)
+        internal static bool IsVerifiedFurledSourcePair(Sail sail, ReefEffectAnimUniversal reef, Material source, Material worn)
+        {
+            if (sail == null || reef == null || source == null || worn == null) return false;
+            var owner = sail.GetComponent<SailMaterialOwner>();
+            if (owner == null) return false;
+            if (!ReadIsFurled(reef) || ReadUnfurledMaterial(reef) != worn)
+            {
+                owner.ClearFurledPair(reef);
+                return false;
+            }
+            return owner.MatchesFurledPair(reef, source, worn);
+        }
+
+        internal static void InvalidateFurledSourcePair(Sail sail, ReefEffectAnimUniversal reef = null)
+        {
+            if (sail == null) return;
+            var owner = sail.GetComponent<SailMaterialOwner>();
+            owner?.ClearFurledPair(reef);
+        }
+
+        internal static Material ResolvePrivateEmblemSource(
+            Sail sail, Material source, Material worn, bool verifiedFurledPair, out Material nextWorn)
         {
             var owner = EnsureOwner(sail);
-            return SailColorSourceOwnership.ResolveWritable(source, worn, owner.Owns(source), owner.Copy, out nextWorn);
+            return SailColorSourceOwnership.ResolveEmblemWritable(
+                source, worn, owner.Owns(source), verifiedFurledPair, owner.Owns(worn), owner.Copy, out nextWorn);
         }
         // Observe native allocations against the exact renderer before the call. A name
         // ending in "(Instance)" alone does not prove that the material belongs to this sail.
-        private static void TrackNativeInstance(Sail sail, Material before, Material after)
+        private static bool TrackNativeInstance(Sail sail, Material before, Material after)
         {
-            if (sail == null || before == null || after == null || before == after || after == Refs.emptyMaterial) return;
-            if (after.name == before.name + " (Instance)") EnsureOwner(sail)?.Track(after);
+            if (sail == null || before == null || after == null || before == after || after == Refs.emptyMaterial) return false;
+            if (after.name != before.name + " (Instance)") return false;
+            var owner = EnsureOwner(sail);
+            if (owner == null) return false;
+            owner.Track(after);
+            return owner.Owns(after);
         }
         private static bool PreChangeSailColor(Sail __instance, int newColor, out ColorMaterials __state)
         {
@@ -124,7 +152,11 @@ namespace SailwindCoop.Sync
                 var clothR = GetClothRenderer(__instance);
                 __state.Cloth = clothR != null ? clothR.sharedMaterial : null;
                 __state.Furled = reef != null && reef.furledSail != null ? reef.furledSail.sharedMaterial : null;
-                if (reef == null || !ReadIsFurled(reef)) return true;
+                if (reef == null || !ReadIsFurled(reef))
+                {
+                    InvalidateFurledSourcePair(__instance, reef);
+                    return true;
+                }
 
                 var colors = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.sailColors : null;
                 if (colors == null || newColor < 0 || newColor >= colors.Length) return true;
@@ -147,11 +179,12 @@ namespace SailwindCoop.Sync
                 var unfurledMat = ReadUnfurledMaterial(reef);
                 // PaintedCanvas already bakes the base color. Let its exact owner repaint,
                 // never tint or clone the composited material stored by the reef.
-                if (SailCustomizationCompat.TryRecolorFurledEmblem(__instance, unfurledMat, targetColor, out var nextWorn))
+                if (SailCustomizationCompat.TryRecolorFurledEmblem(__instance, reef, unfurledMat, targetColor, out var nextWorn))
                 {
                     if (nextWorn != unfurledMat)
                     {
                         WriteUnfurledMaterial(reef, nextWorn);
+                        owner?.ClearFurledPair(reef);
                         if (clothR != null && clothR.sharedMaterial == unfurledMat) clothR.sharedMaterial = nextWorn;
                     }
                     return false;
@@ -165,6 +198,7 @@ namespace SailwindCoop.Sync
                         // Clone once so we never mutate a shared prefab or third-party asset.
                         unfurledMat = new Material(unfurledMat);
                         WriteUnfurledMaterial(reef, unfurledMat);
+                        owner?.ClearFurledPair(reef);
                         owner?.Track(unfurledMat);
                     }
 
@@ -206,8 +240,13 @@ namespace SailwindCoop.Sync
             try
             {
                 var clothR = GetClothRenderer(__instance);
-                if (clothR != null) TrackNativeInstance(__instance, __state.Cloth, clothR.sharedMaterial);
                 var reef = __instance.GetComponent<ReefEffectAnimUniversal>();
+                if (clothR != null)
+                {
+                    var afterCloth = clothR.sharedMaterial;
+                    if (afterCloth != __state.Cloth) InvalidateFurledSourcePair(__instance, reef);
+                    TrackNativeInstance(__instance, __state.Cloth, afterCloth);
+                }
                 if (reef != null && reef.furledSail != null)
                     TrackNativeInstance(__instance, __state.Furled, reef.furledSail.sharedMaterial);
             }
@@ -219,7 +258,10 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
-                var cloth = GetClothRenderer(ReadSail(__instance));
+                if (__instance == null) return;
+                var sail = ReadSail(__instance) ?? __instance.GetComponent<Sail>();
+                InvalidateFurledSourcePair(sail, __instance);
+                var cloth = GetClothRenderer(sail);
                 if (cloth != null) __state = cloth.sharedMaterial;
             }
             catch (Exception e) { Report(e); }
@@ -232,7 +274,21 @@ namespace SailwindCoop.Sync
             {
                 var sail = ReadSail(__instance);
                 if (sail == null) sail = __instance.GetComponent<Sail>();
-                TrackNativeInstance(sail, __state, ReadUnfurledMaterial(__instance));
+                InvalidateFurledSourcePair(sail, __instance);
+                var after = ReadUnfurledMaterial(__instance);
+                if (TrackNativeInstance(sail, __state, after) && ReadIsFurled(__instance))
+                    EnsureOwner(sail)?.RecordFurledPair(__instance, __state, after);
+            }
+            catch (Exception e) { Report(e); }
+        }
+
+        private static void PostUnfurl(ReefEffectAnimUniversal __instance)
+        {
+            if (__instance == null) return;
+            try
+            {
+                var sail = ReadSail(__instance) ?? __instance.GetComponent<Sail>();
+                InvalidateFurledSourcePair(sail, __instance);
             }
             catch (Exception e) { Report(e); }
         }
@@ -261,6 +317,8 @@ namespace SailwindCoop.Sync
         internal sealed class SailMaterialOwner : MonoBehaviour
         {
             private readonly HashSet<Material> _owned = new HashSet<Material>();
+            private readonly FurledMaterialPair<ReefEffectAnimUniversal, Material> _furledPair =
+                new FurledMaterialPair<ReefEffectAnimUniversal, Material>();
             private bool _released;
 
             internal bool Owns(Material material) => !_released && material != null && _owned.Contains(material);
@@ -269,6 +327,28 @@ namespace SailwindCoop.Sync
             {
                 if (_released || material == null || material == Refs.emptyMaterial) return;
                 _owned.Add(material);
+            }
+
+            internal void RecordFurledPair(ReefEffectAnimUniversal reef, Material before, Material after)
+            {
+                if (_released || reef == null || before == null || after == null)
+                {
+                    _furledPair.Clear();
+                    return;
+                }
+                _furledPair.Record(reef, before, after, Owns(after), Refs.emptyMaterial);
+            }
+
+            internal bool MatchesFurledPair(ReefEffectAnimUniversal reef, Material source, Material worn)
+            {
+                if (_released || reef == null || source == null || worn == null) return false;
+                return _furledPair.Matches(reef, source, worn, Owns(worn), Refs.emptyMaterial, m => m != null);
+            }
+
+            internal void ClearFurledPair(ReefEffectAnimUniversal reef = null)
+            {
+                if (reef == null) _furledPair.Clear();
+                else _furledPair.ClearForReef(reef);
             }
 
             internal Material Copy(Material source)
@@ -290,7 +370,11 @@ namespace SailwindCoop.Sync
                             Destroy(mat);
                 }
                 catch (Exception e) { Report(e); }
-                finally { _owned.Clear(); }
+                finally
+                {
+                    _furledPair.Clear();
+                    _owned.Clear();
+                }
             }
         }
     }

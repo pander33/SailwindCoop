@@ -3,12 +3,14 @@ using System.Linq;
 using System.Collections.Generic;
 using SailwindCoop.Sync;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 internal static class BoatMaterialLifecycleTests
 {
     internal static void Run(Action<string, Action> test)
     {
         test(nameof(TestWinchFallbackCycle), TestWinchFallbackCycle);
+        test(nameof(TestFurledEmblemSourcePair), TestFurledEmblemSourcePair);
         test("Boat material lifecycle: sail color respects foreign canvas ownership", () =>
         {
             using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
@@ -119,7 +121,204 @@ internal static class BoatMaterialLifecycleTests
         }
     }
 
-    private sealed class TestMaterial { internal int Color; internal bool SupportsUv; }
+    private static void TestFurledEmblemSourcePair()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var patches = plugin.MainModule.Types.Single(t => t.Name == "SailColorLifecyclePatches");
+            var ownerType = patches.NestedTypes.Single(t => t.Name == "SailMaterialOwner");
+            var preFurl = patches.Methods.Single(m => m.Name == "PreFurl");
+            var postFurl = patches.Methods.Single(m => m.Name == "PostFurl");
+            var postUnfurl = patches.Methods.Single(m => m.Name == "PostUnfurl");
+            var preColor = patches.Methods.Single(m => m.Name == "PreChangeSailColor");
+            var postColor = patches.Methods.Single(m => m.Name == "PostChangeSailColor");
+            var strip = patches.Methods.Single(m => m.Name == "StripInheritedUnder");
+            var release = ownerType.Methods.Single(m => m.Name == "Release");
+            var isVerified = patches.Methods.Single(m => m.Name == "IsVerifiedFurledSourcePair");
+
+            Require(Calls(preFurl, "InvalidateFurledSourcePair") &&
+                Calls(postFurl, "InvalidateFurledSourcePair") && Calls(postFurl, "RecordFurledPair"),
+                "Furl hooks must invalidate previous pair and record only the verified before/after pair");
+            Require(Calls(postUnfurl, "InvalidateFurledSourcePair") && !Calls(postUnfurl, "set_color"),
+                "PostUnfurl must clear the furled pair without retinting");
+            Require(Calls(preColor, "InvalidateFurledSourcePair") && Calls(preColor, "ClearFurledPair") &&
+                Calls(postColor, "InvalidateFurledSourcePair"),
+                "material changes must invalidate any stored furled pair");
+            Require(Calls(release, "Clear") && Calls(strip, "Release"),
+                "release and clone strip must invalidate any stored furled pair");
+            Require(Calls(isVerified, "ReadIsFurled") && Calls(isVerified, "ReadUnfurledMaterial") &&
+                Calls(isVerified, "MatchesFurledPair"),
+                "verified pair lookup must check live reef state and exact owner pair");
+
+            var compat = plugin.MainModule.Types.Single(t => t.Name == "SailCustomizationCompat");
+            var init = compat.Methods.Single(m => m.Name == "Init");
+            var repaint = compat.Methods.Single(m => m.Name == "TryRecolorFurledEmblem");
+            Require(init.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "Version"),
+                "SailCustomizationCompat.Init must preserve 1.2.2 version qualification for unknown-version fallback");
+            Require(Calls(repaint, "IsVerifiedFurledSourcePair") &&
+                Calls(repaint, "ClassifyFurledEmblemWorn") &&
+                Calls(repaint, "ResolvePrivateEmblemSource") &&
+                Calls(repaint, "InvalidateFurledSourcePair") &&
+                Calls(repaint, "Warn") &&
+                !Calls(repaint, "set_sharedMaterial") &&
+                repaint.Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch),
+                "TryRecolorFurledEmblem must gate on verified furled pair, invalidate after rebind, isolate exceptions, and never replace sharedMaterial");
+        }
+
+        var placeholder = new TestMaterial { Name = "EmptyMaterial", Color = 0 };
+        var shared = new TestMaterial { Name = "SailCloth", Color = 3 };
+        var furledClone = new TestMaterial { Name = "SailCloth (Instance)", Color = 3 };
+        var foreignSameName = new TestMaterial { Name = "SailCloth (Instance)", Color = 4 };
+        var otherMat = new TestMaterial { Name = "OtherCloth", Color = 2 };
+        var bakedMat = new TestMaterial { Name = "BakedEmblem", Color = 1, Texture = new object() };
+        var bakedTwin = new TestMaterial { Name = "BakedTwin", Color = 1, Texture = new object() };
+        var reefA = new object();
+        var reefB = new object();
+
+        var owned = new HashSet<TestMaterial> { furledClone };
+        var pair = new FurledMaterialPair<object, TestMaterial>();
+
+        // Placeholder is never recorded.
+        pair.Record(reefA, placeholder, furledClone, ownsAfter: true, placeholder);
+        Require(!pair.HasPair, "placeholder before material must not be recorded");
+        pair.Record(reefA, shared, placeholder, ownsAfter: true, placeholder);
+        Require(!pair.HasPair, "placeholder after material must not be recorded");
+        pair.Record(reefA, shared, shared, ownsAfter: true, placeholder);
+        Require(!pair.HasPair, "identical before/after material must not be recorded as a clone pair");
+        pair.Record(reefA, shared, foreignSameName, ownsAfter: false, placeholder);
+        Require(!pair.HasPair, "unowned material must not be recorded");
+
+        // Record genuine Furl pair for (sail, reefA): shared -> furledClone.
+        pair.Record(reefA, shared, furledClone, ownsAfter: owned.Contains(furledClone), placeholder);
+        Require(pair.HasPair, "verified private furled pair must be recorded");
+        Require(pair.Matches(reefA, shared, furledClone, owned.Contains(furledClone), placeholder, m => m.Alive),
+            "exact (reef, source, worn) pair must match while alive and owned");
+        Require(!pair.Matches(reefB, shared, furledClone, owned.Contains(furledClone), placeholder, m => m.Alive),
+            "different reef must not match");
+        Require(!pair.Matches(reefA, shared, foreignSameName, ownsWorn: false, placeholder, m => m.Alive),
+            "foreign same-named (Instance) material must not match");
+        owned.Add(foreignSameName);
+        Require(!pair.Matches(reefA, shared, foreignSameName, ownsWorn: true, placeholder, m => m.Alive),
+            "even an owned material with the same (Instance) name must not match if it was not the Furl pair");
+        owned.Remove(foreignSameName);
+
+        // Dead worn or dead source must be rejected.
+        furledClone.Alive = false;
+        Require(!pair.Matches(reefA, shared, furledClone, owned.Contains(furledClone), placeholder, m => m.Alive),
+            "destroyed worn material must not match");
+        furledClone.Alive = true;
+        shared.Alive = false;
+        Require(!pair.Matches(reefA, shared, furledClone, owned.Contains(furledClone), placeholder, m => m.Alive),
+            "destroyed source material must not match");
+        shared.Alive = true;
+
+        // Classify & recolor with Mat == null && Twin == null -> VerifiedFurledPair binds source = worn, no copy, shared untouched.
+        int copies = 0;
+        TestMaterial Copy(TestMaterial m)
+        {
+            copies++;
+            var c = new TestMaterial { Name = m.Name + " (Copy)", Color = m.Color };
+            owned.Add(c);
+            return c;
+        }
+        bool verified = pair.Matches(reefA, shared, furledClone, owned.Contains(furledClone), placeholder, m => m.Alive);
+        var match = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            shared, furledClone, mat: null, twin: null, placeholder,
+            furledClone.Texture, null, null, verified);
+        Require(match == FurledEmblemMatch.VerifiedFurledPair, "unbaked emblem with verified Furl pair must classify as VerifiedFurledPair");
+
+        var writable = SailColorSourceOwnership.ResolveEmblemWritable(
+            shared, furledClone, ownsSource: owned.Contains(shared), verifiedFurledPair: true,
+            ownsWorn: owned.Contains(furledClone), Copy, out var nextWorn);
+        Require(writable == furledClone && nextWorn == furledClone && copies == 0,
+            "verified furled pair must rebind source directly to private worn without extra copy");
+        writable.Color = 7;
+        pair.ClearForReef(reefA);
+        Require(shared.Color == 3 && furledClone.Color == 7 && !pair.HasPair,
+            "shared source must remain untouched and consumed pair must be invalidated");
+
+        // Subsequent recolor now has source == worn == furledClone -> DirectOrBaked, still 0 copies.
+        var secondMatch = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            furledClone, furledClone, mat: null, twin: null, placeholder,
+            furledClone.Texture, null, null, verifiedFurledPair: false);
+        Require(secondMatch == FurledEmblemMatch.DirectOrBaked, "rebound source matches directly on subsequent recolors");
+        var secondWritable = SailColorSourceOwnership.ResolveEmblemWritable(
+            furledClone, furledClone, ownsSource: owned.Contains(furledClone), verifiedFurledPair: false,
+            ownsWorn: owned.Contains(furledClone), Copy, out var secondNextWorn);
+        Require(secondWritable == furledClone && secondNextWorn == furledClone && copies == 0,
+            "subsequent recolor reuses private worn with zero copies");
+
+        // When Mat or Twin is non-null, VerifiedFurledPair is forbidden; baked canvas is never tinted or replaced.
+        pair.Record(reefA, shared, furledClone, ownsAfter: true, placeholder);
+        var withMat = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            shared, furledClone, mat: bakedMat, twin: null, placeholder,
+            furledClone.Texture, bakedMat.Texture, null, verifiedFurledPair: true);
+        Require(withMat == FurledEmblemMatch.None, "non-null Mat must block furled pair fallback");
+        var withTwin = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            shared, furledClone, mat: null, twin: bakedTwin, placeholder,
+            furledClone.Texture, null, bakedTwin.Texture, verifiedFurledPair: true);
+        Require(withTwin == FurledEmblemMatch.None, "non-null Twin must block furled pair fallback");
+        var bakedMatch = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            shared, bakedMat, mat: bakedMat, twin: null, placeholder,
+            bakedMat.Texture, bakedMat.Texture, null, verifiedFurledPair: true);
+        Require(bakedMatch == FurledEmblemMatch.DirectOrBaked, "baked Mat still classifies as DirectOrBaked");
+        var bakedWritable = SailColorSourceOwnership.ResolveEmblemWritable(
+            shared, bakedMat, ownsSource: false, verifiedFurledPair: false, ownsWorn: false, Copy, out var bakedNextWorn);
+        bakedWritable.Color = 9;
+        Require(bakedNextWorn == bakedMat && bakedMat.Color == 1 && shared.Color == 3 && copies == 1,
+            "baked canvas must remain installed and untinted while source is copied privately");
+
+        // Placeholder worn or source is always rejected.
+        Require(SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            shared, placeholder, null, null, placeholder, null, null, null, true) == FurledEmblemMatch.None,
+            "placeholder worn must be rejected");
+        Require(SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+            placeholder, furledClone, null, null, placeholder, null, null, null, true) == FurledEmblemMatch.None,
+            "placeholder source must be rejected");
+
+        // Invalidation on re-furl, unfurl/material change, clone strip, and release.
+        pair.Record(reefA, shared, furledClone, ownsAfter: true, placeholder);
+        pair.Record(reefA, otherMat, otherMat, ownsAfter: true, placeholder); // re-furl without new clone
+        Require(!pair.HasPair, "re-furl without allocation must clear previous pair");
+        pair.Record(reefA, shared, furledClone, ownsAfter: true, placeholder);
+        pair.ClearForReef(reefB);
+        Require(pair.HasPair, "clearing another reef must not disturb reefA");
+        pair.ClearForReef(reefA);
+        Require(!pair.HasPair, "unfurl/material change on reefA must clear pair");
+        pair.Record(reefA, shared, furledClone, ownsAfter: true, placeholder);
+        pair.Clear(); // clone strip / release
+        Require(!pair.HasPair, "release/clone strip must clear pair");
+
+        // Exception isolation: fault after recognition returns true (suppresses fallback tinting); fault before returns false.
+        bool RunIsolated(bool throwBeforeRecognize, bool throwAfterRecognize)
+        {
+            bool ownsWorn = false;
+            try
+            {
+                if (throwBeforeRecognize) throw new InvalidOperationException("before");
+                var m = SailColorSourceOwnership.ClassifyFurledEmblemWorn<TestMaterial, object>(
+                    shared, furledClone, null, null, placeholder, null, null, null, verifiedFurledPair: true);
+                ownsWorn = m != FurledEmblemMatch.None;
+                if (!ownsWorn) return false;
+                if (throwAfterRecognize) throw new InvalidOperationException("after");
+                return true;
+            }
+            catch { return ownsWorn; }
+        }
+        Require(!RunIsolated(throwBeforeRecognize: true, throwAfterRecognize: false),
+            "exception before recognition must allow fallback");
+        Require(RunIsolated(throwBeforeRecognize: false, throwAfterRecognize: true),
+            "exception after recognition must return true to protect recognized emblem state");
+    }
+
+    private sealed class TestMaterial
+    {
+        internal string Name;
+        internal int Color;
+        internal bool SupportsUv;
+        internal bool Alive = true;
+        internal object Texture;
+    }
     private sealed class TestSail
     {
         internal TestMaterial Source, Worn;
