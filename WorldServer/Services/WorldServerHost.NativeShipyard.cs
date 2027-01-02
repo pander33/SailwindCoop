@@ -209,13 +209,32 @@ namespace SailwindCoop.WorldServer
             return IsFinite(dx) && IsFinite(dz) && dx * dx + dz * dz <= NativeShipyard104.PortRadius * NativeShipyard104.PortRadius;
         }
 
+        private bool TryGetShipyardCurrencyRate(int region, out double rate)
+        {
+            rate = 0;
+            if (region < 0) return false;
+            if (ModCompat != null && ModCompat.TryGetNativeShelfRate(region, out float liveRate))
+            {
+                rate = liveRate;
+                return true;
+            }
+            if (ModCompat != null && ModCompat.BlocksNativeShipyardRateFallback)
+                return false;
+            if (Database.CurrencyRates?.Rates != null && region < Database.CurrencyRates.Rates.Length)
+            {
+                rate = Database.CurrencyRates.Rates[region];
+                return true;
+            }
+            return false;
+        }
+
         private bool TryPrepareShipyardTerms(WorldClientSession session, ShipyardOrderWire.Order request,
             out EconomyEngine.NativeShipyardTerms terms)
         {
             terms = null;
             if (!TryGetShipyardSite(session, request, out var actor, out var vessel, out var port) ||
-                Database.CurrencyRates?.Rates == null || port.Region >= Database.CurrencyRates.Rates.Length ||
-                !NativeShipyard104.TryPrice(vessel, request, Database.CurrencyRates.Rates[port.Region], out int price))
+                !TryGetShipyardCurrencyRate(port.Region, out double rate) ||
+                !NativeShipyard104.TryPrice(vessel, request, rate, out int price))
                 return false;
             Economy.ResolveActiveWallet(actor, out var treasury);
             terms = new EconomyEngine.NativeShipyardTerms
@@ -263,5 +282,12 @@ namespace SailwindCoop.WorldServer
 
         private void SendShipyardReply(WorldClientSession session, ShipyardOrderWire.Reply reply) =>
             _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, ShipyardOrderWire.Pack(reply));
+    }
+
+    public sealed partial class ServerModCompatCoordinator
+    {
+        internal bool BlocksNativeShipyardRateFallback =>
+            _hasMarket || _eoFleetInvalid || _eoFleet != null || _marketContinuation != null ||
+            CargoPriceGridActive || RequiresEconomyOverhaulAdapter(_config);
     }
 }

@@ -193,5 +193,71 @@ internal static class ShipyardRefitProofTests
             assert(Array.IndexOf(replace,"StageTargetParts")>=0 && Array.IndexOf(replace,"StageTargetParts")<Array.IndexOf(replace,"ApplyConfiguration"),"missing reversible pre-detach staging");
             assert(Calls("BeforeCancel").Contains("PrepareCancelData") && Calls("PrepareCancelData").Contains("Restore"),"native cancel still loads preview metadata");
         });
+        test("Shipyard refit proof: UpdateOrder reads live hull colors for pricing while preserving SE modData restore", () =>
+        {
+            Program.WithRuntimeAssembly(dll =>
+            {
+                var syncType = dll.GetType("SailwindCoop.Sync.ShipyardSync", true);
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                var begin = syncType.GetMethod("BeginOrderUpdate", flags);
+                var end = syncType.GetMethod("EndOrderUpdate", flags);
+                var isUpdating = syncType.GetMethod("IsUpdatingOrderFor", flags);
+                var customType = isUpdating.GetParameters()[0].ParameterType;
+                var sync = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(syncType);
+                var a = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(customType);
+                var b = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(customType);
+                bool Updating(object target) => (bool)isUpdating.Invoke(sync, new[] { target });
+                bool Begin(object target, out object prev)
+                {
+                    var args = new[] { target, null };
+                    bool active = (bool)begin.Invoke(sync, args);
+                    prev = args[1];
+                    return active;
+                }
+                void End(object prev) => end.Invoke(sync, new[] { prev });
+
+                assert(!Updating(null) && !Updating(a), "order update scope must be inactive by default");
+                assert(!Begin(null, out var prevNull) && prevNull == null && !Updating(a), "null target must not activate order update scope");
+                assert(Begin(a, out var prev1) && prev1 == null && Updating(a) && !Updating(b), "order update scope must apply only to the exact edited hull");
+                assert(Begin(b, out var prev2) && ReferenceEquals(prev2, a) && Updating(b) && !Updating(a), "nested order update must switch to the inner target and save the outer one");
+                End(prev2);
+                assert(Updating(a) && !Updating(b), "ending inner order update must restore the outer target");
+                End(prev1);
+                assert(!Updating(a) && !Updating(b), "ending outer order update must clear the scope");
+                End(null);
+                assert(!Updating(a) && !Updating(b), "extra EndOrderUpdate must not underflow depth");
+            });
+
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var patches = dll.MainModule.Types.Single(t => t.Name == "ShipyardRefitPatches");
+            var apply = patches.Methods.Single(m => m.Name == "Apply");
+            var applyStrings = apply.Body.Instructions.Select(i => i.Operand as string).Where(s => s != null).ToArray();
+            var updatePatchLambda = patches.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .Single(m => m.Body.Instructions.Any(i => i.Operand as string == "PreUpdateOrder"));
+            var lambdaIns = updatePatchLambda.Body.Instructions.ToArray();
+            int preIdx = Array.FindIndex(lambdaIns, i => i.Operand as string == "PreUpdateOrder");
+            int endIdx = Array.FindIndex(lambdaIns, i => i.Operand as string == "EndUpdateOrder");
+            int patchIdx = Array.FindIndex(lambdaIns, i => i.Operand is MethodReference mr && mr.Name == "Patch");
+            int nullsBetween = preIdx >= 0 && endIdx > preIdx
+                ? lambdaIns.Skip(preIdx).Take(endIdx - preIdx).Count(i => i.OpCode.Name == "ldnull") : 0;
+            assert(applyStrings.Contains("UpdateOrder") && preIdx >= 0 && endIdx > preIdx && patchIdx > endIdx && nullsBetween >= 2,
+                "Shipyard.UpdateOrder(bool) must be patched with prefix and finalizer (not postfix)");
+
+            var patchMethods = patches.Methods.Concat(patches.NestedTypes.SelectMany(t => t.Methods)).Where(m => m.HasBody).ToArray();
+            string[] AllPatchCalls = patchMethods.SelectMany(m => m.Body.Instructions).Select(i => (i.Operand as MethodReference)?.Name).Where(n => n != null).ToArray();
+            assert(AllPatchCalls.Contains("BeginOrderUpdate") && AllPatchCalls.Contains("EndOrderUpdate"),
+                "ShipyardRefitPatches must bracket UpdateOrder with BeginOrderUpdate and EndOrderUpdate");
+
+            var sync = dll.MainModule.Types.Single(t => t.Name == "ShipyardSync");
+            string[] Calls(string n) => sync.Methods.Single(m => m.Name == n).Body.Instructions.Select(i => (i.Operand as MethodReference)?.Name).Where(x => x != null).ToArray();
+            string[] WrittenFields(string n) => sync.Methods.Single(m => m.Name == n).Body.Instructions
+                .Where(i => i.OpCode.Name == "stfld").Select(i => (i.Operand as FieldReference)?.Name).Where(x => x != null).ToArray();
+            assert(Calls("SavedPreview").Contains("IsUpdatingOrderFor"),
+                "SavedPreview must bypass committed snapshot during UpdateOrder so vanilla computes paint prices");
+            assert(!Calls("AfterData").Contains("IsUpdatingOrderFor") && Calls("AfterData").Contains("Restore"),
+                "AfterData must still restore Shipyard Expansion modData after UpdateOrder reads live GetData");
+            assert(WrittenFields("Clear").Contains("_orderUpdateTarget") && WrittenFields("Clear").Contains("_orderUpdateDepth"),
+                "Clear must reset order update tracking state");
+        });
     }
 }

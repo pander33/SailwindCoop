@@ -30,6 +30,11 @@ namespace SailwindCoop.Sync
                 finally { if (ShipyardSync.Instance != null) ShipyardSync.Instance.Confirming = PreviousConfirming; Scope.Dispose(); _order = Previous; }
             }
         }
+        private struct OrderUpdateState
+        {
+            internal bool Active;
+            internal SaveableBoatCustomization PreviousTarget;
+        }
         private static Order _order;
         internal static bool RecordCleaning(int scene, int surface)
         {
@@ -61,6 +66,8 @@ namespace SailwindCoop.Sync
                 prefix: Hook(nameof(PreOrder), Priority.First), postfix: Hook(nameof(EndOrder), Priority.Last), finalizer: Hook(nameof(EndFault), Priority.Last)));
             hooks.Install(typeof(ShipyardSailInstaller), "InstallSails", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreInstall))));
             hooks.Install(typeof(Shipyard), "ResetOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreResetOrder))));
+            hooks.Install(typeof(Shipyard), "UpdateOrder", new[] { typeof(bool) }, m => harmony.Patch(m,
+                prefix: Hook(nameof(PreUpdateOrder), Priority.First), finalizer: Hook(nameof(EndUpdateOrder), Priority.Last)));
             hooks.Install(typeof(SaveableBoatCustomization), "GetData", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreData)),
                 postfix: Hook(nameof(PostData), Priority.Last)));
             hooks.Install(typeof(Sail), "FixedUpdate", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreSail)), postfix: Hook(nameof(PostSail))));
@@ -231,6 +238,34 @@ namespace SailwindCoop.Sync
         private static void EndFault(Order __state, Exception __exception) => PatchGuard.Run(() => {
             if (__state != null) { __state.Fault = __exception != null; __state.Dispose(); }
         }, Report);
+        private static bool PreUpdateOrder(Shipyard __instance, out OrderUpdateState __state)
+        {
+            var state = default(OrderUpdateState);
+            PatchGuard.Run(() =>
+            {
+                var sync = ShipyardSync.Instance;
+                var boat = __instance != null ? __instance.GetCurrentBoat() : null;
+                SaveableBoatCustomization custom = null;
+                if (boat != null)
+                {
+                    custom = boat.GetComponent<SaveableBoatCustomization>();
+                    if (custom == null) custom = boat.GetComponentInParent<SaveableBoatCustomization>();
+                    if (custom == null) custom = boat.GetComponentInChildren<SaveableBoatCustomization>(true);
+                }
+                if (sync != null && custom != null && sync.BeginOrderUpdate(custom, out var previous))
+                {
+                    state.Active = true;
+                    state.PreviousTarget = previous;
+                }
+            }, Report);
+            __state = state;
+            return true;
+        }
+        private static void EndUpdateOrder(OrderUpdateState __state)
+        {
+            if (!__state.Active) return;
+            PatchGuard.Run(() => ShipyardSync.Instance?.EndOrderUpdate(__state.PreviousTarget), Report);
+        }
         private static bool PreData(SaveableBoatCustomization __instance, ref SaveBoatCustomizationData __result)
         {
             SaveBoatCustomizationData data = null;

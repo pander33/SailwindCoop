@@ -18,6 +18,8 @@ internal static partial class Program
             () => TestNativeShipyardIngress(root));
         Test("1.0.4 shipyard pending quote survives a shared-wallet recovery and server drain without charging",
             () => TestNativeShipyardIngress(root, shared: true));
+        Test("1.0.4 native shipyard quote uses live vanilla FX rates when present and falls back otherwise",
+            () => TestNativeShipyardLiveMarketRate(root));
         Test("Scoped shipyard pays once and keeps the exact moving vessel lease through paint", () => TestNativeShipyardScopedLease(root));
         Test("Shipyard WAL-only replay and uncertain append keep wallet, paint and repair atomic",
             () => TestNativeShipyardWal(root));
@@ -247,6 +249,98 @@ internal static partial class Program
         });
         Assert(vessel.Generation == gen + 1 && vessel.HullColors[1] == 0,
             "legacy leader refit cannot bypass authoritatively paid checkout in strict mode");
+    }
+
+    private static void TestNativeShipyardLiveMarketRate(string root)
+    {
+        string world = Path.Combine(root, "native-shipyard-live-fx-" + Guid.NewGuid().ToString("N"));
+        var cfg = new ServerConfig { WorldId = "native-shipyard-live-fx", UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, AtomicNativeShipyard = true };
+        var wire = new CapturingTransport();
+        using var host = new WorldServerHost(world, wire, cfg);
+        host.Tick(50);
+        Assert(WorldPortCatalog.TryGetPort(0, out var port) && port.Region == 0, "Al'Ankh native port known");
+        var atPier = new Vector3(port.X, 0, port.Z);
+        var vessel = host.Database.AddStarterVessel(20, atPier);
+        vessel.PrefabIndex = 20;
+        var id = IdentityCrypto.GenerateIdentity();
+        var actor = host.Database.GetOrCreatePlayer(id.PlayerId, "Painter", "");
+        var crew = host.Database.Crews[actor.CrewId];
+        actor.Currencies[0] = 2000;
+        actor.HasCompletedInitialSpawn = true;
+        actor.SupportKind = SupportAnchorKind.Shore;
+        actor.SupportPos = atPier;
+        vessel.OwnerCrewId = actor.CrewId;
+        vessel.OriginalOwnerPlayerId = actor.PlayerId;
+        vessel.PrivateControls = false;
+        if (!crew.OwnedVesselIds.Contains(vessel.VesselId)) crew.OwnedVesselIds.Add(vessel.VesselId);
+
+        ScopedHello(host, cfg, wire, 72, id, HelloExtClientFeatures.AtomicNativeShipyardV1, requiresScope: false, "1.0.4");
+        Assert(host.Sessions.TryGetBySessionId(72, out var session), "client session ready");
+        session.Stage = PeerJoinStage.Playing;
+        session.Routing.RealPos = atPier;
+        host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+        Assert(session.Routing.BubbleId != 0 && vessel.AssignedBubbleId == session.Routing.BubbleId, "client shares scope with vessel");
+
+        ShipyardOrderWire.Order MakeQuote() => new ShipyardOrderWire.Order
+        {
+            Epoch = host.Database.WorldEpoch, Id = Guid.NewGuid(), Step = ShipyardOrderStep.Quote,
+            Boat = vessel.BoatIndex, Generation = vessel.Generation, Colors = new[] { -1, 0, -1, -1, -1 },
+        };
+        ShipyardOrderWire.Reply Last(Guid reqId) => wire.Sent.Where(p => p.SessionId == 72).Select(p => p.Msg)
+            .OfType<WorldAdminEnvelopeMsg>().Select(m => ShipyardOrderWire.TryReply(m, out var reply) ? reply : null)
+            .Last(x => x != null && x.Id == reqId);
+        void Send(ShipyardOrderWire.Order order) => ScopedSend(host, 72, ShipyardOrderWire.Pack(order), PeerExt.MarketChannel);
+
+        // Before ModCompat receives a live vanilla market snapshot, fallback uses Database.CurrencyRates (1.0 -> 637).
+        var fallbackOrder = MakeQuote();
+        Send(fallbackOrder);
+        var fallbackReply = Last(fallbackOrder.Id);
+        Assert(fallbackReply.Result == ShipyardOrderResult.Quote && fallbackReply.Cost == 637,
+            "without live vanilla market snapshot, shipyard quote falls back to Database.CurrencyRates");
+
+        // Publish live vanilla market FX rates (0.25 for Al'Ankh instead of stub 1.0).
+        var marketSender = new ModCompatSenderContext
+        { SessionId = 72, NetId = session.NetId, IsPlaying = true, IsBubbleLeader = true };
+        host.ModCompat.SetPrimaryEconomyLeader(session.NetId);
+        var baseline = new EconomyStateMsg
+        {
+            VanillaStock = true, HasFx = true, FxDay = 12,
+            Rates = new[] { 0.25d, 1.5d, 0.5d, 0.005d },
+            Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 10f } } },
+        };
+        var marketWriter = new NetDataWriter();
+        baseline.Serialize(marketWriter);
+        Assert(host.ModCompat.HandleModMessage(baseline.Type, marketWriter.CopyData(), marketSender, wire, new[] { marketSender }),
+            "live vanilla market snapshot accepted");
+
+        var liveOrder = MakeQuote();
+        Assert(NativeShipyard104.TryPrice(vessel, liveOrder, 0.25f, out int expectedLiveCost) && expectedLiveCost == 160,
+            "Sanbuq fee + slot 1 paint at 0.25 FX rate = 160");
+        Send(liveOrder);
+        var liveReply = Last(liveOrder.Id);
+        Assert(liveReply.Result == ShipyardOrderResult.Quote && liveReply.Cost == expectedLiveCost,
+            "live vanilla market FX rate overrides Database.CurrencyRates stub in shipyard quotes");
+
+        liveOrder.Step = ShipyardOrderStep.Confirm;
+        liveOrder.Ticket = liveReply.Ticket;
+        Send(liveOrder);
+        var committed = Last(liveOrder.Id);
+        Assert(committed.Result == ShipyardOrderResult.Committed && committed.Cost == expectedLiveCost &&
+            actor.Currencies[0] == 2000 - expectedLiveCost && vessel.HullColors[1] == 0,
+            "confirmed shipyard order charges the live FX quote once and applies hull paint");
+
+        // When ModCompat has market state or an incompatible market mode, fail closed instead of falling back to stubs.
+        host.ModCompat.CargoPriceGridActive = true;
+        var blockedOrder = new ShipyardOrderWire.Order
+        {
+            Epoch = host.Database.WorldEpoch, Id = Guid.NewGuid(), Step = ShipyardOrderStep.Quote,
+            Boat = vessel.BoatIndex, Generation = vessel.Generation, Colors = new[] { -1, 1, -1, -1, -1 },
+        };
+        Send(blockedOrder);
+        Assert(Last(blockedOrder.Id).Result == ShipyardOrderResult.Refused,
+            "incompatible market state fails closed instead of falling back to Database.CurrencyRates stubs");
+        host.ModCompat.CargoPriceGridActive = false;
     }
 
     private static void TestNativeShipyardScopedLease(string root)

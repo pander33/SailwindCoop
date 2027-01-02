@@ -68,6 +68,8 @@ namespace SailwindCoop.Sync
         private static readonly System.Reflection.MethodInfo LoadBoatColors = BoatColorsType != null
             ? AccessTools.Method(BoatColorsType, "LoadColors", new[] { typeof(int[]) }) : null;
         internal bool ReadingActual, Confirming;
+        private SaveableBoatCustomization _orderUpdateTarget;
+        private int _orderUpdateDepth;
         public Action<ushort> RebuildHull;
         public Action<MsgType, INetMessage, NetPeer> Dispatch;
         private bool Connected => SessionGateway.IsConnected();
@@ -294,16 +296,32 @@ namespace SailwindCoop.Sync
                 sailColor = s.Color, scaleY = s.ScaleY, scaleZ = s.ScaleZ });
             return data;
         }
+        internal bool BeginOrderUpdate(SaveableBoatCustomization target, out SaveableBoatCustomization previous)
+        {
+            previous = _orderUpdateTarget;
+            if (ReferenceEquals(target, null)) return false;
+            _orderUpdateTarget = target;
+            _orderUpdateDepth++;
+            return true;
+        }
+        internal void EndOrderUpdate(SaveableBoatCustomization previous)
+        {
+            if (_orderUpdateDepth > 0) _orderUpdateDepth--;
+            _orderUpdateTarget = _orderUpdateDepth > 0 ? previous : null;
+        }
+        internal bool IsUpdatingOrderFor(SaveableBoatCustomization target) =>
+            _orderUpdateDepth > 0 && !ReferenceEquals(target, null) && ReferenceEquals(target, _orderUpdateTarget);
         internal bool SavedPreview(SaveableBoatCustomization target, out SaveBoatCustomizationData data)
         {
-            data = null; if (!RefitWorldReady || ReadingActual || Confirming || target == null) return false;
+            data = null; if (!RefitWorldReady || ReadingActual || Confirming || target == null || IsUpdatingOrderFor(target)) return false;
             ushort id = ResolveHull(target.transform);
             if (!_hulls.TryGetValue(id, out var hull) || !hull.Editing || hull.Committed == null) return false;
             data = Data(hull.Committed); return true;
         }
-        /// <summary>After <c>GetData</c> returned the committed configuration of a boat being edited
-        /// (<see cref="SavedPreview"/>), SE's own <c>GetData</c> postfix has written the preview's sail
-        /// data into its saved entry; put the committed entry back.</summary>
+        /// <summary>After <c>GetData</c> ran on a boat being edited (whether <see cref="SavedPreview"/>
+        /// returned the committed snapshot or <c>Shipyard.UpdateOrder</c> read live preview colors),
+        /// SE's own <c>GetData</c> postfix has written the preview's sail data into its saved entry;
+        /// put the committed entry back.</summary>
         internal void AfterData(SaveableBoatCustomization target)
         {
             if (!RefitWorldReady || ReadingActual || Confirming || target == null) return;
@@ -1501,7 +1519,7 @@ namespace SailwindCoop.Sync
             foreach (var hull in _hulls.Values) Thaw(hull);
             _hulls.Clear(); _waiting.Clear(); _refitWaiting.Clear(); _pendingRefitStates.Clear();
             _embedded.Clear(); _refits.Clear(); _nextRefit = 0;
-            ReadingActual = Confirming = false; BoatGenerationBook.Session.Clear();
+            ReadingActual = Confirming = false; _orderUpdateTarget = null; _orderUpdateDepth = 0; BoatGenerationBook.Session.Clear();
         }
         private static int _faultWarnings;
         internal static void Report(string stage, Exception error)
