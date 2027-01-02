@@ -15,17 +15,26 @@ namespace SailwindCoop.Sync
             internal string Component, Name, Owner, OwnerName;
         }
 
-        internal static string Owner(string registered, IEnumerable<string> components, IEnumerable<string> patches)
+        internal static string Owner(string registered, IEnumerable<string> components, IEnumerable<string> patches, string observed = null)
         {
             if (!string.IsNullOrWhiteSpace(registered)) return registered.Trim();
-            foreach (var source in new[] { components, patches })
+            var componentOwner = SingleOwner(components);
+            if (!string.IsNullOrEmpty(componentOwner)) return componentOwner;
+            if (!string.IsNullOrWhiteSpace(observed))
             {
-                var candidates = (source ?? Array.Empty<string>()).Where(g => !string.IsNullOrWhiteSpace(g))
-                    .Select(g => g.Trim()).Where(g => !string.Equals(g, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-                if (candidates.Length != 0) return candidates.Length == 1 ? candidates[0] : "";
+                string trimmed = observed.Trim();
+                if (!string.Equals(trimmed, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
+                    return trimmed;
             }
-            return "";
+            return SingleOwner(patches);
+        }
+
+        private static string SingleOwner(IEnumerable<string> source)
+        {
+            var candidates = (source ?? Array.Empty<string>()).Where(g => !string.IsNullOrWhiteSpace(g))
+                .Select(g => g.Trim()).Where(g => !string.Equals(g, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+            return candidates.Length == 1 ? candidates[0] : "";
         }
 
         private static string Label(string s)

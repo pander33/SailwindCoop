@@ -13,6 +13,11 @@ internal static partial class Program
         Assert(PrefabInventoryBuilder.Owner(null, components, patches) == "radio", "specific assembly wins over helper");
         Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), patches) == "patch", "unique patch owner");
         Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), new[] { "p", "q" }) == "", "ambiguous patch remains unknown");
+        Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), new[] { "com.raddude.betterfishing", "com.kemy.kemyfurniture" }, "com.raddude.betterfishing") == "com.raddude.betterfishing",
+            "observed patch writer resolves plain ShipItem slot under multiple patchers");
+        Assert(PrefabInventoryBuilder.Owner("registered", components, new[] { "p", "q" }, "observed") == "registered", "registry still wins over observed");
+        Assert(PrefabInventoryBuilder.Owner("", components, new[] { "p", "q" }, "observed") == "radio", "specific component assembly wins over observed");
+        Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), patches, "com.app24.sailwindmoddinghelper") == "patch", "helper observed owner ignored");
         Assert(PrefabInventoryBuilder.Owner(null, null, new[] { null, " radio ", "Radio" }) == "radio" &&
             PrefabInventoryBuilder.Owner(null, null, null) == "", "missing metadata and padded plugin IDs");
         var rows = new[] {

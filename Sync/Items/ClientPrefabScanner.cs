@@ -37,17 +37,30 @@ namespace SailwindCoop.Sync
         internal static bool Ready => SharedPrefabRegistry.IsReady(PrefabsDirectory.instance) &&
             PrefabsDirectory.instance.directory.Length > 1;
 
+        internal static string ResolvePatchOwner(HarmonyLib.Patch patch)
+        {
+            if (patch == null) return "";
+            var asmOwners = PluginOwners(new[] { patch.PatchMethod?.DeclaringType?.Assembly })
+                .Where(g => !string.Equals(g, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+            string owner = patch.owner;
+            bool validOwner = !string.IsNullOrEmpty(owner) &&
+                !string.Equals(owner, DedicatedModCapabilities.CoopPluginGuid, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(owner, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase) &&
+                Chainloader.PluginInfos.TryGetValue(owner, out var info) && info != null;
+            if (asmOwners.Length == 1) return asmOwners[0];
+            if (validOwner) return owner;
+            return "";
+        }
+
         private static string[] PatchOwners()
         {
             // Harmony IDs are not necessarily plugin GUIDs. Resolve patch assemblies too,
             // leaving an ambiguous fallback unattributed instead of blaming a random plugin.
             try
             {
-                var start = PrefabsDirectoryPatches.StartPatches().Where(p => p != null).ToArray();
-                return start.Select(p => p.owner).Where(g => !string.IsNullOrEmpty(g) &&
-                    !string.Equals(g, DedicatedModCapabilities.CoopPluginGuid, StringComparison.OrdinalIgnoreCase) &&
-                    Chainloader.PluginInfos.TryGetValue(g, out var info) && info != null)
-                    .Concat(PluginOwners(start.Select(p => p.PatchMethod?.DeclaringType?.Assembly))).ToArray();
+                return PrefabsDirectoryPatches.DirectoryPatches().Where(p => p != null)
+                    .Select(ResolvePatchOwner).Where(g => !string.IsNullOrEmpty(g)).ToArray();
             }
             catch (Exception ex)
             {
@@ -69,9 +82,12 @@ namespace SailwindCoop.Sync
                 var item = prefab.GetComponent<ShipItem>();
                 var saved = prefab.GetComponent<SaveablePrefab>();
                 if (item == null || saved == null) continue;
-                string owner = PrefabInventoryBuilder.Owner(SharedPrefabRegistry.BoundOwner(id, prefab),
+                string owner = PrefabInventoryBuilder.Owner(
+                    SharedPrefabRegistry.BoundOwner(id, prefab),
                     PluginOwners(prefab.GetComponentsInChildren<Component>(true)
-                        .Where(c => c != null).Select(c => c.GetType().Assembly)), patches);
+                        .Where(c => c != null).Select(c => c.GetType().Assembly)),
+                    patches,
+                    PrefabsDirectoryPatches.ObservedOwner(id, prefab));
                 rows.Add(new PrefabInventoryBuilder.Row
                 {
                     Slot = id, SavedId = saved.prefabIndex, Component = item.GetType().FullName,
