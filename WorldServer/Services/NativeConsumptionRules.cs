@@ -86,6 +86,8 @@ namespace SailwindCoop.WorldServer
             [369] = new FoodRecipe(5.25f, 0.94f, 0f, 0f),
         };
 
+        private const float MaxCookAmount = 2.2f; // CookableFood.Cook clamps burnt food item.amount at 2.2f.
+
         private static readonly HashSet<int> Bottles = new HashSet<int>
         { 10, 11, 12, 13, 40, 55, 56, 57, 58, 59, 70, 100, 101, 102, 103, 206, 228 };
 
@@ -133,7 +135,7 @@ namespace SailwindCoop.WorldServer
             if ((request.Kind == NativeEatDrinkKind.StrangeMushroom && source.PrefabIndex == 48 ||
                  request.Kind == NativeEatDrinkKind.Eat && source.PrefabIndex != 48) && TryFood(source.PrefabIndex, out var food))
             {
-                if (!Finite(source.Amount) || source.Amount < 0f || source.Amount > 2f)
+                if (!Finite(source.Amount) || source.Amount < 0f || source.Amount > MaxCookAmount)
                     return Fail(out refusalReason, FormattableString.Invariant($"invalid-cook-amount({source.Amount})"));
                 if (!Finite(source.ExtraValues[2]) || !Finite(source.ExtraValues[3]))
                     return Fail(out refusalReason, "invalid-food-extras");

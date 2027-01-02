@@ -162,6 +162,17 @@ internal static partial class Program
         Assert(!NativeConsumptionRules.TrySettle(decoded, actor, staleRev, out _, out _, out string revReason) &&
             revReason == "rev-mismatch(srv=9,req=1)",
             "TrySettle reports exact revision mismatch reason");
+        var burnt = HeldConsume(10128, 46, actor, 2.2f, 2f);
+        Assert(NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, burnt), actor, burnt,
+                out var burntGone, out var afterBurnt, out string burntReason) &&
+            burntReason == null && burntGone.Placement == ItemPlacementKind.Tombstone && burntGone.Health == 0f &&
+            afterBurnt.Food == NativeConsumeBefore.Food && afterBurnt.Water == NativeConsumeBefore.Water &&
+            afterBurnt.Protein == NativeConsumeBefore.Protein && afterBurnt.Vitamins == NativeConsumeBefore.Vitamins,
+            "fully burnt food at vanilla CookableFood 2.2 clamp is edible with zero nutritional gain");
+        var overCook = HeldConsume(10130, 46, actor, 2.21f, 2f);
+        Assert(!NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, overCook), actor, overCook, out _, out _, out string overReason) &&
+            overReason == "invalid-cook-amount(2.21)",
+            "TrySettle still rejects cook amounts above vanilla 2.2 clamp");
         var badCook = HeldConsume(10129, 41, actor, 2.5f, 3f);
         Assert(!NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, badCook), actor, badCook, out _, out _, out string cookReason) &&
             cookReason == "invalid-cook-amount(2.5)",
