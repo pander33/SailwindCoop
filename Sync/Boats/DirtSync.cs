@@ -458,10 +458,20 @@ namespace SailwindCoop.Sync
                     if (_byTarget.TryGetValue(c, out var surface))
                     {
                         _byTarget.Remove(c);
-                        if (_surfaces.TryGetValue(surface.Key, out var current) && ReferenceEquals(current, surface))
-                            _surfaces.Remove(surface.Key);
-                        _incoming.Remove(surface.Key);
-                        _pendingRefitCleans.Remove(surface.Key);
+                        if (_surfaces.TryGetValue(surface.Key, out var current))
+                        {
+                            if (ReferenceEquals(current, surface))
+                            {
+                                _surfaces.Remove(surface.Key);
+                                _incoming.Remove(surface.Key);
+                                _pendingRefitCleans.Remove(surface.Key);
+                            }
+                        }
+                        else
+                        {
+                            _incoming.Remove(surface.Key);
+                            _pendingRefitCleans.Remove(surface.Key);
+                        }
                     }
                 }
             }

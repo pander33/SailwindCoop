@@ -77,7 +77,11 @@ namespace SailwindCoop.Sync
         {
             if (body == null) return;
             foreach (var existing in body.GetComponents<BoatCloneDirt>())
-                if (existing != null) DestroyImmediate(existing);
+                if (existing != null)
+                {
+                    existing.Release();
+                    DestroyImmediate(existing);
+                }
         }
 
         // Detach copied references to the template's live dirt textures while preserving
@@ -138,6 +142,10 @@ namespace SailwindCoop.Sync
                 preservedExtraSlots = new Material[shared.Length - 1];
                 Array.Copy(shared, 1, preservedExtraSlots, 0, shared.Length - 1);
             }
+
+            // If this cleanable was already isolated on an earlier Start(), keep its owned
+            // dirt texture intact while still preserving extra slots against Renderer.materials.
+            if (_ownedCleanables.Contains(cleanable)) return;
 
             // Instantiate once here so vanilla CleanableObject.Start() reuses this exact
             // material instance, with mainTexture detached without destroying the template's.
@@ -241,6 +249,10 @@ namespace SailwindCoop.Sync
                     mat.mainTexture = null;
                 }
 
+                var ownedSaveables = new HashSet<SaveableObject>();
+                var rootSaveable = GetComponent<SaveableObject>();
+                if (rootSaveable != null) ownedSaveables.Add(rootSaveable);
+
                 for (int i = 0; i < _ownedCleanables.Count; i++)
                 {
                     var c = _ownedCleanables[i];
@@ -248,13 +260,13 @@ namespace SailwindCoop.Sync
                     var dm = ReadDirtMaterial(c);
                     if (dm != null && _ownedMaterials.Contains(dm))
                         WriteDirtMaterial(c, null);
+                    var ownerSo = ReadSaveable(c);
+                    if (ownerSo != null) ownedSaveables.Add(ownerSo);
                 }
 
                 bool hasOwned = _ownedCleanables.Count > 0 || _ownedMaterials.Count > 0;
-                var saveables = GetComponentsInChildren<SaveableObject>(true);
-                for (int i = 0; i < saveables.Length; i++)
+                foreach (var so in ownedSaveables)
                 {
-                    var so = saveables[i];
                     if (so == null) continue;
                     if (hasOwned && so.extraTexture != null && !protectedTextures.Contains(so.extraTexture))
                         texturesToDestroy.Add(so.extraTexture);

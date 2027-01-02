@@ -16,7 +16,8 @@ namespace SailwindCoop.Sync
     {
         private static readonly int MainTexStId = Shader.PropertyToID("_MainTex_ST");
         private static readonly MaterialPropertyBlock ScratchBlock = new MaterialPropertyBlock();
-        private static readonly HashSet<int> OverriddenRenderers = new HashSet<int>();
+        private static readonly Dictionary<int, LineRenderer> OverriddenRenderers = new Dictionary<int, LineRenderer>();
+        private static bool _usedVanillaWinchFallback;
 
         private static readonly AccessTools.FieldRef<GPButtonRopeWinch, LineRenderer> WinchRopeEffectRef =
             InitFieldRef<GPButtonRopeWinch, LineRenderer>("ropeEffect");
@@ -101,7 +102,7 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(GPButtonRopeWinch), "AttachToController", new[] { typeof(RopeController) }, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreWinchAttachToController))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "Awake", Type.EmptyTypes, m => harmony.Patch(m,
-                prefix: Callback(nameof(PreAdjusterAwake)), postfix: Callback(nameof(PostAdjusterAwake))));
+                prefix: Callback(nameof(PreAdjusterAwake)), finalizer: Callback(nameof(EndAdjusterAwake))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "OnPickup", Type.EmptyTypes, m => harmony.Patch(m,
                 postfix: Callback(nameof(PostAdjusterOnPickup))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "Update", Type.EmptyTypes, m => harmony.Patch(m,
@@ -130,18 +131,28 @@ namespace SailwindCoop.Sync
                 if (active)
                 {
                     var mat = lr.sharedMaterial;
-                    if (mat == null || !mat.HasProperty(MainTexStId)) return true;
+                    if (mat == null || !mat.HasProperty(MainTexStId))
+                    {
+                        _usedVanillaWinchFallback = true;
+                        return true;
+                    }
 
                     Vector4 st = mat.GetVector(MainTexStId);
                     st.z = __instance.rope.currentLength * 10f;
                     ScratchBlock.Clear();
+                    lr.GetPropertyBlock(ScratchBlock);
                     ScratchBlock.SetVector(MainTexStId, st);
                     lr.SetPropertyBlock(ScratchBlock);
-                    OverriddenRenderers.Add(id);
+                    OverriddenRenderers[id] = lr;
                 }
                 else if (OverriddenRenderers.Remove(id))
                 {
                     lr.SetPropertyBlock(null);
+                }
+                else if (_usedVanillaWinchFallback)
+                {
+                    var mat = lr.sharedMaterial;
+                    if (mat == null || !mat.HasProperty(MainTexStId)) return true;
                 }
                 return false;
             }
@@ -175,12 +186,12 @@ namespace SailwindCoop.Sync
 
         // MooringRopeLengthAdjuster.Awake unconditionally runs `pullMaterial = new Material(defaultMaterial)`
         // on every spawned boat clone. Keep the single existing pullMaterial (distinct from defaultMaterial)
-        // and destroy the redundant newly allocated material immediately.
-        private static void PostAdjusterAwake(AdjusterAwakeState __state)
+        // and destroy the redundant newly allocated material immediately, even if Awake throws later.
+        private static Exception EndAdjusterAwake(Exception __exception, AdjusterAwakeState __state)
         {
             try
             {
-                if (__state.SavedPull == null || AdjusterPullMatField == null) return;
+                if (__state.SavedPull == null || AdjusterPullMatField == null) return __exception;
                 var currentPull = AdjusterPullMatField.GetValue(null) as Material;
                 if (currentPull != null && currentPull != __state.SavedPull)
                 {
@@ -192,6 +203,7 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Report(e); }
+            return __exception;
         }
 
         // Keep both local and remote adjusters on the shared defaultMaterial instead of static pullMaterial.
@@ -233,11 +245,12 @@ namespace SailwindCoop.Sync
                         num * -0.002f + __instance.mooringRope.currentRopeLengthSquared * 15f,
                         0f);
                     ScratchBlock.Clear();
+                    lr.GetPropertyBlock(ScratchBlock);
                     ScratchBlock.SetVector(MainTexStId, st);
                     lr.SetPropertyBlock(ScratchBlock);
-                    OverriddenRenderers.Add(id);
+                    OverriddenRenderers[id] = lr;
                 }
-                else if (OverriddenRenderers.Contains(id) && !ReadAdjusterReturning(__instance))
+                else if (OverriddenRenderers.ContainsKey(id) && !ReadAdjusterReturning(__instance))
                 {
                     OverriddenRenderers.Remove(id);
                     lr.SetPropertyBlock(null);
@@ -260,6 +273,16 @@ namespace SailwindCoop.Sync
                 if (lr != null) ClearRendererOverride(lr);
         }
 
-        internal static void Clear() => OverriddenRenderers.Clear();
+        internal static void Clear()
+        {
+            _usedVanillaWinchFallback = false;
+            if (OverriddenRenderers.Count == 0) return;
+            foreach (var lr in OverriddenRenderers.Values)
+            {
+                try { if (lr != null) lr.SetPropertyBlock(null); }
+                catch (Exception e) { Report(e); }
+            }
+            OverriddenRenderers.Clear();
+        }
     }
 }

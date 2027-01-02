@@ -37,7 +37,9 @@ namespace SailwindCoop.Sync
                 prefix: Callback(nameof(PreStroke)), postfix: Callback(nameof(PostStroke))));
             hooks.Install(typeof(MasterPainter), "ApplyCoat", new[] { typeof(CleanableObject), typeof(Texture), typeof(float) }, m => harmony.Patch(m, prefix: Callback(nameof(PreCoat))));
             hooks.Install(typeof(CleanableObject), "Start", Type.EmptyTypes, m => harmony.Patch(m,
-                prefix: Callback(nameof(PreCleanableStart)), postfix: Callback(nameof(PostCleanableStart))));
+                prefix: Callback(nameof(PreCleanableStart)), finalizer: Callback(nameof(EndCleanableStart))));
+            hooks.Install(typeof(BoatCustomColors), "ApplyMaterial", new[] { typeof(MeshRenderer), typeof(Material) }, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreApplyColorMaterial))));
             hooks.Install(typeof(CleanableObject), "ApplyNewDirtTexture", new[] { typeof(Texture) }, m => harmony.Patch(m, postfix: Callback(nameof(PostTexture))));
             hooks.Install(typeof(CleanableObject), "CleanFully", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreClean))));
             PatchHealth.Report("Dirt textures", hooks);
@@ -166,11 +168,43 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Report(e); }
         }
-        private static void PostCleanableStart(CleanableObject __instance, CleanableStartState __state)
+        private static Exception EndCleanableStart(CleanableObject __instance, Exception __exception, CleanableStartState __state)
         {
-            if (__state.Owner == null || __instance == null) return;
-            try { __state.Owner.FinishAfterCleanableStart(__instance, __state.PreservedExtraSlots); }
-            catch (Exception e) { Report(e); }
+            if (__state.Owner != null && __instance != null)
+            {
+                try { __state.Owner.FinishAfterCleanableStart(__instance, __state.PreservedExtraSlots); }
+                catch (Exception e) { Report(e); }
+            }
+            return __exception;
+        }
+        // Vanilla BoatCustomColors.ApplyMaterial reads renderer.materials on 2-slot hull meshes,
+        // leaking a throwaway slot-1 Material copy on every repaint and instantiating slot-0 dirt
+        // materials prematurely (including on inactive BoatPartOptions that never run Start()).
+        private static bool PreApplyColorMaterial(MeshRenderer renderer, Material mat)
+        {
+            try
+            {
+                if (renderer == null) return false;
+                var slots = renderer.sharedMaterials;
+                if (slots == null || slots.Length == 0) return false;
+                if (slots.Length <= 1)
+                {
+                    if (renderer.sharedMaterial != mat)
+                        renderer.sharedMaterial = mat;
+                    return false;
+                }
+                if (slots[1] != mat)
+                {
+                    slots[1] = mat;
+                    renderer.sharedMaterials = slots;
+                }
+                return false;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return true;
+            }
         }
         private static void PostTexture(CleanableObject __instance) => PatchGuard.Run(() => DirtSync.Instance?.TextureChanged(__instance), Report);
         private static bool PreClean(CleanableObject __instance) => PatchGuard.Prefix(() => !(DirtSync.Instance?.CleanFully(__instance) ?? false), Report);

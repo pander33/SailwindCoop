@@ -34,6 +34,10 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo SailClothField =
             typeof(Sail).GetField("cloth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
+        private static PrefabsDirectory _cachedDirectory;
+        private static int _cachedSailCount;
+        private static readonly HashSet<Material> PrefabSharedMaterials = new HashSet<Material>();
+
         private static Renderer GetClothRenderer(Sail sail)
         {
             var cloth = sail != null ? SailClothField?.GetValue(sail) as Component : null;
@@ -94,32 +98,58 @@ namespace SailwindCoop.Sync
             try { Plugin.Logger?.LogWarning("[SailColorLifecycle] " + error.Message); } catch { }
         }
 
-        private static Material GetPrefabClothSharedMaterial(Sail sail)
+        private static void RefreshPrefabMaterialCache()
         {
-            var prefabs = PrefabsDirectory.instance?.sails;
-            if (sail == null || prefabs == null || sail.prefabIndex < 0 || sail.prefabIndex >= prefabs.Length)
-                return null;
-            var prefab = prefabs[sail.prefabIndex];
-            var prefabSail = prefab != null ? prefab.GetComponent<Sail>() : null;
-            var renderer = GetClothRenderer(prefabSail);
-            return renderer != null ? renderer.sharedMaterial : null;
+            var directory = PrefabsDirectory.instance;
+            var prefabs = directory != null ? directory.sails : null;
+            int count = prefabs != null ? prefabs.Length : 0;
+            if (ReferenceEquals(_cachedDirectory, directory) && _cachedSailCount == count && directory != null)
+                return;
+
+            PrefabSharedMaterials.Clear();
+            _cachedDirectory = directory;
+            _cachedSailCount = count;
+            if (prefabs == null) return;
+
+            for (int i = 0; i < prefabs.Length; i++)
+            {
+                var prefab = prefabs[i];
+                if (prefab == null) continue;
+                var prefabSail = prefab.GetComponent<Sail>();
+                var clothR = GetClothRenderer(prefabSail);
+                if (clothR != null && clothR.sharedMaterial != null)
+                    PrefabSharedMaterials.Add(clothR.sharedMaterial);
+                var prefabReef = prefab.GetComponent<ReefEffectAnimUniversal>();
+                if (prefabReef != null && prefabReef.furledSail != null && prefabReef.furledSail.sharedMaterial != null)
+                    PrefabSharedMaterials.Add(prefabReef.furledSail.sharedMaterial);
+            }
         }
 
-        private static Material GetPrefabFurledSharedMaterial(Sail sail)
+        // Never mutate or destroy a shared prefab asset, even when prefabIndex is unset or modded.
+        private static bool IsSharedOrForeignAsset(SailMaterialOwner owner, Material material)
         {
-            var prefabs = PrefabsDirectory.instance?.sails;
-            if (sail == null || prefabs == null || sail.prefabIndex < 0 || sail.prefabIndex >= prefabs.Length)
-                return null;
-            var prefab = prefabs[sail.prefabIndex];
-            var prefabReef = prefab != null ? prefab.GetComponent<ReefEffectAnimUniversal>() : null;
-            return prefabReef != null && prefabReef.furledSail != null ? prefabReef.furledSail.sharedMaterial : null;
+            if (material == null || material == Refs.emptyMaterial) return true;
+            if (owner != null && owner.Owns(material)) return false;
+            RefreshPrefabMaterialCache();
+            if (PrefabSharedMaterials.Contains(material)) return true;
+            string name = material.name;
+            return string.IsNullOrEmpty(name) || !name.EndsWith(" (Instance)", StringComparison.Ordinal);
         }
 
-        private static void TrackIfOwned(Sail sail, Material material, Material prefabShared)
+        private static SailMaterialOwner EnsureOwner(Sail sail)
+        {
+            if (sail == null) return null;
+            var owner = sail.GetComponent<SailMaterialOwner>();
+            if (owner == null) owner = sail.gameObject.AddComponent<SailMaterialOwner>();
+            return owner;
+        }
+
+        private static void TrackIfOwned(Sail sail, Material material)
         {
             if (sail == null || material == null || material == Refs.emptyMaterial) return;
-            if (prefabShared != null && material == prefabShared) return;
-            var owner = sail.GetComponent<SailMaterialOwner>() ?? sail.gameObject.AddComponent<SailMaterialOwner>();
+            var existing = sail.GetComponent<SailMaterialOwner>();
+            if (IsSharedOrForeignAsset(existing, material)) return;
+            var owner = existing != null ? existing : sail.gameObject.AddComponent<SailMaterialOwner>();
             owner.Track(material);
         }
 
@@ -131,11 +161,13 @@ namespace SailwindCoop.Sync
                 var reef = __instance.GetComponent<ReefEffectAnimUniversal>();
                 if (reef == null || !ReadIsFurled(reef)) return true;
 
-                var colors = PrefabsDirectory.instance?.sailColors;
+                var colors = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.sailColors : null;
                 if (colors == null || newColor < 0 || newColor >= colors.Length) return true;
 
                 __instance.activeColor = newColor;
                 Color targetColor = colors[newColor];
+                var owner = EnsureOwner(__instance);
+                owner?.RecordColorApplied();
 
                 if (reef.furledSail != null)
                 {
@@ -143,22 +175,47 @@ namespace SailwindCoop.Sync
                     if (furledMat != null)
                     {
                         furledMat.color = targetColor;
-                        TrackIfOwned(__instance, furledMat, GetPrefabFurledSharedMaterial(__instance));
+                        TrackIfOwned(__instance, furledMat);
                     }
                 }
 
                 var unfurledMat = ReadUnfurledMaterial(reef);
+                var clothR = GetClothRenderer(__instance);
+                bool clothLive = clothR != null && clothR.sharedMaterial != Refs.emptyMaterial;
                 if (unfurledMat != null && unfurledMat != Refs.emptyMaterial)
                 {
-                    var prefabCloth = GetPrefabClothSharedMaterial(__instance);
-                    if (prefabCloth != null && unfurledMat == prefabCloth)
+                    bool clothSharedUnfurled = clothLive && clothR.sharedMaterial == unfurledMat;
+                    if (IsSharedOrForeignAsset(owner, unfurledMat))
                     {
-                        // Clone once so we never mutate the shared prefab material asset.
+                        // Clone once so we never mutate a shared prefab or third-party asset.
                         unfurledMat = new Material(unfurledMat);
                         WriteUnfurledMaterial(reef, unfurledMat);
+                        owner?.Track(unfurledMat);
+                    }
+                    else
+                    {
+                        owner?.Track(unfurledMat);
                     }
                     unfurledMat.color = targetColor;
-                    TrackIfOwned(__instance, unfurledMat, prefabCloth);
+                    if (clothSharedUnfurled)
+                        clothR.material = unfurledMat;
+                }
+                if (clothLive && clothR.sharedMaterial != unfurledMat)
+                {
+                    var currentCloth = clothR.sharedMaterial;
+                    if (owner != null && owner.Owns(currentCloth))
+                    {
+                        currentCloth.color = targetColor;
+                    }
+                    else
+                    {
+                        var clothMat = clothR.material;
+                        if (clothMat != null && clothMat != Refs.emptyMaterial)
+                        {
+                            clothMat.color = targetColor;
+                            TrackIfOwned(__instance, clothMat);
+                        }
+                    }
                 }
 
                 // Skip vanilla body so cloth.material is not instantiated over Refs.emptyMaterial.
@@ -176,12 +233,14 @@ namespace SailwindCoop.Sync
             if (!__runOriginal || __instance == null) return;
             try
             {
+                var owner = EnsureOwner(__instance);
+                owner?.RecordColorApplied();
                 var clothR = GetClothRenderer(__instance);
                 if (clothR != null)
-                    TrackIfOwned(__instance, clothR.sharedMaterial, GetPrefabClothSharedMaterial(__instance));
+                    TrackIfOwned(__instance, clothR.sharedMaterial);
                 var reef = __instance.GetComponent<ReefEffectAnimUniversal>();
                 if (reef != null && reef.furledSail != null)
-                    TrackIfOwned(__instance, reef.furledSail.sharedMaterial, GetPrefabFurledSharedMaterial(__instance));
+                    TrackIfOwned(__instance, reef.furledSail.sharedMaterial);
             }
             catch (Exception e) { Report(e); }
         }
@@ -191,10 +250,10 @@ namespace SailwindCoop.Sync
             if (__instance == null) return;
             try
             {
-                var sail = ReadSail(__instance) ?? __instance.GetComponent<Sail>();
+                var sail = ReadSail(__instance);
+                if (sail == null) sail = __instance.GetComponent<Sail>();
                 if (sail == null) return;
-                var unfurled = ReadUnfurledMaterial(__instance);
-                TrackIfOwned(sail, unfurled, GetPrefabClothSharedMaterial(sail));
+                TrackIfOwned(sail, ReadUnfurledMaterial(__instance));
             }
             catch (Exception e) { Report(e); }
         }
@@ -204,30 +263,41 @@ namespace SailwindCoop.Sync
             if (__instance == null) return;
             try
             {
-                var sail = ReadSail(__instance) ?? __instance.GetComponent<Sail>();
+                var sail = ReadSail(__instance);
+                if (sail == null) sail = __instance.GetComponent<Sail>();
                 var clothR = GetClothRenderer(sail);
                 if (sail == null || clothR == null) return;
-                var colors = PrefabsDirectory.instance?.sailColors;
-                if (colors == null || sail.activeColor < 0 || sail.activeColor >= colors.Length) return;
 
                 var current = clothR.sharedMaterial;
                 if (current == null || current == Refs.emptyMaterial) return;
+                TrackIfOwned(sail, current);
 
-                var prefabCloth = GetPrefabClothSharedMaterial(sail);
+                // Only reconcile sails whose color was explicitly applied via ChangeSailColor,
+                // so untouched stock sails or third-party tint mods are never overwritten.
+                var owner = sail.GetComponent<SailMaterialOwner>();
+                if (owner == null || !owner.HasAppliedColor) return;
+
+                var colors = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.sailColors : null;
+                if (colors == null || sail.activeColor < 0 || sail.activeColor >= colors.Length) return;
+
                 Color targetColor = colors[sail.activeColor];
                 if (current.color != targetColor)
                 {
-                    var mat = clothR.material;
-                    if (mat != null && mat != Refs.emptyMaterial)
+                    if (owner.Owns(current))
                     {
-                        mat.color = targetColor;
-                        WriteUnfurledMaterial(__instance, mat);
-                        TrackIfOwned(sail, mat, prefabCloth);
+                        current.color = targetColor;
+                        WriteUnfurledMaterial(__instance, current);
                     }
-                }
-                else
-                {
-                    TrackIfOwned(sail, current, prefabCloth);
+                    else
+                    {
+                        var mat = clothR.material;
+                        if (mat != null && mat != Refs.emptyMaterial)
+                        {
+                            mat.color = targetColor;
+                            WriteUnfurledMaterial(__instance, mat);
+                            owner.Track(mat);
+                        }
+                    }
                 }
             }
             catch (Exception e) { Report(e); }
@@ -244,13 +314,22 @@ namespace SailwindCoop.Sync
         {
             if (root == null) return;
             foreach (var owner in root.GetComponentsInChildren<SailMaterialOwner>(true))
-                if (owner != null) UnityEngine.Object.DestroyImmediate(owner);
+                if (owner != null)
+                {
+                    owner.Release();
+                    UnityEngine.Object.DestroyImmediate(owner);
+                }
         }
 
         internal sealed class SailMaterialOwner : MonoBehaviour
         {
             private readonly HashSet<Material> _owned = new HashSet<Material>();
             private bool _released;
+            internal bool HasAppliedColor { get; private set; }
+
+            internal void RecordColorApplied() => HasAppliedColor = true;
+
+            internal bool Owns(Material material) => !_released && material != null && _owned.Contains(material);
 
             internal void Track(Material material)
             {

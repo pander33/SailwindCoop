@@ -88,11 +88,15 @@ try
     if (sailB.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[1])
         throw new Exception("Sail B did not keep color 1 after Unfurl.");
 
-    // 3. Re-verify Sail A was unaffected and survives another furl->unfurl cycle.
+    // 3. Re-verify Sail A and Sail B survive another furl->unfurl cycle with intact colors.
     furlM.Invoke(reefA, null);
     unfurlM.Invoke(reefA, null);
     if (sailA.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[2])
         throw new Exception("Sail A color changed after second furl/unfurl cycle.");
+    furlM.Invoke(reefB, null);
+    unfurlM.Invoke(reefB, null);
+    if (sailB.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[1])
+        throw new Exception("Sail B color changed after second furl/unfurl cycle.");
 
     // 4. Verify DestroyImmediate triggers SailMaterialOwner cleanup (no leaked materials).
     var aClothMat = sailA.cloth.GetComponent<Renderer>().sharedMaterial;

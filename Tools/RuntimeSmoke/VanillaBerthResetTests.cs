@@ -53,8 +53,11 @@ internal static class VanillaBerthResetTests
 
             var releaseAll = Method(materials, "ReleaseBeforeDestroy");
             Require(Calls(releaseAll, "ReleaseBeforeDestroy") && Calls(releaseAll, "ReleaseMaterialsUnder") &&
-                    Calls(releaseAll, "ClearOverridesUnder"),
-                "BoatCloneMaterials.ReleaseBeforeDestroy must release paint, dirt, sail materials, and rope overrides");
+                    Calls(releaseAll, "ClearOverridesUnder") &&
+                    releaseAll.Body.Instructions.Where(i => i.Operand is MethodReference mr && mr.Name == "ReleaseBeforeDestroy")
+                        .Select(i => ((MethodReference)i.Operand).DeclaringType.Name)
+                        .SequenceEqual(new[] { "BoatCloneDirt", "BoatClonePaint" }),
+                "BoatCloneMaterials.ReleaseBeforeDestroy must release dirt before paint, plus sail materials and rope overrides");
 
             var writes = Method(paint, "Isolate").Body.Instructions.Where(i => i.OpCode == OpCodes.Stfld &&
                 i.Operand is FieldReference f && f.DeclaringType.Name == "BoatCustomColors" &&
@@ -67,6 +70,11 @@ internal static class VanillaBerthResetTests
             var destroyClone = Method(manager, "DestroyCloneEntry");
             Require(Calls(destroyClone, "ReleaseBeforeDestroy") && Calls(destroyClone, "RemoveVessel"),
                 "DestroyCloneEntry must release clone materials and unbind destroyed cleanables from DirtSync");
+            var destroySail = Method(dll.MainModule.GetType("SailwindCoop.Sync.BoatCloneRigBuilder"), "DestroySailAndSatellites");
+            Require(Calls(destroySail, "ReleaseMaterialsUnder") && Calls(destroySail, "ClearOverridesUnder"),
+                "DestroySailAndSatellites must release runtime sail materials and clear rope overrides before destroying sails");
+            Require(CalledBefore(Method(manager, "ClearAllClones"), "Clear", "RestoreAllHiddenStoredVanillaVessels"),
+                "ClearAllClones must reset active rope overrides even when no dynamic clones are present");
             Require(Calls(Method(paint, "OnDestroy"), "Release") && Calls(Method(paint, "Release"), "Destroy"),
                 "BoatClonePaint must free its paint materials");
             Require(Calls(Method(dirt, "OnDestroy"), "Release") && Calls(Method(dirt, "Release"), "Destroy") &&
@@ -74,9 +82,10 @@ internal static class VanillaBerthResetTests
                     Calls(Method(dirt, "FinishAfterCleanableStart"), "Destroy"),
                 "BoatCloneDirt must isolate Start, clean unwanted extra-slot clones, and destroy owned dirt resources");
             Require(Calls(Method(dirtPatches, "PreCleanableStart"), "PrepareBeforeCleanableStart") &&
-                    Calls(Method(dirtPatches, "PostCleanableStart"), "FinishAfterCleanableStart") &&
+                    Calls(Method(dirtPatches, "EndCleanableStart"), "FinishAfterCleanableStart") &&
+                    Method(dirtPatches, "PreApplyColorMaterial") != null &&
                     Method(dirtSync, "RemoveVessel") != null,
-                "DirtPatches Start hooks and DirtSync.RemoveVessel must be wired");
+                "DirtPatches Start/ApplyMaterial hooks and DirtSync.RemoveVessel must be wired");
 
             // Sail color lifecycle and rope material isolation hooks
             Require(Method(sailPatches, "PreChangeSailColor") != null &&
@@ -87,7 +96,7 @@ internal static class VanillaBerthResetTests
             Require(Method(ropePatches, "PreWinchUpdateMaterial") != null &&
                     Method(ropePatches, "PreWinchAttachToController") != null &&
                     Method(ropePatches, "PreAdjusterAwake") != null &&
-                    Method(ropePatches, "PostAdjusterAwake") != null &&
+                    Method(ropePatches, "EndAdjusterAwake") != null &&
                     Method(ropePatches, "PostAdjusterOnPickup") != null &&
                     Method(ropePatches, "PostAdjusterUpdate") != null,
                 "RopeMaterialIsolationPatches hooks missing");

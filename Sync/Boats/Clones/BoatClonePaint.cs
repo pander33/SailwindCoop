@@ -68,7 +68,11 @@ namespace SailwindCoop.Sync
         {
             if (body == null) return;
             foreach (var existing in body.GetComponents<BoatClonePaint>())
-                if (existing != null) DestroyImmediate(existing);
+                if (existing != null)
+                {
+                    existing.Release();
+                    DestroyImmediate(existing);
+                }
         }
 
         internal static bool Owns(GameObject body, Material material)

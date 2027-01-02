@@ -60,6 +60,16 @@ try
     updateMatM.Invoke(w2, null);
     lr1.GetPropertyBlock(b1);
     if (!b1.isEmpty) throw new Exception("Winch property block was not cleared on release.");
+
+    // Also verify RopeMaterialIsolationPatches.Clear() resets live overrides (in-place disconnect case).
+    isClickedF.SetValue(w1, true);
+    updateMatM.Invoke(w1, null);
+    var ropeIsoType = typeof(CoopBehaviour).Assembly.GetType("SailwindCoop.Sync.RopeMaterialIsolationPatches", true);
+    ropeIsoType.GetMethod("Clear", bfs).Invoke(null, null);
+    lr1.GetPropertyBlock(b1);
+    if (!b1.isEmpty) throw new Exception("RopeMaterialIsolationPatches.Clear() did not reset active LineRenderer property block.");
+    isClickedF.SetValue(w1, false);
+    updateMatM.Invoke(w1, null);
 }
 finally
 {

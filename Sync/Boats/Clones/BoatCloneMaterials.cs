@@ -32,11 +32,12 @@ namespace SailwindCoop.Sync
         }
 
         // Unity skips OnDestroy if creation failed or the object never became active.
+        // Release dirt before paint so BoatClonePaint.Owns remains accurate during dirt cleanup.
         internal static void ReleaseBeforeDestroy(GameObject body)
         {
             if (body == null) return;
-            BoatClonePaint.ReleaseBeforeDestroy(body);
             BoatCloneDirt.ReleaseBeforeDestroy(body);
+            BoatClonePaint.ReleaseBeforeDestroy(body);
             SailColorLifecyclePatches.ReleaseMaterialsUnder(body);
             RopeMaterialIsolationPatches.ClearOverridesUnder(body);
         }

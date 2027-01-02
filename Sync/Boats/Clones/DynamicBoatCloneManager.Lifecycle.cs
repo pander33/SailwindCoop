@@ -1109,6 +1109,7 @@ namespace SailwindCoop.Sync
         {
             ExpectedClones.Clear();
             ReportedConflicts.Clear();
+            RopeMaterialIsolationPatches.Clear();
             BoatLocator.Invalidate();
             if (_clones.Count == 0)
             {
@@ -1133,7 +1134,6 @@ namespace SailwindCoop.Sync
 
             _clones.Clear();
             RigRetryAfter.Clear();
-            RopeMaterialIsolationPatches.Clear();
             _nextOverflowChildSlot = OverflowChildSlotStart;
             PruneHorizonSwitcher(removedHorizons);
             // A clone may have occupied the original bollards until its destruction.

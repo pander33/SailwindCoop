@@ -244,7 +244,11 @@ namespace SailwindCoop.Sync
             }
             if (protectedTransforms != null && protectedTransforms.Contains(sail.transform)) return;
             if (cloneRoot == null || (sail.transform != cloneRoot && sail.transform.IsChildOf(cloneRoot)))
+            {
+                SailColorLifecyclePatches.ReleaseMaterialsUnder(sail);
+                RopeMaterialIsolationPatches.ClearOverridesUnder(sail);
                 UnityEngine.Object.DestroyImmediate(sail);
+            }
         }
 
         public static void StripOrphanedSailControllers(Transform cloneRoot, HashSet<Transform> protectedTransforms)
@@ -290,7 +294,10 @@ namespace SailwindCoop.Sync
             if (go == null) return;
             if (protectedTransforms != null && protectedTransforms.Contains(go.transform)) return;
             if (cloneRoot == null || (go.transform != cloneRoot && go.transform.IsChildOf(cloneRoot)))
+            {
+                RopeMaterialIsolationPatches.ClearOverridesUnder(go);
                 UnityEngine.Object.DestroyImmediate(go);
+            }
         }
 
         private static bool IsActiveRelativeToRoot(Transform t, Transform root)

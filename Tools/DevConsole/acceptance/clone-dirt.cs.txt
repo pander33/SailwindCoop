@@ -106,7 +106,8 @@ try
         }
     }
 
-    // 2. Also test live-template fallback path (CloneTemplateCore) on brig #50.
+    // 2. Also test live-template fallback path (CloneTemplateCore) on brig #50, including LoadColors
+    //    both BEFORE CleanableObject.Start() (the live manifest spawn order) and AFTER Start().
     {
         int slot = nextSlot;
         nextSlot += 20;
@@ -114,12 +115,42 @@ try
         if (!ok) throw new Exception("CloneTemplateCore failed for #50");
         createdSlots.Add(slot);
         var cloneBody = GetCloneBody(slot);
+        var cloneColors = cloneBody.GetComponent<BoatCustomColors>();
+        int[] paint1 = cloneColors == null ? null : new[] {
+            cloneColors.paintedTrimMat != null ? 1 : -1,
+            cloneColors.paintedMainHullMat != null ? 2 : -1,
+            cloneColors.paintedUpperHullMat != null ? 1 : -1,
+            cloneColors.paintedRoofMat != null ? 1 : -1,
+            cloneColors.paintedMastMat != null ? 1 : -1
+        };
+        int[] paint2 = cloneColors == null ? null : new[] {
+            cloneColors.paintedTrimMat != null ? 0 : -1,
+            cloneColors.paintedMainHullMat != null ? 1 : -1,
+            cloneColors.paintedUpperHullMat != null ? 0 : -1,
+            cloneColors.paintedRoofMat != null ? 0 : -1,
+            cloneColors.paintedMastMat != null ? 0 : -1
+        };
+        int allMatsBeforeLoadColors = Resources.FindObjectsOfTypeAll<Material>().Length;
+        if (cloneColors != null)
+            cloneColors.LoadColors(paint1);
+        int allMatsAfterLoadColors = Resources.FindObjectsOfTypeAll<Material>().Length;
+        if (allMatsAfterLoadColors != allMatsBeforeLoadColors)
+            throw new Exception($"BoatCustomColors.LoadColors before Start leaked materials: before={allMatsBeforeLoadColors}, after={allMatsAfterLoadColors}");
         foreach (var c in cloneBody.GetComponentsInChildren<CleanableObject>(true))
         {
             if (dmField.GetValue(c) == null) cleanStart.Invoke(c, null);
             var dm = dmField.GetValue(c) as Material;
             if (dm == null || dm.mainTexture == null) throw new Exception("Fallback clone missing dirt material/tex");
         }
+        int allMatsBeforeRepaint = Resources.FindObjectsOfTypeAll<Material>().Length;
+        if (cloneColors != null)
+        {
+            cloneColors.LoadColors(paint2);
+            cloneColors.LoadColors(new[] { -1, -1, -1, -1, -1 });
+        }
+        int allMatsAfterRepaint = Resources.FindObjectsOfTypeAll<Material>().Length;
+        if (allMatsAfterRepaint != allMatsBeforeRepaint)
+            throw new Exception($"BoatCustomColors.LoadColors after Start leaked materials: before={allMatsBeforeRepaint}, after={allMatsAfterRepaint}");
     }
 
     // 3. Verify EVERY original boat kept its exact dirt material and texture intact.
