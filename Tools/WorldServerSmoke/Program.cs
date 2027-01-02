@@ -129,6 +129,7 @@ internal static partial class Program
         Test("WorldPrefabAuthority late catalog across reload", () => TestLateCatalogAcrossReload(tempRoot));
         Test("WorldPrefabAuthority qualified API version differs from plugin version", () => TestQualifiedApiPrefabVersion(tempRoot));
         Test("WorldPrefabAuthority mixed manifest and sidecar budgets", () => TestMixedPrefabManifest(tempRoot));
+        Test("TestReloadRetiresCheckingMods", () => TestReloadRetiresCheckingMods(tempRoot));
         Test("BetterPorts dock reopens only on the last server departure", TestBetterPortsDockDeparture);
         Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
         Test("Embedded owner start uses exact route, identity and join cuts", TestEmbeddedOwnerAdmission);

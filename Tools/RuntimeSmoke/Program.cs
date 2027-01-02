@@ -334,6 +334,7 @@ internal static partial class Program
         Test("Client saved item prefab attribution and inventory digest", VerifyPrefabInventory);
         Test("Prefab inventory TestUnknownPatchMaskAndEarlyStart", TestUnknownPatchMaskAndEarlyStart);
         Test("Canonical saved item prefab aliases preserve title and gameplay admission", VerifyCanonicalPrefabAliases);
+        Test("Prefab TestReloadAndOfferEditionGuards", TestReloadAndOfferEditionGuards);
         if (args.Contains("--boat-slots-only"))
         {
             Test("Boat slot ownership and canonical network frames", ModApiSmokeTests.TestBoatSlotRouting);

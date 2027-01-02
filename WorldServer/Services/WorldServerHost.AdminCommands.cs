@@ -700,16 +700,16 @@ namespace SailwindCoop.WorldServer
                     ServerModCatalogSnapshot snap = ModSharing != null ? ModSharing.GetSnapshot(CurrentLogicMs()) : ServerModCatalogSnapshot.Empty;
                     if (_sessionsById.Count == 0) ModCompat.SyncRequiredSignalFlaresPin();
                     ConfigureWorldPrefabs(snap);
-#if !THUNDERSTORE
                     foreach (WorldClientSession sess in new List<WorldClientSession>(_sessionsById.Values))
                     {
                         if (sess.Stage == PeerJoinStage.CheckingMods)
                         {
-                            // Never reinterpret a file index from an outstanding, potentially filtered offer.
+                            // The outstanding offer describes the old requirements. Its decision must not admit anyone.
                             DisconnectJoinPeer(sess.SessionId, RejectReason.SessionLocked, "Server mod requirements changed. Reconnect to check them.");
                             OnPeerDisconnected(sess.SessionId, "mod-catalog-reloaded");
                         }
                     }
+#if !THUNDERSTORE
                     int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
                     int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
                     return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount +
