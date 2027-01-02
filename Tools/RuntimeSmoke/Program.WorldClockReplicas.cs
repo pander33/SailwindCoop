@@ -36,6 +36,116 @@ internal static partial class Program
             "first publication and actual bubble/epoch/leader change require a fresh sequence");
     }
 
+    private static void TestLateWaveBaseInWindow()
+    {
+        WaveBaseRecord Base(uint id, long tick, float weight = 1f)
+        {
+            var record = CrestMergeTestFrame(weight).Base;
+            record.BaseId = id;
+            record.ServerTick = tick;
+            return record;
+        }
+        WaveParamRecord Env(uint id, long tick) => new WaveParamRecord
+        {
+            BaseId = id, ServerTick = tick, OceanTime = 500.25f, Rate = 1f, W0 = 2f, ActiveMask = 1
+        };
+        var buffer = new CrestWaveReplayBuffer();
+        buffer.SetRoute(1, 2, 3);
+        buffer.AddBase(Base(1, 9750));
+        buffer.AddParamSample(Env(2, 10250));
+        Assert(buffer.AddBase(Base(2, 10000)) && buffer.Sample(10125, 0f, out var mid) &&
+            mid.Status == WaveReplayStatus.Interpolated && mid.BaseId == 2 && mid.WaveTime == 500.125f && mid.W0 == 1.5f,
+            "late WavePhases must bracket playback with the newer EnvState on base 2");
+        Assert(!buffer.AddParamSample(Env(9, 10100)) && buffer.MissingBaseId == 0,
+            "ordinary stale environment samples remain rejected");
+        buffer.AddBase(Base(2, 10000, 0.5f));
+        buffer.AddBase(Base(1, 10000));
+        Assert(buffer.ParamCount == 3 && buffer.Sample(10000, 0f, out var equal) && equal.BaseId == 2 && equal.W0 == 0.5f,
+            "equal tick replaces the same base but never regresses to an older base");
+        buffer.AddBase(Base(3, 10000));
+        Assert(buffer.ParamCount == 3 && buffer.Sample(10000, 0f, out equal) && equal.BaseId == 3,
+            "higher base replaces the existing interior slot");
+
+        buffer.AddParamSample(Env(6, 10250));
+        buffer.AddBase(Base(4, 10100));
+        buffer.AddParamSample(Env(5, 10500));
+        Assert(buffer.MissingBaseId == 6 && buffer.NeedsBaseRefresh(11250),
+            "an older gap cannot replace or restart the newest equal-tick request");
+        buffer.AddBase(Base(6, 10250));
+        buffer.AddParamSample(Env(5, 10750));
+        Assert(buffer.MissingBaseId == 0, "a superseded gap must stay retired");
+
+        buffer.SetRoute(1, 3, 4);
+        buffer.AddBase(Base(1, 10000));
+        for (int i = 1; i < CrestWaveReplayBuffer.MaxParamSamples; i++)
+            buffer.AddParamSample(Env(1, 10000 + 250 * i));
+        buffer.AddBase(Base(2, 9900));
+        Assert(buffer.Sample(9900, 0f, out var first) && first.SourceTick == 10000,
+            "a full window discards captures before the minimum");
+        buffer.AddBase(Base(3, 10125));
+        Assert(buffer.ParamCount == CrestWaveReplayBuffer.MaxParamSamples && buffer.Sample(10000, 0f, out first) &&
+            first.SourceTick == 10125 && first.BaseId == 3, "the oldest slot alone is evicted after insertion");
+
+        buffer.SetRoute(2, 1, 5);
+        buffer.AddParamSample(Env(1, 10250));
+        var paused = Base(1, 10000);
+        paused.Rate = 0f;
+        paused.PauseRevision = 1;
+        buffer.AddBase(paused);
+        Assert(buffer.Sample(10125, 0f, out mid) && mid.Status == WaveReplayStatus.Paused &&
+            mid.WaveTime == 500f && mid.W0 == 1f, "a delayed paused capture cannot blend across resume");
+    }
+
+    private static void TestWaveClockPromotionWithoutOcean()
+    {
+        AuditCrestReplayFix("CrestWaterSync", "OnBubbleRouteChanged", "PromoteWaveClock");
+        WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var sync = asm.GetType("SailwindCoop.Sync.CrestWaterSync", true);
+            var promote = sync.GetMethod("PromoteWaveClock", flags);
+            object Ocean() => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+                sync.GetField("_waveClockOcean", flags).FieldType);
+            object Get(string name) => sync.GetField(name, flags).GetValue(null);
+            void Set(string name, object value) => sync.GetField(name, flags).SetValue(null, value);
+            int Version() => (int)sync.GetProperty("AppliedWaveVersion", flags).GetValue(null);
+            var ocean = Ocean();
+            void Follow(float time)
+            {
+                Set("_waveClockOcean", ocean);
+                Set("_followerWaveTimeActive", true);
+                Set("_followerWaveTime", time);
+                Set("_leaderWaveTimeBias", 42d);
+                Set("_hasLeaderWaveTimeBias", true);
+            }
+            void Invalid(object current, float native, float follower)
+            {
+                Follow(follower);
+                int version = Version();
+                promote.Invoke(null, new object[] { current, native });
+                Assert(!(bool)Get("_followerWaveTimeActive") && !(bool)Get("_hasLeaderWaveTimeBias") &&
+                    (double)Get("_leaderWaveTimeBias") == 0d && Get("_waveClockOcean") == null && Version() == version + 1,
+                    "invalid promotion must retire both time overrides and invalidate the surface cache");
+            }
+            Invalid(null, 5f, 3f);
+            Invalid(Ocean(), 5f, 3f);
+            foreach (float bad in new[] { -1f, float.NaN, float.PositiveInfinity })
+            {
+                Invalid(ocean, bad, 3f);
+                Invalid(ocean, 5f, bad);
+            }
+            Follow(0f);
+            int before = Version();
+            promote.Invoke(null, new object[] { ocean, 5f });
+            Assert(!(bool)Get("_followerWaveTimeActive") && (bool)Get("_hasLeaderWaveTimeBias") &&
+                (double)Get("_leaderWaveTimeBias") == -5d && ReferenceEquals(Get("_waveClockOcean"), ocean) &&
+                Version() == before + 1, "same-ocean promotion preserves the exact paused time including zero");
+            promote.Invoke(null, new object[] { ocean, 7f });
+            Assert((double)Get("_leaderWaveTimeBias") == -5d && Version() == before + 1,
+                "another leader epoch on the same renderer preserves bias and cache version");
+        });
+    }
+
     private static void TestCrestRecreatedRenderer()
     {
         AuditCrestReplayFix("CrestWaterSync", "TickFollowerReplay", "QualifyReplayRenderer");

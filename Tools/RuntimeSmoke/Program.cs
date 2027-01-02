@@ -825,6 +825,8 @@ internal static partial class Program
             Test("Crest wave clock separation IL audit and unified follower replay across offsets and shifts", TestUnifiedCrestWaveReplay);
             Test("Near group playback clock shares one R across active boats and excludes stalled streams", TestNearGroupPlaybackClock);
             Test("Same-route Crest leadership refresh preserves publication sequence", TestCrestSameRoutePublication);
+            Test(nameof(TestLateWaveBaseInWindow), TestLateWaveBaseInWindow);
+            Test(nameof(TestWaveClockPromotionWithoutOcean), TestWaveClockPromotionWithoutOcean);
             Test("Recreated ocean requires qualification before replay", TestCrestRecreatedRenderer);
             Test("Live merge checks differences in wave shape, not just clock", TestCrestLiveMergeSurface);
             Test("Interrupted Crest merge preserves displayed surface awaiting a third route", TestCrestInterruptedMerge);

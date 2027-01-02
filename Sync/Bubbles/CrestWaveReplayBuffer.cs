@@ -103,7 +103,7 @@ namespace SailwindCoop.Sync
 
         private uint _routeBubble, _routeEpoch, _routeLeader;
         private readonly List<WaveBaseRecord> _bases = new List<WaveBaseRecord>(MaxBases);
-        private readonly List<WaveParamRecord> _params = new List<WaveParamRecord>(MaxParamSamples);
+        private readonly List<WaveParamRecord> _params = new List<WaveParamRecord>(MaxParamSamples + 1);
 
         private bool _hasLastSampled;
         private SampledWaveFrame _lastSampled;
@@ -260,8 +260,8 @@ namespace SailwindCoop.Sync
                 _missingBaseSinceTick = 0L;
             }
 
-            // A base carries its own capture-frame parameters so playback can start immediately.
-            AddParamSample(new WaveParamRecord
+            // WavePhases can arrive after a later EnvState on a different channel.
+            InsertParamSample(new WaveParamRecord
             {
                 BaseId = record.BaseId,
                 ServerTick = record.ServerTick,
@@ -287,29 +287,35 @@ namespace SailwindCoop.Sync
 
         internal bool AddParamSample(WaveParamRecord sample)
         {
-            if (sample.BaseId == 0u || sample.ServerTick <= 0L) return false;
-            if (_params.Count > 0)
-            {
-                var last = _params[_params.Count - 1];
-                if (sample.ServerTick < last.ServerTick) return false;
-                if (sample.ServerTick == last.ServerTick)
-                {
-                    if (sample.BaseId >= last.BaseId)
-                        _params[_params.Count - 1] = sample;
-                    return true;
-                }
-            }
-            if (_params.Count >= MaxParamSamples)
-                _params.RemoveAt(0);
-            _params.Add(sample);
+            // Ordinary EnvState remains monotonic. Only base captures can backfill history.
+            if (_params.Count != 0 && sample.ServerTick < _params[_params.Count - 1].ServerTick) return false;
+            if (!InsertParamSample(sample)) return false;
 
             if (sample.BaseId > _highestSeenBaseId)
                 _highestSeenBaseId = sample.BaseId;
-            if (FindBase(sample.BaseId) == null && _missingBaseId != sample.BaseId)
+            if (sample.BaseId == _highestSeenBaseId && _missingBaseId != sample.BaseId && FindBase(sample.BaseId) == null)
             {
                 _missingBaseId = sample.BaseId;
                 _missingBaseSinceTick = sample.ServerTick;
             }
+            return true;
+        }
+
+        private bool InsertParamSample(in WaveParamRecord sample)
+        {
+            if (sample.BaseId == 0u || sample.ServerTick <= 0L) return false;
+            if (_params.Count == MaxParamSamples && sample.ServerTick < _params[0].ServerTick) return false;
+
+            int index = _params.Count;
+            while (index > 0 && _params[index - 1].ServerTick > sample.ServerTick) index--;
+            if (index > 0 && _params[index - 1].ServerTick == sample.ServerTick)
+            {
+                if (sample.BaseId < _params[index - 1].BaseId) return false;
+                _params[index - 1] = sample;
+                return true;
+            }
+            _params.Insert(index, sample);
+            if (_params.Count > MaxParamSamples) _params.RemoveAt(0);
             return true;
         }
 

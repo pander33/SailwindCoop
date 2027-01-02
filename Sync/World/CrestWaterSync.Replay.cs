@@ -62,6 +62,28 @@ namespace SailwindCoop.Sync
             AppliedWaveVersion++;
         }
 
+        // A leader epoch change on the same ocean keeps its existing offset. A follower
+        // clock, however, must always retire, even if its native counterpart disappeared.
+        private static bool PromoteWaveClock(OceanRenderer ocean, float nativeTime)
+        {
+            bool sameOcean = !ReferenceEquals(ocean, null) && ReferenceEquals(_waveClockOcean, ocean);
+            if (sameOcean && Finite(nativeTime) && nativeTime >= 0f)
+            {
+                if (!_followerWaveTimeActive) return false;
+                if (Finite(_followerWaveTime) && _followerWaveTime >= 0f)
+                {
+                    _leaderWaveTimeBias = (double)_followerWaveTime - nativeTime;
+                    _hasLeaderWaveTimeBias = true;
+                    _followerWaveTimeActive = false;
+                    AppliedWaveVersion++;
+                    return true;
+                }
+            }
+            if (_followerWaveTimeActive || _hasLeaderWaveTimeBias || !ReferenceEquals(_waveClockOcean, null))
+                ClearStaticWaveClock();
+            return false;
+        }
+
         internal static bool ShouldSuppressNativeUpdater()
         {
             if (!_suppressNativeUpdater) return false;
@@ -206,28 +228,19 @@ namespace SailwindCoop.Sync
                 _replay.ClearAll();
                 ResetRemoteAtmosphere();
 
-                // Seamless Follower -> Leader handover: keep exact evaluated wave time T
-                // while OceanRenderer.CurrentTime keeps advancing monotonically.
-                if (ocean != null && _followerWaveTimeActive && ReferenceEquals(_waveClockOcean, ocean))
+                float nativeTime = float.NaN;
+                if (ocean != null && ReferenceEquals(_waveClockOcean, ocean))
                 {
-                    double nativeT = ocean.CurrentTime;
-                    if (Finite((float)nativeT) && Finite(_followerWaveTime) && _followerWaveTime >= 0f)
-                    {
-                        _leaderWaveTimeBias = (double)_followerWaveTime - nativeT;
-                        _hasLeaderWaveTimeBias = true;
-                        _followerWaveTimeActive = false;
-                        AppliedWaveVersion++;
-                        _replayMetrics.HandoverPromotions++;
-                    }
+                    try { nativeTime = ocean.CurrentTime; }
+                    catch (Exception) { /* The time provider may already be unloading. */ }
                 }
-                else if (ocean != null && !ReferenceEquals(_waveClockOcean, ocean))
-                {
-                    _waveClockOcean = ocean;
-                    _followerWaveTimeActive = false;
-                    _hasLeaderWaveTimeBias = false;
-                    _leaderWaveTimeBias = 0.0;
-                }
+                if (PromoteWaveClock(ocean, nativeTime)) _replayMetrics.HandoverPromotions++;
 
+                // Demotion must take a fresh snapshot. Never relabel the old follower's
+                // arrays as a live snapshot of a replacement ocean.
+                _hasRenderedSurface = false;
+                _hasCoopRenderedSurface = false;
+                _renderedOcean = null;
                 if (ocean != null && GameState.playing && !GameState.currentlyLoading)
                 {
                     _renderedOcean = ocean;
