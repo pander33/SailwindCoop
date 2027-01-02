@@ -37,20 +37,36 @@ namespace SailwindCoop.Sync
         internal static bool Ready => SharedPrefabRegistry.IsReady(PrefabsDirectory.instance) &&
             PrefabsDirectory.instance.directory.Length > 1;
 
+        private static bool TryFindPlugin(string guid, out string canonicalGuid, out BepInEx.PluginInfo info)
+        {
+            canonicalGuid = "";
+            info = null;
+            if (string.IsNullOrWhiteSpace(guid)) return false;
+            string trimmed = guid.Trim();
+            if (Chainloader.PluginInfos.TryGetValue(trimmed, out info) && info != null)
+            {
+                canonicalGuid = trimmed;
+                return true;
+            }
+            foreach (var pair in Chainloader.PluginInfos)
+            {
+                if (pair.Value != null && string.Equals(pair.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    canonicalGuid = pair.Key;
+                    info = pair.Value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         internal static string ResolvePatchOwner(HarmonyLib.Patch patch)
         {
             if (patch == null) return "";
-            var asmOwners = PluginOwners(new[] { patch.PatchMethod?.DeclaringType?.Assembly })
-                .Where(g => !string.Equals(g, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-            string owner = patch.owner;
-            bool validOwner = !string.IsNullOrEmpty(owner) &&
-                !string.Equals(owner, DedicatedModCapabilities.CoopPluginGuid, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(owner, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase) &&
-                Chainloader.PluginInfos.TryGetValue(owner, out var info) && info != null;
-            if (asmOwners.Length == 1) return asmOwners[0];
-            if (validOwner) return owner;
-            return "";
+            return PrefabInventoryBuilder.ResolvePatchOwner(
+                PluginOwners(new[] { patch.PatchMethod?.DeclaringType?.Assembly }),
+                patch.owner,
+                guid => TryFindPlugin(guid, out string canonical, out _) ? canonical : "");
         }
 
         private static string[] PatchOwners()
@@ -92,7 +108,7 @@ namespace SailwindCoop.Sync
                 {
                     Slot = id, SavedId = saved.prefabIndex, Component = item.GetType().FullName,
                     Name = string.IsNullOrEmpty(item.name) ? prefab.name : item.name, Owner = owner,
-                    OwnerName = Chainloader.PluginInfos.TryGetValue(owner, out var plugin) ? plugin?.Metadata?.Name ?? owner : owner
+                    OwnerName = TryFindPlugin(owner, out _, out var plugin) ? plugin?.Metadata?.Name ?? owner : owner
                 });
             }
             return PrefabInventoryBuilder.Build(rows, VanillaItemCatalog.Items.ContainsKey);

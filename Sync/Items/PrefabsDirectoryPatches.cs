@@ -6,6 +6,7 @@ using HarmonyLib;
 using SailwindCoop.ModApi;
 using SailwindCoop.WorldServer;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace SailwindCoop.Sync
 {
@@ -22,18 +23,14 @@ namespace SailwindCoop.Sync
     {
         private static readonly string[] ObservedDirectoryMethods = { "Awake", "Start", "PopulateShipItems" };
 
-        private sealed class ObservedSlotOwner
-        {
-            internal string OwnerGuid;
-            internal GameObject Template;
-        }
-
         private static Harmony _harmony;
-        private static readonly Dictionary<int, ObservedSlotOwner> _observedSlotOwners =
-            new Dictionary<int, ObservedSlotOwner>();
-        private static readonly Dictionary<MethodBase, string> _patchMethodOwners =
-            new Dictionary<MethodBase, string>();
+        private static readonly PrefabPatchObserverState<MethodBase, GameObject> _observerState =
+            new PrefabPatchObserverState<MethodBase, GameObject>(
+                go => go != null,
+                (a, b) => a != null && b != null && a == b);
         private static readonly HashSet<MethodBase> _observedPatchMethods =
+            new HashSet<MethodBase>();
+        private static readonly HashSet<MethodBase> _failedPatchMethods =
             new HashSet<MethodBase>();
 
         internal static IEnumerable<Patch> DirectoryPatches(bool includeTranspilers = true)
@@ -44,15 +41,24 @@ namespace SailwindCoop.Sync
                 var patches = method == null ? null : Harmony.GetPatchInfo(method);
                 if (patches == null) continue;
                 IEnumerable<Patch> list = patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Finalizers);
-                if (includeTranspilers) list = list.Concat(patches.Transpilers);
+                if (includeTranspilers)
+                {
+                    list = list.Concat(patches.Transpilers);
+                    if (patches.ILManipulators != null) list = list.Concat(patches.ILManipulators);
+                }
                 foreach (var p in list)
                     yield return p;
             }
         }
 
         internal static string ObservedOwner(int id, GameObject template) =>
-            _observedSlotOwners.TryGetValue(id, out var row) && row.Template == template
-                ? row.OwnerGuid : "";
+            _observerState.ObservedOwner(id, template);
+
+        private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (mode == LoadSceneMode.Single)
+                AttachPrefabPatchObservers(_harmony);
+        }
 
         private static void AttachPrefabPatchObservers(Harmony harmony)
         {
@@ -61,28 +67,64 @@ namespace SailwindCoop.Sync
             {
                 var prefix = new HarmonyMethod(typeof(PrefabsDirectoryPatches), nameof(OnModPrefabPatchPrefix));
                 var finalizer = new HarmonyMethod(typeof(PrefabsDirectoryPatches), nameof(OnModPrefabPatchFinalizer));
-                foreach (var patch in DirectoryPatches(includeTranspilers: false))
+                var newlyObserved = new HashSet<MethodBase>();
+                foreach (string methodName in ObservedDirectoryMethods)
                 {
-                    var method = patch?.PatchMethod;
-                    if (method == null || method.DeclaringType == null) continue;
-                    if (method.DeclaringType.Assembly == typeof(PrefabsDirectoryPatches).Assembly) continue;
-                    if (method.IsAbstract || method.IsGenericMethodDefinition || method.ContainsGenericParameters ||
-                        method.DeclaringType.IsGenericTypeDefinition || method.GetMethodBody() == null) continue;
-                    if (!_observedPatchMethods.Add(method)) continue;
+                    var target = AccessTools.Method(typeof(PrefabsDirectory), methodName);
+                    var patches = target == null ? null : Harmony.GetPatchInfo(target);
+                    if (patches == null) continue;
 
-                    string ownerGuid = ClientPrefabScanner.ResolvePatchOwner(patch);
-                    if (string.IsNullOrEmpty(ownerGuid)) continue;
-
-                    _patchMethodOwners[method] = ownerGuid;
-                    try
+                    bool refreshTargetWrapper = false;
+                    foreach (var patch in patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Finalizers))
                     {
-                        harmony.Patch(method, prefix: prefix, finalizer: finalizer);
+                        var method = patch?.PatchMethod;
+                        if (method == null || method.DeclaringType == null) continue;
+                        if (method.DeclaringType.Assembly == typeof(PrefabsDirectoryPatches).Assembly) continue;
+                        if (method.IsAbstract || method.IsGenericMethodDefinition || method.ContainsGenericParameters ||
+                            method.DeclaringType.IsGenericTypeDefinition || method.GetMethodBody() == null) continue;
+                        if (_failedPatchMethods.Contains(method)) continue;
+
+                        string ownerGuid = ClientPrefabScanner.ResolvePatchOwner(patch);
+                        if (string.IsNullOrEmpty(ownerGuid)) continue;
+
+                        // Always feed owner updates to the state tracker so two distinct owners sharing
+                        // the same MethodBase demote it to ambiguous ("") instead of misattributing.
+                        _observerState.RegisterMethodOwner(method, ownerGuid);
+                        if (_observedPatchMethods.Contains(method))
+                        {
+                            if (newlyObserved.Contains(method)) refreshTargetWrapper = true;
+                            continue;
+                        }
+
+                        try
+                        {
+                            harmony.Patch(method, prefix: prefix, finalizer: finalizer);
+                            _observedPatchMethods.Add(method);
+                            newlyObserved.Add(method);
+                            refreshTargetWrapper = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            _observerState.UnregisterMethodOwner(method);
+                            _failedPatchMethods.Add(method);
+                            Plugin.Logger?.LogWarning("[Prefabs] Could not observe prefab patch " +
+                                method.DeclaringType.FullName + "." + method.Name + ": " + ex.Message);
+                        }
                     }
-                    catch (Exception ex)
+
+                    if (refreshTargetWrapper)
                     {
-                        _patchMethodOwners.Remove(method);
-                        Plugin.Logger?.LogWarning("[Prefabs] Could not observe prefab patch " +
-                            method.DeclaringType.FullName + "." + method.Name + ": " + ex.Message);
+                        try
+                        {
+                            // Rebuild the target wrapper after detouring newly observed patch methods
+                            // so tiny patches that Mono JIT may have inlined now hit our observer.
+                            harmony.CreateProcessor(target).Patch();
+                        }
+                        catch (Exception ex)
+                        {
+                            Plugin.Logger?.LogWarning("[Prefabs] Could not refresh wrapper for PrefabsDirectory." +
+                                methodName + ": " + ex.Message);
+                        }
                     }
                 }
             }
@@ -92,21 +134,18 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void OnModPrefabPatchPrefix(MethodBase __originalMethod, out Dictionary<int, GameObject> __state)
+        private static void OnModPrefabPatchPrefix(
+            MethodBase __originalMethod,
+            out PrefabPatchObserverState<MethodBase, GameObject>.Frame __state)
         {
             __state = null;
             try
             {
-                var dir = SharedPrefabRegistry.ActiveDirectory?.directory;
-                if (dir == null) return;
-                var snapshot = new Dictionary<int, GameObject>();
-                for (int i = 1; i < dir.Length && i <= ushort.MaxValue; i++)
-                {
-                    if (VanillaItemCatalog.Items.ContainsKey(i)) continue;
-                    var go = dir[i];
-                    if (go != null) snapshot[i] = go;
-                }
-                __state = snapshot;
+                var active = SharedPrefabRegistry.ActiveDirectory;
+                __state = _observerState.BeginFrame(
+                    active?.directory,
+                    active != null,
+                    VanillaItemCatalog.Items.ContainsKey);
             }
             catch (Exception ex)
             {
@@ -114,23 +153,18 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void OnModPrefabPatchFinalizer(MethodBase __originalMethod, Dictionary<int, GameObject> __state)
+        private static void OnModPrefabPatchFinalizer(
+            MethodBase __originalMethod,
+            PrefabPatchObserverState<MethodBase, GameObject>.Frame __state)
         {
             try
             {
-                if (__originalMethod == null || !_patchMethodOwners.TryGetValue(__originalMethod, out string ownerGuid) ||
-                    string.IsNullOrEmpty(ownerGuid))
-                    return;
-                var dir = SharedPrefabRegistry.ActiveDirectory?.directory;
-                if (dir == null) return;
-                for (int i = 1; i < dir.Length && i <= ushort.MaxValue; i++)
-                {
-                    if (VanillaItemCatalog.Items.ContainsKey(i)) continue;
-                    var go = dir[i];
-                    if (go == null) continue;
-                    if (__state != null && __state.TryGetValue(i, out var prev) && prev == go) continue;
-                    _observedSlotOwners[i] = new ObservedSlotOwner { OwnerGuid = ownerGuid, Template = go };
-                }
+                var active = SharedPrefabRegistry.ActiveDirectory;
+                _observerState.EndFrame(
+                    __state,
+                    __originalMethod,
+                    active?.directory,
+                    VanillaItemCatalog.Items.ContainsKey);
             }
             catch (Exception ex)
             {
@@ -176,6 +210,8 @@ namespace SailwindCoop.Sync
                     priority = StartPostfixPriority,
                 });
 
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            SceneManager.sceneLoaded += OnSceneLoaded;
             AttachPrefabPatchObservers(harmony);
 
             var live = PrefabsDirectory.instance;
@@ -290,7 +326,7 @@ namespace SailwindCoop.Sync
                 dir[s.Id] = s.Template;
                 items[s.Id] = s.Item;
                 if (!string.IsNullOrEmpty(s.OwnerGuid))
-                    _observedSlotOwners[s.Id] = new ObservedSlotOwner { OwnerGuid = s.OwnerGuid, Template = s.Template };
+                    _observerState.SetObservedOwner(s.Id, s.Template, s.OwnerGuid);
             }
             directory.directory = dir;
             directory.shipItems = items;

@@ -14,6 +14,7 @@
     <Compile Include="..\..\Runtime\Session\AdminDeckReleaseGate.cs" Link="Runtime\Session\AdminDeckReleaseGate.cs" />
     <Compile Include="..\..\Net\Messages\ClientPrefabGroup.cs" />
     <Compile Include="..\..\Sync\Items\PrefabInventoryBuilder.cs" />
+    <Compile Include="..\..\Sync\Items\PrefabPatchObserverState.cs" />
     <Compile Include="..\..\Net\Messages\BoatSlots.cs" Link="Net\Messages\BoatSlots.cs" />
     <Compile Include="..\..\Sync\Boats\BoatHullIds.cs" Link="Sync\Boats\BoatHullIds.cs" />
     <Compile Include="..\..\Net\WorldContentSlotPolicy.cs" Link="Net\WorldContentSlotPolicy.cs" />

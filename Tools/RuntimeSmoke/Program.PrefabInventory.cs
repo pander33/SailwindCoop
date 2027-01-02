@@ -1,10 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using Mono.Cecil;
 using SailwindCoop.Sync;
 using Row = SailwindCoop.Sync.PrefabInventoryBuilder.Row;
 
 internal static partial class Program
 {
+    private sealed class FakeTemplate
+    {
+        internal bool Alive = true;
+    }
+
     private static void VerifyPrefabInventory()
     {
         var components = new[] { "com.app24.sailwindmoddinghelper", "radio", "Radio" };
@@ -18,8 +25,14 @@ internal static partial class Program
         Assert(PrefabInventoryBuilder.Owner("registered", components, new[] { "p", "q" }, "observed") == "registered", "registry still wins over observed");
         Assert(PrefabInventoryBuilder.Owner("", components, new[] { "p", "q" }, "observed") == "radio", "specific component assembly wins over observed");
         Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), patches, "com.app24.sailwindmoddinghelper") == "patch", "helper observed owner ignored");
+        Assert(PrefabInventoryBuilder.Owner("", Array.Empty<string>(), patches, PrefabInventoryBuilder.CoopPluginGuid) == "patch", "coop observed owner ignored");
         Assert(PrefabInventoryBuilder.Owner(null, null, new[] { null, " radio ", "Radio" }) == "radio" &&
             PrefabInventoryBuilder.Owner(null, null, null) == "", "missing metadata and padded plugin IDs");
+
+        VerifyResolvePatchOwner();
+        VerifyPrefabPatchObserverState();
+        VerifyPrefabsDirectoryObserverWiring();
+
         var rows = new[] {
             new Row { Slot = 53, SavedId = 901, Name = "vanilla tweak", Owner = "camera" },
             new Row { Slot = 43054, SavedId = 43054, Component = "Speaker", Name = "Speaker", Owner = "Radio" },
@@ -42,5 +55,138 @@ internal static partial class Program
         var changed = PrefabInventoryBuilder.Build(rows, id => id == 53);
         Assert(changed[0].OwnerName.Length == 63 && !PrefabInventoryBuilder.Matches(groups, changed),
             "labels preserve surrogate pairs and a changed digest invalidates the offer");
+    }
+
+    private static void VerifyResolvePatchOwner()
+    {
+        var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["com.nandbrew.Windicators"] = "com.nandbrew.Windicators",
+            ["com.kemy.kemyfurniture"] = "com.kemy.kemyfurniture",
+            ["com.pack.modA"] = "com.pack.modA",
+            ["com.pack.modB"] = "com.pack.modB",
+            ["com.pack.modC"] = "com.pack.modC",
+        };
+        string Resolve(string guid) => installed.TryGetValue(guid, out string canonical) ? canonical : "";
+
+        Assert(PrefabInventoryBuilder.ResolvePatchOwner(
+            new[] { "com.nandbrew.Windicators" }, "arbitrary.harmony.id", Resolve) == "com.nandbrew.Windicators",
+            "single-plugin assembly wins even when Harmony ID differs");
+        Assert(PrefabInventoryBuilder.ResolvePatchOwner(
+            new[] { "com.pack.modA", "com.pack.modB", "com.pack.modC" }, "com.pack.modc", Resolve) == "com.pack.modC",
+            "multi-plugin assembly resolves member plugin case-insensitively without truncating candidates");
+        Assert(PrefabInventoryBuilder.ResolvePatchOwner(
+            new[] { "com.pack.modA", "com.pack.modB" }, "com.kemy.kemyfurniture", Resolve) == "",
+            "multi-plugin assembly rejects unrelated plugin GUID instead of cross-blaming");
+        Assert(PrefabInventoryBuilder.ResolvePatchOwner(
+            Array.Empty<string>(), "com.nandbrew.windicators", Resolve) == "com.nandbrew.Windicators",
+            "non-plugin helper DLL resolves canonical plugin GUID case-insensitively");
+        Assert(PrefabInventoryBuilder.ResolvePatchOwner(
+            new[] { PrefabInventoryBuilder.ModdingHelperGuid }, PrefabInventoryBuilder.ModdingHelperGuid, Resolve) == "" &&
+            PrefabInventoryBuilder.ResolvePatchOwner(
+                Array.Empty<string>(), PrefabInventoryBuilder.CoopPluginGuid, Resolve) == "",
+            "modding helper and coop GUIDs are ignored as patch owners");
+    }
+
+    private static void VerifyPrefabPatchObserverState()
+    {
+        var state = new PrefabPatchObserverState<string, FakeTemplate>(
+            t => t != null && t.Alive,
+            (a, b) => a != null && b != null && a.Alive && b.Alive && ReferenceEquals(a, b));
+        Func<int, bool> isVanilla = id => id == 53;
+
+        Assert(state.RegisterMethodOwner("Outer.StartPostfix", "com.mod.outer"), "outer method registered");
+        Assert(state.RegisterMethodOwner("Inner.PopulatePrefix", "com.mod.inner"), "inner method registered");
+
+        var dir = new FakeTemplate[810];
+        var vanilla = new FakeTemplate();
+        var outerPre = new FakeTemplate();
+        var innerItem = new FakeTemplate();
+        var outerPost = new FakeTemplate();
+        dir[53] = vanilla;
+
+        // Nested execution: outer writes slot 801, calls PopulateShipItems (inner writes 802),
+        // then outer writes 803. Outer finalizer must NOT overwrite inner's claim on 802.
+        var outerFrame = state.BeginFrame(dir, directoryPresent: true, isVanilla);
+        dir[801] = outerPre;
+        var innerFrame = state.BeginFrame(dir, directoryPresent: true, isVanilla);
+        dir[802] = innerItem;
+        state.EndFrame(innerFrame, "Inner.PopulatePrefix", dir, isVanilla);
+        dir[803] = outerPost;
+        state.EndFrame(outerFrame, "Outer.StartPostfix", dir, isVanilla);
+
+        Assert(state.ObservedOwner(53, vanilla) == "", "vanilla slot is ignored");
+        Assert(state.ObservedOwner(801, outerPre) == "com.mod.outer", "outer pre-nested slot keeps outer owner");
+        Assert(state.ObservedOwner(802, innerItem) == "com.mod.inner", "nested inner slot is not overwritten by outer finalizer");
+        Assert(state.ObservedOwner(803, outerPost) == "com.mod.outer", "outer post-nested slot gets outer owner");
+
+        // Null baseline (directoryPresent == false) must abort cleanly and never steal existing slots.
+        state.RegisterMethodOwner("Early.Prefix", "com.mod.early");
+        var missingDirFrame = state.BeginFrame(null, directoryPresent: false, isVanilla);
+        Assert(missingDirFrame == null, "missing ActiveDirectory produces null frame");
+        state.EndFrame(missingDirFrame, "Early.Prefix", dir, isVanilla);
+        Assert(state.ObservedOwner(801, outerPre) == "com.mod.outer" &&
+            state.ObservedOwner(802, innerItem) == "com.mod.inner",
+            "null baseline frame must not steal existing slots");
+
+        // Present ActiveDirectory with initially null array creates an empty baseline and captures new writes.
+        var nullArrayFrame = state.BeginFrame(null, directoryPresent: true, isVanilla);
+        Assert(nullArrayFrame != null, "present ActiveDirectory with null array still creates empty baseline");
+        var createdDir = new FakeTemplate[810];
+        var createdItem = new FakeTemplate();
+        createdDir[804] = createdItem;
+        state.EndFrame(nullArrayFrame, "Early.Prefix", createdDir, isVanilla);
+        Assert(state.ObservedOwner(804, createdItem) == "com.mod.early",
+            "empty baseline captures slots allocated when directory array starts null");
+
+        // Conflicting owners on a shared MethodBase demote it to ambiguous ("") and hide its writes from outer frames.
+        Assert(state.RegisterMethodOwner("Shared.Prefix", "com.mod.one"), "first shared owner registered");
+        Assert(!state.RegisterMethodOwner("Shared.Prefix", "com.mod.two") &&
+            state.MethodOwner("Shared.Prefix") == "", "conflicting shared method owner demoted to ambiguous");
+        var sharedItem = new FakeTemplate();
+        var outer2 = state.BeginFrame(dir, directoryPresent: true, isVanilla);
+        var sharedFrame = state.BeginFrame(dir, directoryPresent: true, isVanilla);
+        dir[805] = sharedItem;
+        state.EndFrame(sharedFrame, "Shared.Prefix", dir, isVanilla);
+        state.EndFrame(outer2, "Outer.StartPostfix", dir, isVanilla);
+        Assert(state.ObservedOwner(805, sharedItem) == "",
+            "ambiguous shared inner patch leaves slot unattributed and prevents outer patch from claiming it");
+
+        // Destroyed Unity-style templates must never match ObservedOwner (including null == destroyed).
+        outerPre.Alive = false;
+        Assert(state.ObservedOwner(801, outerPre) == "" && state.ObservedOwner(801, null) == "",
+            "destroyed or null template never matches ObservedOwner");
+
+        // Scene-reload restore records surviving owner cleanly.
+        var restored = new FakeTemplate();
+        state.SetObservedOwner(806, restored, "com.raddude.betterfishing");
+        Assert(state.ObservedOwner(806, restored) == "com.raddude.betterfishing",
+            "SetObservedOwner restores surviving prefab attribution");
+    }
+
+    private static void VerifyPrefabsDirectoryObserverWiring()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var patches = plugin.MainModule.GetType("SailwindCoop.Sync.PrefabsDirectoryPatches");
+        static List<string> CallNames(MethodDefinition method) =>
+            method.Body.Instructions.Where(i => i.Operand is MethodReference)
+                .Select(i => ((MethodReference)i.Operand).Name).ToList();
+
+        var apply = patches.Methods.Single(m => m.Name == "Apply");
+        Assert(CallNames(apply).Contains("add_sceneLoaded"),
+            "PrefabsDirectoryPatches.Apply must subscribe SceneManager.sceneLoaded to attach observers before Start");
+
+        var attach = patches.Methods.Single(m => m.Name == "AttachPrefabPatchObservers");
+        var attachCalls = CallNames(attach);
+        int resolveIdx = attachCalls.IndexOf("ResolvePatchOwner");
+        int patchIdx = attachCalls.IndexOf("Patch");
+        Assert(resolveIdx >= 0 && patchIdx > resolveIdx &&
+            attachCalls.Contains("RegisterMethodOwner") && attachCalls.Contains("CreateProcessor"),
+            "AttachPrefabPatchObservers must resolve owner before patching, track shared methods, and refresh target wrappers");
+
+        var prefix = patches.Methods.Single(m => m.Name == "OnModPrefabPatchPrefix");
+        var finalizer = patches.Methods.Single(m => m.Name == "OnModPrefabPatchFinalizer");
+        Assert(CallNames(prefix).Contains("BeginFrame") && CallNames(finalizer).Contains("EndFrame"),
+            "observer prefix/finalizer must delegate frame/null-baseline/nesting tracking to PrefabPatchObserverState");
     }
 }

@@ -9,10 +9,47 @@ namespace SailwindCoop.Sync
 {
     internal static class PrefabInventoryBuilder
     {
+        internal const string ModdingHelperGuid = "com.app24.sailwindmoddinghelper";
+        internal const string CoopPluginGuid = "com.sailwind.coop";
+
         internal sealed class Row
         {
             internal int Slot, SavedId;
             internal string Component, Name, Owner, OwnerName;
+        }
+
+        internal static bool IsIgnoredOwner(string guid) =>
+            string.IsNullOrWhiteSpace(guid) ||
+            string.Equals(guid.Trim(), ModdingHelperGuid, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(guid.Trim(), CoopPluginGuid, StringComparison.OrdinalIgnoreCase);
+
+        internal static string ResolvePatchOwner(
+            IEnumerable<string> assemblyOwners,
+            string patchOwner,
+            Func<string, string> resolveInstalledGuid)
+        {
+            var asmOwners = (assemblyOwners ?? Array.Empty<string>())
+                .Where(g => !IsIgnoredOwner(g))
+                .Select(g => g.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (asmOwners.Length == 1) return asmOwners[0];
+
+            string canonicalOwner = "";
+            if (!IsIgnoredOwner(patchOwner) && resolveInstalledGuid != null)
+            {
+                string resolved = resolveInstalledGuid(patchOwner.Trim());
+                if (!IsIgnoredOwner(resolved))
+                    canonicalOwner = resolved.Trim();
+            }
+
+            if (asmOwners.Length > 1)
+                return !string.IsNullOrEmpty(canonicalOwner) &&
+                       asmOwners.Any(g => string.Equals(g, canonicalOwner, StringComparison.OrdinalIgnoreCase))
+                    ? canonicalOwner
+                    : "";
+
+            return canonicalOwner;
         }
 
         internal static string Owner(string registered, IEnumerable<string> components, IEnumerable<string> patches, string observed = null)
@@ -20,19 +57,16 @@ namespace SailwindCoop.Sync
             if (!string.IsNullOrWhiteSpace(registered)) return registered.Trim();
             var componentOwner = SingleOwner(components);
             if (!string.IsNullOrEmpty(componentOwner)) return componentOwner;
-            if (!string.IsNullOrWhiteSpace(observed))
-            {
-                string trimmed = observed.Trim();
-                if (!string.Equals(trimmed, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
-                    return trimmed;
-            }
+            if (!IsIgnoredOwner(observed))
+                return observed.Trim();
             return SingleOwner(patches);
         }
 
         private static string SingleOwner(IEnumerable<string> source)
         {
-            var candidates = (source ?? Array.Empty<string>()).Where(g => !string.IsNullOrWhiteSpace(g))
-                .Select(g => g.Trim()).Where(g => !string.Equals(g, "com.app24.sailwindmoddinghelper", StringComparison.OrdinalIgnoreCase))
+            var candidates = (source ?? Array.Empty<string>())
+                .Where(g => !IsIgnoredOwner(g))
+                .Select(g => g.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
             return candidates.Length == 1 ? candidates[0] : "";
         }
