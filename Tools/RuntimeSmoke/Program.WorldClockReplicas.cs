@@ -214,6 +214,114 @@ internal static partial class Program
         target.ActiveMask = 1;
         target.W0 = weights[0] = 0.001f;
         Assert(!Merge(0f), "sub-visible weights cannot expose a clock jump");
+
+        // #26: Per-renderer, per-spectrum inertial Phillips spectrum seeding.
+        AuditCrestReplayFix("CrestWaterSync", "ApplyUpdaterMirrorState", "PlanInertialSpectrumUpdates");
+        AuditCrestReplayFix("CrestWaterSync", "ApplyUpdaterMirrorState", "CommitInertialSpectrumUpdate");
+        AuditCrestReplayFix("CrestWaterSync", "QualifyReplayRenderer", "ResetInertialSpectrumHistory");
+        AuditCrestReplayFix("CrestWaterSync", "ClearReplayState", "ResetInertialSpectrumHistory");
+        AuditCrestReplayFix("CrestWaterSync", "SnapshotCurrentSurface", "RememberLiveInertialSpectra");
+        WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags instFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var syncType = asm.GetType("SailwindCoop.Sync.CrestWaterSync", true);
+            var plan = syncType.GetMethod("PlanInertialSpectrumUpdates", instFlags);
+            var commit = syncType.GetMethod("CommitInertialSpectrumUpdate", instFlags);
+            var remember = syncType.GetMethod("RememberLiveInertialSpectra", instFlags);
+            var lastUpField = syncType.GetField("_lastAppliedWavesUp", instFlags);
+            var sync = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(syncType);
+            syncType.GetMethod("ResetInertialSpectrumHistory", instFlags).Invoke(sync, new object[] { null });
+
+            const int None = 0, Up = 1, Down = 2, Both = 3;
+            int Step(object renderer, object spec0, object spec1, int up, float inertia)
+            {
+                var args = new object[] { renderer, spec0, spec1, up, inertia, false, false };
+                plan.Invoke(sync, args);
+                bool applyUp = (bool)args[5];
+                bool applyDown = (bool)args[6];
+                if (applyUp)
+                    commit.Invoke(sync, new object[] { up == 0 ? 0 : 1, up == 0 ? spec0 : spec1, inertia, true });
+                if (applyDown)
+                {
+                    int downSlot = up == 0 ? 1 : 0;
+                    commit.Invoke(sync, new object[] { downSlot, downSlot == 0 ? spec0 : spec1, inertia, false });
+                }
+                return (applyUp ? Up : None) | (applyDown ? Down : None);
+            }
+
+            object r1 = new object(), r2 = new object(), s0 = new object(), s1 = new object(), s2 = new object();
+
+            // Invalid inertia before first valid projection leaves renderer unseeded.
+            Assert(Step(r1, s0, s1, 0, float.NaN) == None &&
+                Step(r1, s0, s1, 0, 0f) == None,
+                "invalid WavesInertia must not seed or mark spectra known");
+
+            // First valid projection on a new renderer initializes both up and down spectra once.
+            Assert(Step(r1, s0, s1, 0, 24f) == Both,
+                "first valid projection on a new renderer must seed both up and down spectra");
+            Assert(Step(r1, s0, s1, 0, 24f) == None,
+                "repeating the same valid projection must not overwrite either spectrum");
+
+            // Inertia change on same up updates only up, preserving down.
+            Assert(Step(r1, s0, s1, 0, 30f) == Up,
+                "WavesInertia change on the same renderer updates up without overwriting down");
+
+            // Normal cycle flip updates the newly rising spectrum and preserves the decaying down spectrum.
+            Assert(Step(r1, s0, s1, 1, 30f) == Up,
+                "normal up flip must preserve existing down spectrum");
+            Assert(Step(r1, s0, s1, 1, 30f) == None,
+                "repeat after up flip must not overwrite either spectrum");
+
+            // Resetting _lastAppliedWavesUp on the same renderer is not lost history for down.
+            lastUpField.SetValue(sync, -1);
+            Assert(Step(r1, s0, s1, 1, 30f) == Up,
+                "resetting _lastAppliedWavesUp alone must not overwrite known down spectrum");
+
+            // Leader -> Follower handover on a renderer with live history preserves down while refreshing up.
+            object rLive = new object(), sLive0 = new object(), sLive1 = new object();
+            remember.Invoke(sync, new object[] { rLive, sLive0, sLive1 });
+            Assert(Step(rLive, sLive0, sLive1, 0, 22f) == Up,
+                "handover on a live renderer refreshes up without overwriting down");
+            Assert(Step(rLive, sLive0, sLive1, 0, 22f) == None,
+                "subsequent frame after handover performs no redundant spectrum writes");
+
+            // Null down spectrum is skipped and retried alone once non-null.
+            object rNullDown = new object();
+            Assert(Step(rNullDown, s0, null, 0, 20f) == Up,
+                "null down spectrum still initializes up without failing");
+            Assert(Step(rNullDown, s0, s1, 0, 20f) == Down,
+                "missing down spectrum is seeded alone once available without rewriting up");
+            Assert(Step(rNullDown, s0, s1, 0, 20f) == None,
+                "once both spectra are known no further writes occur");
+
+            // Null up spectrum still seeds down and retries only up once non-null.
+            object rNullUp = new object();
+            Assert(Step(rNullUp, null, s1, 0, 20f) == Down,
+                "null up spectrum still initializes available down spectrum");
+            Assert(Step(rNullUp, s0, s1, 0, 20f) == Up,
+                "missing up spectrum is seeded alone once available without rewriting down");
+            Assert(Step(rNullUp, s0, s1, 0, 20f) == None,
+                "steady state after delayed up spectrum performs zero writes");
+
+            // Shared spectrum object between both inertial sets is applied only once.
+            object rShared = new object(), sShared = new object();
+            Assert(Step(rShared, sShared, sShared, 0, 18f) == Up,
+                "shared spectrum object must be initialized only once");
+            Assert(Step(rShared, sShared, sShared, 0, 18f) == None,
+                "shared spectrum repeat performs zero writes");
+            Assert(Step(rShared, sShared, sShared, 1, 26f) == Up,
+                "shared spectrum flip applies only once");
+
+            // Renderer replacement reinitializes both sets even if spectrum references repeat.
+            Assert(Step(r2, s0, s1, 1, 16f) == Both,
+                "renderer replacement must reinitialize both up and down spectra");
+            Assert(Step(r2, s0, s1, 1, 16f) == None,
+                "steady state on replacement renderer performs zero writes");
+
+            // Replacing a single spectrum instance on the same renderer seeds only the new instance.
+            Assert(Step(r2, s2, s1, 1, 16f) == Down,
+                "new spectrum instance on same renderer is seeded alone");
+        });
     }
 
     private static void TestFailedLegacyBaseRetry()

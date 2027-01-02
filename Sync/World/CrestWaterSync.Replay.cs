@@ -119,6 +119,9 @@ namespace SailwindCoop.Sync
         private float _lastKnownWavesInertia = float.NaN;
         private float _lastAppliedWavesInertia = float.NaN;
         private int _lastAppliedWavesUp = -1;
+        private object _spectrumHistoryRenderer;
+        private object _knownInertialSpectrum0;
+        private object _knownInertialSpectrum1;
         private int _lastReplayAppliedFrame = -1;
         private float _lastBaseRefreshRequest = -10f;
         private uint _refreshAttemptBaseId;
@@ -174,8 +177,7 @@ namespace SailwindCoop.Sync
             _lastAppliedRenderTick = double.NaN;
             _lastReplayStatus = WaveReplayStatus.None;
             _lastKnownWavesInertia = float.NaN;
-            _lastAppliedWavesInertia = float.NaN;
-            _lastAppliedWavesUp = -1;
+            ResetInertialSpectrumHistory();
             _lastReplayAppliedFrame = -1;
             _lastBaseRefreshRequest = -10f;
             _refreshAttemptBaseId = 0u;
@@ -320,6 +322,7 @@ namespace SailwindCoop.Sync
                         origin.x, origin.z);
                 }
             }
+            RememberLiveInertialSpectra(ocean, sets[1]._spectrum, sets[2]._spectrum);
             _lastAppliedWaveTime = waveTime;
             _renderedOcean = ocean;
             _hasRenderedSurface = true;
@@ -768,9 +771,8 @@ namespace SailwindCoop.Sync
             _appliedBaseId = 0u;
             _appliedBase = null;
             _phasesWrittenForBase = false;
-            _lastAppliedWavesInertia = float.NaN;
+            ResetInertialSpectrumHistory();
             _lastKnownWavesInertia = float.NaN;
-            _lastAppliedWavesUp = -1;
             _lastReplayAppliedFrame = -1;
             _layoutRejectedBubble = _layoutRejectedEpoch = _layoutRejectedLeader = _layoutRejectedBaseId = 0u;
             _refreshAttemptBaseId = 0u;
@@ -882,7 +884,7 @@ namespace SailwindCoop.Sync
                 ApplyExactSampledSets(sets, sampled, localOrigin);
             }
 
-            ApplyUpdaterMirrorState(updater, sets, sampled);
+            ApplyUpdaterMirrorState(ocean, updater, sets, sampled);
 
             _lastAppliedWaveTime = sampled.WaveTime;
             _renderedOcean = ocean;
@@ -1092,7 +1094,82 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void ApplyUpdaterMirrorState(OceanUpdaterCrest updater, ShapeGerstnerBatched[] sets, SampledWaveFrame sampled)
+        private void ResetInertialSpectrumHistory(object renderer = null)
+        {
+            _spectrumHistoryRenderer = renderer;
+            _knownInertialSpectrum0 = null;
+            _knownInertialSpectrum1 = null;
+            _lastAppliedWavesInertia = float.NaN;
+            _lastAppliedWavesUp = -1;
+        }
+
+        private bool IsInertialSpectrumKnown(object spectrum) =>
+            spectrum != null &&
+            (ReferenceEquals(_knownInertialSpectrum0, spectrum) || ReferenceEquals(_knownInertialSpectrum1, spectrum));
+
+        private void MarkInertialSpectrumKnown(int slot, object spectrum)
+        {
+            if (spectrum == null) return;
+            if (slot == 0) _knownInertialSpectrum0 = spectrum;
+            else _knownInertialSpectrum1 = spectrum;
+        }
+
+        private void RememberLiveInertialSpectra(object renderer, object spectrum0, object spectrum1)
+        {
+            if (renderer == null) return;
+            if (!ReferenceEquals(_spectrumHistoryRenderer, renderer))
+                ResetInertialSpectrumHistory(renderer);
+            MarkInertialSpectrumKnown(0, spectrum0);
+            MarkInertialSpectrumKnown(1, spectrum1);
+            // Refresh the rising set on the next follower projection without overwriting
+            // the existing decaying spectrum history of the same renderer.
+            _lastAppliedWavesInertia = float.NaN;
+            _lastAppliedWavesUp = -1;
+        }
+
+        private void PlanInertialSpectrumUpdates(object renderer, object spectrum0, object spectrum1,
+            int up, float wavesInertia, out bool applyUp, out bool applyDown)
+        {
+            applyUp = false;
+            applyDown = false;
+            if (renderer == null) return;
+            if (!ReferenceEquals(_spectrumHistoryRenderer, renderer))
+                ResetInertialSpectrumHistory(renderer);
+            if (!Finite(wavesInertia) || wavesInertia <= 0f) return;
+
+            int upSlot = up == 0 ? 0 : 1;
+            int downSlot = 1 - upSlot;
+            object upSpectrum = upSlot == 0 ? spectrum0 : spectrum1;
+            object downSpectrum = downSlot == 0 ? spectrum0 : spectrum1;
+
+            if (upSpectrum != null &&
+                (!IsInertialSpectrumKnown(upSpectrum) ||
+                 upSlot != _lastAppliedWavesUp ||
+                 float.IsNaN(_lastAppliedWavesInertia) ||
+                 Math.Abs(wavesInertia - _lastAppliedWavesInertia) > 0.001f))
+            {
+                applyUp = true;
+            }
+
+            if (downSpectrum != null &&
+                !ReferenceEquals(downSpectrum, upSpectrum) &&
+                !IsInertialSpectrumKnown(downSpectrum))
+            {
+                applyDown = true;
+            }
+        }
+
+        private void CommitInertialSpectrumUpdate(int slot, object spectrum, float wavesInertia, bool isUp)
+        {
+            MarkInertialSpectrumKnown(slot, spectrum);
+            if (isUp)
+            {
+                _lastAppliedWavesInertia = wavesInertia;
+                _lastAppliedWavesUp = slot == 0 ? 0 : 1;
+            }
+        }
+
+        private void ApplyUpdaterMirrorState(OceanRenderer ocean, OceanUpdaterCrest updater, ShapeGerstnerBatched[] sets, SampledWaveFrame sampled)
         {
             int up = sampled.WavesUp == 0 ? 0 : 1;
             SetWavesUp(updater, up);
@@ -1104,20 +1181,29 @@ namespace SailwindCoop.Sync
             if (waves != null)
                 updater.transform.rotation = waves.transform.rotation;
 
-            // Keep the inertial Phillips spectrum identical to the leader's WavesInertia
-            // (re-applying whenever WavesInertia OR the active inertial set index changes).
-            if (Finite(sampled.WavesInertia) && sampled.WavesInertia > 0f &&
-                (up != _lastAppliedWavesUp || float.IsNaN(_lastAppliedWavesInertia) ||
-                 Mathf.Abs(sampled.WavesInertia - _lastAppliedWavesInertia) > 0.001f))
+            // Keep the rising inertial Phillips spectrum matched to the leader's WavesInertia,
+            // and seed an unseen decaying spectrum once per renderer/instance without overwriting
+            // valid down-set history on normal cycle flips or handovers.
+            var spec0 = sets[1] != null ? sets[1]._spectrum : null;
+            var spec1 = sets[2] != null ? sets[2]._spectrum : null;
+            PlanInertialSpectrumUpdates(ocean, spec0, spec1, up, sampled.WavesInertia, out bool applyUp, out bool applyDown);
+            if (applyUp || applyDown)
             {
-                var upSet = sets[1 + up];
-                if (upSet != null && upSet._spectrum != null)
+                float windMult = GetWindSpeedMult(updater);
+                float smallMult = GetSmallWavesMult(updater);
+                float windSpeed = sampled.WavesInertia * windMult;
+                if (applyUp)
                 {
-                    float windMult = GetWindSpeedMult(updater);
-                    float smallMult = GetSmallWavesMult(updater);
-                    upSet._spectrum.ApplyPhillipsSpectrum(sampled.WavesInertia * windMult, smallMult);
-                    _lastAppliedWavesInertia = sampled.WavesInertia;
-                    _lastAppliedWavesUp = up;
+                    var upSpec = up == 0 ? spec0 : spec1;
+                    upSpec.ApplyPhillipsSpectrum(windSpeed, smallMult);
+                    CommitInertialSpectrumUpdate(up, upSpec, sampled.WavesInertia, isUp: true);
+                }
+                if (applyDown)
+                {
+                    int down = 1 - up;
+                    var downSpec = down == 0 ? spec0 : spec1;
+                    downSpec.ApplyPhillipsSpectrum(windSpeed, smallMult);
+                    CommitInertialSpectrumUpdate(down, downSpec, sampled.WavesInertia, isUp: false);
                 }
             }
         }
