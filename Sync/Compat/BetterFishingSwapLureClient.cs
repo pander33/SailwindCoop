@@ -33,13 +33,27 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<uint,Pending> PendingByRod=new Dictionary<uint,Pending>();
         private static readonly Dictionary<uint,Wire.Projection> Slots=new Dictionary<uint,Wire.Projection>();
         private static readonly Dictionary<uint,AppliedVisual> Applied=new Dictionary<uint,AppliedVisual>();
-        private static readonly HashSet<uint> Queries=new HashSet<uint>();
+        private static readonly SwapLureSlotQueryTracker SlotQueries=new SwapLureSlotQueryTracker();
         private static readonly HashSet<uint> ExpectedGrants=new HashSet<uint>();
         private static readonly Dictionary<uint,SpawnObjectMsg> GrantSnapshots=new Dictionary<uint,SpawnObjectMsg>();
-        private static float _nextQuery;
+        private static double _nextQuery;
         private static ulong _seenSession;private static long _seenTicket;private static uint _seenBubble,_seenEpoch;
         private static readonly Dictionary<uint,float> AckSentAt=new Dictionary<uint,float>();
         private static float _nextAck;
+        private static double MonotonicNowSeconds() => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        private static bool SendSlotQuery(DedicatedClientSession client, uint bubble, uint epoch, uint rodId)
+        {
+            try
+            {
+                SendOnCut(client, Wire.QueryId, bubble, epoch, BitConverter.GetBytes(rodId));
+                return true;
+            }
+            catch (Exception e)
+            {
+                PatchGuard.Fail(ex => Plugin.Logger.LogWarning("[SwapLureV1] " + ex), e);
+                return false;
+            }
+        }
         private static bool TryCut(out DedicatedClientSession client,out uint bubble,out uint epoch)
         {
             var coop=CoopBehaviour.Instance;client=coop?.Dedicated;bubble=coop?.Authority?.ActiveBubbleId??0;epoch=coop?.Authority?.ActiveBubbleEpoch??0;
@@ -73,8 +87,8 @@ namespace SailwindCoop.Sync
             _handle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.ModGuid,DisplayName="Better Fishing lure transaction",ModVersion="1.7.2",SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag,PrefabFingerprint=0x21D1A590u});
             _handle.Net.RegisterReliableHandler(Wire.ResponseId,(ctx,r)=>{if(TryServerPayload(ctx,r,out var body)&&Wire.TryRead(body,out Wire.Reply a))Receive(a);});
             _handle.Net.RegisterReliableHandler(Wire.ProjectionId,(ctx,r)=>{if(TryServerPayload(ctx,r,out var body)&&Wire.TryRead(body,out Wire.Projection p))Receive(p);});
-            _handle.ItemRegistered+=(id,prefab,obj)=>{if(prefab==Wire.RodPrefab&&Queries.Count<4096){Queries.Add(id);Applied.Remove(id);Slots.Remove(id);AckSentAt.Remove(id);}};
-            _handle.ItemDespawned+=id=>{Queries.Remove(id);Slots.Remove(id);Applied.Remove(id);AckSentAt.Remove(id);ExpectedGrants.Remove(id);GrantSnapshots.Remove(id);var gone=PendingByRod.Values.FirstOrDefault(x=>x.Returned==id);if(gone!=null)PendingByRod.Remove(gone.Request.Rod);};
+            _handle.ItemRegistered+=(id,prefab,obj)=>{if(prefab==Wire.RodPrefab){SlotQueries.OnItemRegistered(id);Applied.Remove(id);Slots.Remove(id);AckSentAt.Remove(id);}};
+            _handle.ItemDespawned+=id=>{SlotQueries.OnItemDespawned(id);Slots.Remove(id);Applied.Remove(id);AckSentAt.Remove(id);ExpectedGrants.Remove(id);GrantSnapshots.Remove(id);var gone=PendingByRod.Values.FirstOrDefault(x=>x.Returned==id);if(gone!=null)PendingByRod.Remove(gone.Request.Rod);};
             _handle.SessionEnded+=_=>Clear();
             _handle.SessionStarted+=_=>{Clear();ScanRods();};
             _handle.NetworkTick+=Tick;
@@ -124,21 +138,19 @@ namespace SailwindCoop.Sync
             }
             return proved.ToArray();
         }
-        private static void ScanRods(){foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(Queries.Count<4096&&_handle.Entities.TryGetItemId(rod,out uint id))Queries.Add(id);}
-        private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();Queries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();AckSentAt.Clear();_seenSession=0;_seenTicket=0;_seenBubble=_seenEpoch=0;_nextQuery=_nextAck=0;}
+        private static void ScanRods(){foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(_handle.Entities.TryGetItemId(rod,out uint id))SlotQueries.Enqueue(id);}
+        private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();SlotQueries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();AckSentAt.Clear();_seenSession=0;_seenTicket=0;_seenBubble=_seenEpoch=0;_nextQuery=0;_nextAck=0;}
         internal static bool TryRequest(ShipItemFishingRod rod,PickupableItem input)
         {
             if(!TryCut(out var client,out var bubble,out var epoch)||rod==null||input==null||!_handle.Entities.TryGetItemId(rod,out uint rodId)||!_handle.Entities.TryGetItemId(input,out uint sourceId)||
                 !Wire.ValidId(rodId)||!Wire.ValidId(sourceId)||ItemSync.Instance==null)return false;
             if(PendingByRod.ContainsKey(rodId))return true; // Repeated clicks cannot issue a second replacement.
             if(PendingByRod.Count>=1||PendingByRod.Values.Any(x=>x.Request.Incoming==sourceId))return false;
-            if(rod.health>0f&&!Slots.ContainsKey(rodId)&&Queries.Remove(rodId))
-            {
-                // Prioritize the pending slot query for this equipped rod so we do not submit
-                // SlotRevision=0 before WorldServer replies with its current slot revision.
-                SendOnCut(client,Wire.QueryId,bubble,epoch,BitConverter.GetBytes(rodId));
-                return false;
-            }
+            var queryCut = new SwapLureQueryCut(client.SessionId, client.JoinTicket, Epoch, bubble, epoch, rodId);
+            var waitOutcome = SlotQueries.EvaluateClick(in queryCut, rod.health > 0f, Slots.ContainsKey(rodId),
+                MonotonicNowSeconds(), id => SendSlotQuery(client, bubble, epoch, id));
+            if (waitOutcome == SwapLureSlotWaitOutcome.Waiting) return true;
+            if (waitOutcome == SwapLureSlotWaitOutcome.SendFailed) return false;
             if(!ItemSync.Instance.TryPrepareSwapLureInputs(rod,input,out uint preparedRodId,out uint rodRev,out uint preparedSourceId,out uint sourceRev)||
                 preparedRodId!=rodId||preparedSourceId!=sourceId)return false;
             Slots.TryGetValue(rodId,out var p);
@@ -166,14 +178,20 @@ namespace SailwindCoop.Sync
             if(_seenSession!=currentClient.SessionId||_seenTicket!=currentClient.JoinTicket||_seenBubble!=currentBubble||_seenEpoch!=currentEpoch)
             {
                 _seenSession=currentClient.SessionId;_seenTicket=currentClient.JoinTicket;_seenBubble=currentBubble;_seenEpoch=currentEpoch;
-                Slots.Clear();Applied.Clear();AckSentAt.Clear();Queries.Clear();ScanRods();
+                Slots.Clear();Applied.Clear();AckSentAt.Clear();SlotQueries.Clear();ScanRods();
             }
             foreach(var p in PendingByRod.Values.ToArray())
             {
                 if(Time.realtimeSinceStartup-p.LastSent>=1f)Send(p);
             }
             // Flush in bounded batches; registration of every remote rod can arrive during join.
-            if(Queries.Count>0 && Time.realtimeSinceStartup>=_nextQuery && TryCut(out var client,out var bubble,out var epoch)){uint id=Queries.First();Queries.Remove(id);_nextQuery=Time.realtimeSinceStartup+0.1f;SendOnCut(client,Wire.QueryId,bubble,epoch,BitConverter.GetBytes(id));}
+            double nowMonotonic = MonotonicNowSeconds();
+            if(SlotQueries.QueuedCount>0 && nowMonotonic>=_nextQuery && TryCut(out var client,out var bubble,out var epoch))
+            {
+                _nextQuery=nowMonotonic+0.1;
+                SlotQueries.TryPumpNext(client.SessionId,client.JoinTicket,Epoch,bubble,epoch,nowMonotonic,
+                    id=>SendSlotQuery(client,bubble,epoch,id));
+            }
             foreach(var p in Slots.Values.ToArray())TryApply(p);
             PumpProjectionAck();
             foreach(var pair in GrantSnapshots.ToArray()) if(ItemSync.Instance?.TryApplySwapLureGrant(pair.Value)==true){GrantSnapshots.Remove(pair.Key);ExpectedGrants.Remove(pair.Key);var done=PendingByRod.Values.FirstOrDefault(x=>x.Returned==pair.Key);if(done!=null)PendingByRod.Remove(done.Request.Rod);}
@@ -186,18 +204,19 @@ namespace SailwindCoop.Sync
             if(!a.Applied||!a.GrantAvailable)
             {
                 PendingByRod.Remove(match.Request.Rod);ExpectedGrants.Remove(a.Returned);GrantSnapshots.Remove(a.Returned);
-                if(a.Applied&&Queries.Count<4096)Queries.Add(match.Request.Rod);
+                if(a.Applied)SlotQueries.Enqueue(match.Request.Rod);
             }
             if(!a.Applied){CoopBehaviour.Instance?.ShowToast("The server could not replace this lure. Your items were not changed.");return;}
             // The server's absolute projection never replays the native consumption coroutine.
             if(a.GrantAvailable&&ExpectedGrants.Count<32){match.Returned=a.Returned;ExpectedGrants.Add(a.Returned);}
             // A historical operation outcome is not a current slot projection. The server
             // separately sends the current scoped slot; a query repairs a lost projection.
-            if(Queries.Count<4096)Queries.Add(match.Request.Rod);
+            SlotQueries.Enqueue(match.Request.Rod);
         }
         private static void Receive(Wire.Projection p)
         {
             if(!Active||!p.Valid||p.Epoch!=Epoch)return;
+            SlotQueries.OnProjectionReceived(p.Rod);
             Slots.TryGetValue(p.Rod,out var old); if(!Wire.IsNewProjection(Epoch,old,p))return;
             if(Slots.Count>=4096&&!Slots.ContainsKey(p.Rod))return;
             Slots[p.Rod]=p;if(!old.Valid||old.SlotRevision!=p.SlotRevision)AckSentAt.Remove(p.Rod);TryApply(p);

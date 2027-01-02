@@ -378,6 +378,93 @@ internal static partial class Program
             trySendCalls.Contains("SendWritten") &&
             trySendCalls.Contains("Send"),
             "DedicatedClientSession.TrySendReliableItemState must validate the active cut and transmit via Interactive/ReliableOrdered");
+
+        // 6. #28 Slot QueryId wait window: unified SendSlotQuery, monotonic 1s window, no deadline extension,
+        // dormant fallback at 1100ms, early projection at 200ms, cut change, despawn, re-register, send failure, 4096 bound.
+        var tracker = new SwapLureSlotQueryTracker();
+        var queried = new List<uint>();
+        var cutA = new SwapLureQueryCut(session: 10, joinTicket: 1, worldEpoch: 5, bubble: 2, bubbleEpoch: 3, rod: 500);
+
+        // 6a. Tick-initiated query at 0ms, clicks at 100ms and 900ms wait silently without extending deadline or re-querying;
+        // click at 1100ms falls back to SlotRevision=0 without re-queuing.
+        tracker.OnItemRegistered(500);
+        Assert(tracker.TryPumpNext(10, 1, 5, 2, 3, 0.0, id => { queried.Add(id); return true; }) &&
+            queried.SequenceEqual(new uint[] { 500 }) && tracker.IsWaiting(500),
+            "Tick sends initial QueryId and opens 1s wait window");
+        Assert(tracker.EvaluateClick(in cutA, rodHasWear: true, hasSlot: false, 0.1, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Waiting,
+            "click at 100ms waits silently without sending second QueryId");
+        Assert(tracker.EvaluateClick(in cutA, rodHasWear: true, hasSlot: false, 0.9, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Waiting,
+            "click at 900ms still waits and does not extend 0ms deadline");
+        Assert(queried.Count == 1, "active wait suppresses repeat queries");
+        Assert(tracker.EvaluateClick(in cutA, rodHasWear: true, hasSlot: false, 1.1, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Proceed &&
+            !tracker.IsWaiting(500) && tracker.QueuedCount == 0 && queried.Count == 1,
+            "click at 1100ms falls back to SlotRevision=0 without re-queuing on every click");
+        // Subsequent click on dormant rod after timeout still proceeds without re-querying.
+        Assert(tracker.EvaluateClick(in cutA, rodHasWear: true, hasSlot: false, 1.2, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Proceed &&
+            queried.Count == 1,
+            "dormant rod after timeout proceeds without query spam");
+
+        // 6b. Click-initiated query at 0ms -> click at 100ms waits -> projection arrives at 200ms -> click at 250ms proceeds with slot.
+        queried.Clear();
+        tracker.OnItemRegistered(501);
+        var cut501 = new SwapLureQueryCut(10, 1, 5, 2, 3, 501);
+        Assert(tracker.EvaluateClick(in cut501, rodHasWear: true, hasSlot: false, 0.0, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Waiting &&
+            queried.SequenceEqual(new uint[] { 501 }) && tracker.IsWaiting(501),
+            "first click on queued rod sends prioritized QueryId and enters wait");
+        Assert(tracker.EvaluateClick(in cut501, rodHasWear: true, hasSlot: false, 0.1, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Waiting &&
+            queried.Count == 1,
+            "repeat click at 100ms waits silently");
+        tracker.OnProjectionReceived(501);
+        Assert(!tracker.IsWaiting(501) &&
+            tracker.EvaluateClick(in cut501, rodHasWear: true, hasSlot: true, 0.2, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Proceed &&
+            queried.Count == 1,
+            "valid projection at 200ms clears wait and allows immediate swap with actual slot");
+
+        // 6c. Cut change, despawn, re-register, and send failure all clear wait entries cleanly.
+        queried.Clear();
+        tracker.OnItemRegistered(502);
+        var cut502 = new SwapLureQueryCut(10, 1, 5, 2, 3, 502);
+        Assert(tracker.EvaluateClick(in cut502, rodHasWear: true, hasSlot: false, 10.0, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Waiting,
+            "initial click on rod 502 enters wait");
+        var cut502NewEpoch = new SwapLureQueryCut(10, 1, 5, 2, 4, 502);
+        Assert(tracker.EvaluateClick(in cut502NewEpoch, rodHasWear: true, hasSlot: false, 10.1, id => { queried.Add(id); return true; }) == SwapLureSlotWaitOutcome.Proceed &&
+            !tracker.IsWaiting(502),
+            "cut change invalidates stale in-flight wait");
+
+        tracker.OnItemRegistered(503);
+        var cut503 = new SwapLureQueryCut(10, 1, 5, 2, 3, 503);
+        Assert(tracker.EvaluateClick(in cut503, rodHasWear: true, hasSlot: false, 20.0, id => true) == SwapLureSlotWaitOutcome.Waiting && tracker.IsWaiting(503),
+            "initial click on rod 503 enters wait");
+        tracker.OnItemDespawned(503);
+        Assert(!tracker.IsWaiting(503) && tracker.QueuedCount == 0, "despawn clears queued and in-flight wait");
+
+        tracker.OnItemRegistered(504);
+        var cut504 = new SwapLureQueryCut(10, 1, 5, 2, 3, 504);
+        Assert(tracker.EvaluateClick(in cut504, rodHasWear: true, hasSlot: false, 30.0, id => throw new InvalidOperationException("net")) == SwapLureSlotWaitOutcome.SendFailed &&
+            !tracker.IsWaiting(504),
+            "failed query send clears in-flight entry and reports SendFailed");
+
+        // 6d. Bounded 4096 table limit on both queued and in-flight maps.
+        tracker.Clear();
+        for (uint id = 1; id <= 4200; id++) tracker.OnItemRegistered(id);
+        Assert(tracker.QueuedCount == SwapLureSlotQueryTracker.MaxEntries, "queued map bounded at 4096");
+        for (uint id = 1; id <= 4200; id++)
+        {
+            var c = new SwapLureQueryCut(1, 1, 1, 1, 1, id);
+            tracker.SendSlotQuery(in c, 50.0, _ => true);
+        }
+        Assert(tracker.InFlightCount == SwapLureSlotQueryTracker.MaxEntries, "in-flight map bounded at 4096");
+
+        // 6e. Cecil IL verification: BetterFishingSwapLureClient routes both TryRequest and Tick through unified SendSlotQuery / SlotQueries.
+        var clientType = plugin.MainModule.GetType("SailwindCoop.Sync.BetterFishingSwapLureClient");
+        var tryReqCalls = clientType.Methods.Single(m => m.Name == "TryRequest").Body.Instructions
+            .Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToList();
+        var tickCalls = clientType.Methods.Single(m => m.Name == "Tick").Body.Instructions
+            .Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToList();
+        Assert(tryReqCalls.Contains("EvaluateClick") && tryReqCalls.Contains("MonotonicNowSeconds") &&
+            tickCalls.Contains("TryPumpNext") && tickCalls.Contains("MonotonicNowSeconds") &&
+            clientType.Methods.Any(m => m.Name == "SendSlotQuery"),
+            "BetterFishingSwapLureClient must route both TryRequest and Tick through unified SendSlotQuery and monotonic SwapLureSlotQueryTracker");
     }
     private static void VerifySwapLureGrantFence()
     {

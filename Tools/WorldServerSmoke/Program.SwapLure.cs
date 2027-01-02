@@ -370,7 +370,7 @@ internal static partial class Program
         Assert(!File.Exists(json),"portable refusal happens before publication");
     }
 
-    private static void TestSwapLureOrderedFlush(string tempRoot)
+    private static void TestSwapLureOrderedFlushAndDormantQuery(string tempRoot)
     {
         var cfg = FishingConfig(tempRoot, "swap-lure-ordered-flush");
         var mod = MakeModRec(SwapLureWire.ModGuid, ModRequirementPolicy.ClientOptional, SwapLureWire.Schema, 0x21D1A590u, "1.7.2");
@@ -437,6 +437,12 @@ internal static partial class Program
             return packet.BubbleEpoch == session.Routing.BubbleEpoch &&
                 SwapLureWire.TryUnwrapIngress(packet.Payload, session.Routing.BubbleId, session.Routing.BubbleEpoch, packet.Payload.Length - 8, out body);
         }
+
+        // 0. Dormant stock rod (no canonical slot yet): QueryId emits no projection and SlotRevision=0 is permitted.
+        transport.Sent.Clear();
+        SendSwap(90, SwapLureWire.QueryId, BitConverter.GetBytes(rodId));
+        Assert(!transport.Sent.Any(s => s.SessionId == 90 && s.Msg is ModPacketReliableMsg m && m.MessageId == SwapLureWire.ProjectionId),
+            "dormant rod without canonical slot must not emit a ProjectionId on QueryId");
 
         // 1. Simulate lost Unreliable rod revision 6 after revision 5: WorldServer still holds rev 5 / health 1f.
         // Without the reliable rod flush, only flushing held (rev 3) before SwapLure(rodRev=6, incomingRev=3) fails.

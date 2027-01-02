@@ -235,4 +235,211 @@ namespace SailwindCoop.Sync
             SentCount = sentCount;
         }
     }
+
+    internal readonly struct SwapLureQueryCut : IEquatable<SwapLureQueryCut>
+    {
+        internal readonly ulong Session;
+        internal readonly long JoinTicket;
+        internal readonly ulong WorldEpoch;
+        internal readonly uint Bubble;
+        internal readonly uint BubbleEpoch;
+        internal readonly uint Rod;
+
+        internal SwapLureQueryCut(ulong session, long joinTicket, ulong worldEpoch, uint bubble, uint bubbleEpoch, uint rod)
+        {
+            Session = session;
+            JoinTicket = joinTicket;
+            WorldEpoch = worldEpoch;
+            Bubble = bubble;
+            BubbleEpoch = bubbleEpoch;
+            Rod = rod;
+        }
+
+        public bool Equals(SwapLureQueryCut other) =>
+            Session == other.Session &&
+            JoinTicket == other.JoinTicket &&
+            WorldEpoch == other.WorldEpoch &&
+            Bubble == other.Bubble &&
+            BubbleEpoch == other.BubbleEpoch &&
+            Rod == other.Rod;
+
+        public override bool Equals(object obj) => obj is SwapLureQueryCut other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = Session.GetHashCode();
+                h = (h * 397) ^ JoinTicket.GetHashCode();
+                h = (h * 397) ^ WorldEpoch.GetHashCode();
+                h = (h * 397) ^ (int)Bubble;
+                h = (h * 397) ^ (int)BubbleEpoch;
+                h = (h * 397) ^ (int)Rod;
+                return h;
+            }
+        }
+    }
+
+    internal enum SwapLureSlotWaitOutcome
+    {
+        Proceed = 0,
+        Waiting = 1,
+        SendFailed = 2,
+    }
+
+    // Unified QueryId wait tracker shared by background Tick and interactive TryRequest clicks.
+    // Suppresses duplicate queries and premature SlotRevision=0 submissions for up to 1s per cut
+    // without extending the deadline on repeat clicks or treating a timeout as a confirmed empty slot.
+    internal sealed class SwapLureSlotQueryTracker
+    {
+        internal const double WaitWindowSeconds = 1.0;
+        internal const int MaxEntries = 4096;
+
+        private readonly struct InFlightQuery
+        {
+            internal readonly SwapLureQueryCut Cut;
+            internal readonly double SentAtSeconds;
+
+            internal InFlightQuery(SwapLureQueryCut cut, double sentAtSeconds)
+            {
+                Cut = cut;
+                SentAtSeconds = sentAtSeconds;
+            }
+        }
+
+        private readonly HashSet<uint> _queued = new HashSet<uint>();
+        private readonly Dictionary<uint, InFlightQuery> _inFlight = new Dictionary<uint, InFlightQuery>();
+
+        internal int QueuedCount => _queued.Count;
+        internal int InFlightCount => _inFlight.Count;
+
+        internal bool IsWaiting(uint rodId) => _inFlight.ContainsKey(rodId);
+
+        internal void Enqueue(uint rodId)
+        {
+            if (rodId == 0u || _queued.Count >= MaxEntries) return;
+            _queued.Add(rodId);
+        }
+
+        internal void OnItemRegistered(uint rodId)
+        {
+            if (rodId == 0u) return;
+            _inFlight.Remove(rodId);
+            Enqueue(rodId);
+        }
+
+        internal void OnItemDespawned(uint rodId)
+        {
+            _queued.Remove(rodId);
+            _inFlight.Remove(rodId);
+        }
+
+        internal void OnProjectionReceived(uint rodId)
+        {
+            _queued.Remove(rodId);
+            _inFlight.Remove(rodId);
+        }
+
+        internal void Clear()
+        {
+            _queued.Clear();
+            _inFlight.Clear();
+        }
+
+        internal bool SendSlotQuery(in SwapLureQueryCut cut, double nowSeconds, Func<uint, bool> sendQuery)
+        {
+            _queued.Remove(cut.Rod);
+            if (cut.Rod == 0u || sendQuery == null)
+            {
+                _inFlight.Remove(cut.Rod);
+                return false;
+            }
+
+            bool sent;
+            try
+            {
+                sent = sendQuery(cut.Rod);
+            }
+            catch
+            {
+                _inFlight.Remove(cut.Rod);
+                return false;
+            }
+
+            if (!sent)
+            {
+                _inFlight.Remove(cut.Rod);
+                return false;
+            }
+
+            if (!_inFlight.ContainsKey(cut.Rod) && _inFlight.Count >= MaxEntries)
+                PruneExpired(nowSeconds);
+            if (_inFlight.ContainsKey(cut.Rod) || _inFlight.Count < MaxEntries)
+                _inFlight[cut.Rod] = new InFlightQuery(cut, nowSeconds);
+            return true;
+        }
+
+        internal bool TryPumpNext(ulong session, long joinTicket, ulong worldEpoch, uint bubble, uint bubbleEpoch,
+            double nowSeconds, Func<uint, bool> sendQuery)
+        {
+            if (_queued.Count == 0) return false;
+            uint rodId = 0u;
+            foreach (uint candidate in _queued) { rodId = candidate; break; }
+            var cut = new SwapLureQueryCut(session, joinTicket, worldEpoch, bubble, bubbleEpoch, rodId);
+            return SendSlotQuery(in cut, nowSeconds, sendQuery);
+        }
+
+        internal SwapLureSlotWaitOutcome EvaluateClick(in SwapLureQueryCut cut, bool rodHasWear, bool hasSlot,
+            double nowSeconds, Func<uint, bool> sendQuery)
+        {
+            if (hasSlot)
+            {
+                _queued.Remove(cut.Rod);
+                _inFlight.Remove(cut.Rod);
+                return SwapLureSlotWaitOutcome.Proceed;
+            }
+
+            if (!rodHasWear)
+                return SwapLureSlotWaitOutcome.Proceed;
+
+            if (_inFlight.TryGetValue(cut.Rod, out var active))
+            {
+                if (!active.Cut.Equals(cut))
+                {
+                    _inFlight.Remove(cut.Rod);
+                }
+                else if (nowSeconds >= active.SentAtSeconds && nowSeconds - active.SentAtSeconds < WaitWindowSeconds)
+                {
+                    return SwapLureSlotWaitOutcome.Waiting;
+                }
+                else
+                {
+                    _inFlight.Remove(cut.Rod);
+                    return SwapLureSlotWaitOutcome.Proceed;
+                }
+            }
+
+            if (_queued.Contains(cut.Rod))
+            {
+                return SendSlotQuery(in cut, nowSeconds, sendQuery)
+                    ? SwapLureSlotWaitOutcome.Waiting
+                    : SwapLureSlotWaitOutcome.SendFailed;
+            }
+
+            return SwapLureSlotWaitOutcome.Proceed;
+        }
+
+        private void PruneExpired(double nowSeconds)
+        {
+            List<uint> expired = null;
+            foreach (var kv in _inFlight)
+            {
+                if (nowSeconds < kv.Value.SentAtSeconds || nowSeconds - kv.Value.SentAtSeconds >= WaitWindowSeconds)
+                    (expired ?? (expired = new List<uint>())).Add(kv.Key);
+            }
+            if (expired == null) return;
+            for (int i = 0; i < expired.Count; i++)
+                _inFlight.Remove(expired[i]);
+        }
+    }
 }
