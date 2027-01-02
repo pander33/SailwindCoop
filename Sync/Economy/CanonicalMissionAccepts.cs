@@ -48,8 +48,12 @@ namespace SailwindCoop.Sync
 
         // Same selector as vanilla IslandMissionOffice.PlayerAlreadyHasMission. Reopening or
         // paging the board constructs different Mission objects for the very same offer.
+        // Postal Expansion 1.1.4+ shares prefab 221 across ordinary and special mail, so keep
+        // mail kinds distinct instead of colliding on prefab index alone.
         internal static bool SameRoute(MissionEntry a, MissionEntry b) => a.OriginPort == b.OriginPort &&
-            a.DestinationPort == b.DestinationPort && a.GoodPrefabIndex == b.GoodPrefabIndex;
+            a.DestinationPort == b.DestinationPort && a.GoodPrefabIndex == b.GoodPrefabIndex &&
+            a.PostalKind == b.PostalKind &&
+            string.Equals(a.PostalLetterId ?? "", b.PostalLetterId ?? "", StringComparison.Ordinal);
 
         internal Start StartOrRetry(CanonicalMissionAcceptRequest request, TOffer native, MissionEntry[] journal, float now)
         {

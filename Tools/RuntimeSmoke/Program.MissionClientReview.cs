@@ -63,19 +63,31 @@ internal static partial class Program
             var canPrepare = Find("MissionSync", "CanPrepareFreightRoute");
             Assert(Calls(canonicalAccept, "CanPrepareFreightRoute") && Calls(beginFreight, "CanPrepareFreightRoute") &&
                 Calls(canPrepare, "IsSpecialMail") &&
+                Index(canonicalAccept, "IsSpecialMail") >= 0 &&
+                Index(canonicalAccept, "IsSpecialMail") < Index(canonicalAccept, "get_HasOpen") &&
                 !canonicalAccept.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.Name == "PostalExpansionCompat" && mr.Name == "get_SyncEnabled") &&
                 !beginFreight.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.Name == "PostalExpansionCompat" && mr.Name == "get_SyncEnabled"),
-                "ordinary cargo and ordinary mail stay on canonical/bound freight when Postal Expansion is enabled; only special mail is excluded");
+                "ordinary cargo and ordinary mail stay on canonical/bound freight when Postal Expansion is enabled; special mail returns before open-request tracking");
             var guestBoard = Find("PostalExpansionCompat", "get_GuestBoard");
             var beforeDropOff = Find("PostalExpansionCompat", "BeforeDropOff");
             var beforeLetter = Find("PostalExpansionCompat", "BeforeLetterDelivery");
             var isSpecialMail = Find("PostalExpansionCompat", "IsSpecialMail");
+            var ignoreDeadline = Find("MissionPatches", "IgnoreDeadline");
+            var onAuth = Find("PostalExpansionCompat", "OnAuthorityChanged");
+            var onReplaced = Find("PostalExpansionCompat", "OnLeaderReplaced");
+            var onCrew = Find("PostalExpansionCompat", "OnCrewRosterChanged");
             Assert(Calls(guestBoard, "IsLeaderInSameCrew") &&
                 Calls(beforeDropOff, "get_PostalSessionActive") && Calls(beforeLetter, "get_PostalSessionActive") &&
-                Calls(isSpecialMail, "IsUnclassifiedPostalMailPrefab"),
-                "foreign-crew bubble members keep their own Postal board while letter drop-offs still reach server refusal and broken reflection shields mail prefabs");
+                beforeDropOff.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_dropOffWait") &&
+                Calls(isSpecialMail, "IsUnclassifiedPostalMailPrefab") && Calls(isSpecialMail, "TryDescribe") &&
+                Calls(ignoreDeadline, "IsSpecialMail") &&
+                Calls(onAuth, "RefreshBoardForCurrentRole") && Calls(onReplaced, "RefreshBoardForCurrentRole") &&
+                Calls(onCrew, "RefreshBoardForCurrentRole") &&
+                WithNested(asm.MainModule.Types.Single(t => t.Name == "CoopBehaviour")).SelectMany(t => t.Methods)
+                    .Any(m => m.HasBody && Calls(m, "OnCrewRosterChanged")),
+                "foreign-crew bubble members keep their own Postal board, authority/crew changes refresh the open board, drop-offs back off refusals, and broken reflection shields mail prefabs");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
             var quietBoard = Find("MissionPatches", "SyncMissionButtons");
             var repaint = Find("MarketSync", "PaintOffices");
@@ -86,12 +98,13 @@ internal static partial class Program
                 "an authoritative changed office repaints the currently open board quietly after applying its goods");
             Assert(board.ReturnType.MetadataType == MetadataType.Boolean && Calls(board, "GetPort") &&
                 Calls(board, "DisplayMissions") && Calls(board, "GetMissions") && Calls(board, quietBoard.Name) &&
+                Calls(board, "IsSpecialMail") &&
                 Calls(board, "TryBuildOwnBoardPage") && Calls(board, "UpdateBoardPageMeta") &&
                 Calls(board, "ApplyOwnBoardPage") && Calls(board, "RefreshGuestBoard") &&
                 Calls(Find("MissionPatches", "SyncPersonalMissionButtons"), quietBoard.Name) &&
                 !Calls(quietBoard, "DisplayMissions") && !Calls(quietBoard, "ResetPage") &&
                 projection.Body.Instructions[Index(projection, "RefreshOpenPortBoard") - 2].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1,
-                "the passive branch shares the quiet in-place renderer; only a personal receipt can use native redraw and close offer details");
+                "the passive branch shares the quiet in-place renderer; only a personal receipt can use native redraw and close matching offer details");
         }
         WithRuntimeAssembly(asm =>
         {
@@ -107,6 +120,41 @@ internal static partial class Program
             Assert(MailPrefab(221) && MailPrefab(238) && MailPrefab(239) &&
                 !MailPrefab(0) && !MailPrefab(26) && !MailPrefab(55),
                 "unclassified Postal Expansion fallback guards mail prefabs without blocking ordinary cargo");
+            const System.Reflection.BindingFlags anyInstance = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var entryType = asm.GetType("SailwindCoop.Net.MissionEntry", true);
+            var reqType = asm.GetType("SailwindCoop.Net.CanonicalMissionAcceptRequest", true);
+            var trackerType = asm.GetType("SailwindCoop.Sync.CanonicalMissionAccepts`1", true).MakeGenericType(typeof(object));
+            object MakeEntry(byte postalKind, string letterId = "")
+            {
+                object e = System.Activator.CreateInstance(entryType);
+                entryType.GetField("OriginPort", anyInstance).SetValue(e, 0);
+                entryType.GetField("DestinationPort", anyInstance).SetValue(e, 31);
+                entryType.GetField("GoodPrefabIndex", anyInstance).SetValue(e, 221);
+                entryType.GetField("GoodCount", anyInstance).SetValue(e, 1);
+                entryType.GetField("PostalKind", anyInstance).SetValue(e, postalKind);
+                entryType.GetField("PostalLetterId", anyInstance).SetValue(e, letterId);
+                return e;
+            }
+            var sameRoute = trackerType.GetMethod("SameRoute", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            object plainMail = MakeEntry(0), expressMail = MakeEntry(5), letterA = MakeEntry(3, "a"), letterB = MakeEntry(3, "b");
+            Assert((bool)sameRoute.Invoke(null, new[] { plainMail, MakeEntry(0) }) &&
+                !(bool)sameRoute.Invoke(null, new[] { plainMail, expressMail }) &&
+                !(bool)sameRoute.Invoke(null, new[] { plainMail, letterA }) &&
+                !(bool)sameRoute.Invoke(null, new[] { letterA, letterB }),
+                "shared prefab 221 mail routes keep ordinary mail distinct from special mail and distinct letters");
+            object tracker = System.Activator.CreateInstance(trackerType);
+            object req = System.Activator.CreateInstance(reqType);
+            reqType.GetField("RequestId", anyInstance).SetValue(req, System.Guid.NewGuid());
+            reqType.GetField("Offer", anyInstance).SetValue(req, plainMail);
+            var journal = System.Array.CreateInstance(entryType, 1);
+            journal.SetValue(expressMail, 0);
+            var start = trackerType.GetMethod("StartOrRetry", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .Invoke(tracker, new object[] { req, new object(), journal, 1f });
+            Assert(start.ToString() == "Ready" &&
+                !(bool)trackerType.GetMethod("Tracks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    .Invoke(tracker, new object[] { expressMail }),
+                "active special mail on the same route does not block ordinary mail canonical accept or collide with Tracks()");
         });
     }
 }

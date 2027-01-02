@@ -524,7 +524,11 @@ namespace SailwindCoop.Runtime
                     PostalExpansionCompat.OnLeaderReplaced();
                 }
             };
-            Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();
+            Dedicated.OnCrewRosterUpdated += _ =>
+            {
+                Voice?.OnRosterChanged();
+                PostalExpansionCompat.OnCrewRosterChanged();
+            };
             Dedicated.OnEconomyAuthorityChanged += isAuthority =>
             {
                 ClimateCompat.OnAuthorityChanged();

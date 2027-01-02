@@ -1177,13 +1177,9 @@ namespace SailwindCoop.Sync
         }
 
         // Keep the accepted date intact for journal comparisons and later mode changes.
-        private static bool IgnoreDeadline(Mission mission)
-        {
-            if (!SessionGateway.IsDedicatedPlaying || Runtime.CoopBehaviour.Instance?.Dedicated?.NoMissionDeadline != true ||
-                mission == null || mission.goodCount <= 0) return false;
-            PostalExpansionCompat.Describe(mission, out byte kind, out _);
-            return kind == PostalExpansionCompat.KindNone;
-        }
+        private static bool IgnoreDeadline(Mission mission) =>
+            SessionGateway.IsDedicatedPlaying && Runtime.CoopBehaviour.Instance?.Dedicated?.NoMissionDeadline == true &&
+            mission != null && mission.goodCount > 0 && !PostalExpansionCompat.IsSpecialMail(mission);
 
         // Change just the date used by vanilla's late fee. Leave the actual price,
         // rounding, reputation and other mods' reward adjustments alone.
@@ -1482,7 +1478,9 @@ namespace SailwindCoop.Sync
                     shown.destinationPort != null && shown.destinationPort.portIndex == accepted.DestinationPort && shown.goodPrefab != null)
                 {
                     var save = shown.goodPrefab.GetComponent<SaveablePrefab>();
-                    if (save != null && save.prefabIndex == accepted.GoodPrefabIndex) panel.SetActive(false);
+                    if (save != null && save.prefabIndex == accepted.GoodPrefabIndex &&
+                        (accepted.PostalKind != 0 || !PostalExpansionCompat.IsSpecialMail(shown)))
+                        panel.SetActive(false);
                 }
                 if (PostalExpansionCompat.SyncEnabled)
                 {
@@ -1495,7 +1493,9 @@ namespace SailwindCoop.Sync
                     int postalPage = (int)_fPortBoardPage.GetValue(ui);
                     bool postalWorldTab = ui.worldMissions;
                     byte postalTab = PostalExpansionCompat.CurrentTab(postalWorldTab);
-                    if (!PostalExpansionCompat.TryBuildOwnBoardPage(port, postalWorldTab, postalPage,
+                    int buttonCount = _fMissionButtons?.GetValue(ui) is GPButtonListedMission[] postalButtons && postalButtons.Length > 0
+                        ? postalButtons.Length : SlotsPerBoardPage;
+                    if (!PostalExpansionCompat.TryBuildOwnBoardPage(port, postalWorldTab, postalPage, buttonCount,
                         out var postalOffers, out int clampedPage, out int pages))
                         return false;
                     if (!personalReceipt)

@@ -153,13 +153,25 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedPlaying) &&
             SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         private static PostalBoardRequestMsg _pendingBoard;
+        private static int _pendingBoardFrame = -1;
+        private static bool? _lastCrewRosterGuestBoard;
+        private const float PendingLetterTimeoutSeconds = 15f;
+        private const float DropOffRetryCooldownSeconds = 5f;
         private sealed class PendingLetter
         {
             public Component Area;
             public Good Letter;
             public string Dialogue;
+            public float SentAt;
+        }
+        private struct DropOffWait
+        {
+            public Good Letter;
+            public bool HoldUntilAuthorityChange;
+            public float RetryAt;
         }
         private static readonly Dictionary<uint, PendingLetter> PendingLetters = new Dictionary<uint, PendingLetter>();
+        private static readonly Dictionary<Component, DropOffWait> _dropOffWait = new Dictionary<Component, DropOffWait>();
 
         internal static void ApplyPatches(Harmony harmony)
         {
@@ -197,11 +209,18 @@ namespace SailwindCoop.Sync
                 var board = Traverse.Create(__instance);
                 var port = board.Field("currentPortDude").GetValue<PortDude>()?.GetPort();
                 if (port == null) return;
+                int page = board.Field("currentPage").GetValue<int>();
+                byte tab = CurrentTab(__instance.worldMissions);
+                int frame = SafeFrameCount();
+                if (_pendingBoard != null && frame >= 0 && _pendingBoardFrame == frame &&
+                    _pendingBoard.Port == port.portIndex && _pendingBoard.Page == page && _pendingBoard.Tab == tab)
+                    return;
                 _pendingBoard = new PostalBoardRequestMsg
                 {
                     Request = SessionCounters.NextRevision(), Port = port.portIndex,
-                    Page = board.Field("currentPage").GetValue<int>(), Tab = CurrentTab(__instance.worldMissions),
+                    Page = page, Tab = tab,
                 };
+                _pendingBoardFrame = frame;
                 SessionGateway.SendMod(_pendingBoard, ModFeatures.PostalExpansion, DeliveryMethod.ReliableOrdered);
             }, Report);
         }
@@ -271,14 +290,19 @@ namespace SailwindCoop.Sync
 
         private const int PageSize = 5;
 
-        private static int PageCount(int offers) => Math.Max(1, (offers + PageSize - 1) / PageSize);
-
-        private static Mission[] PageOf(List<Mission> offers, int page)
+        private static int PageCount(int offers, int pageSize = PageSize)
         {
-            var missions = new Mission[PageSize];
-            for (int i = 0; i < PageSize; i++)
+            int size = pageSize > 0 ? pageSize : PageSize;
+            return Math.Max(1, (offers + size - 1) / size);
+        }
+
+        private static Mission[] PageOf(List<Mission> offers, int page, int pageSize = PageSize)
+        {
+            int size = pageSize > 0 ? pageSize : PageSize;
+            var missions = new Mission[size];
+            for (int i = 0; i < size; i++)
             {
-                long at = (long)page * PageSize + i;
+                long at = (long)page * size + i;
                 missions[i] = at >= 0 && at < offers.Count ? offers[(int)at] : null;
             }
             return missions;
@@ -298,18 +322,60 @@ namespace SailwindCoop.Sync
         internal static void Reset()
         {
             _pendingBoard = null;
+            _pendingBoardFrame = -1;
             PendingLetters.Clear();
+            _dropOffWait.Clear();
         }
 
-        internal static void OnAuthorityChanged() => Reset();
+        internal static void OnAuthorityChanged() => RefreshBoardForCurrentRole(closeOfferDetails: true);
 
         /// <summary>Follower: the previous simulator will not answer. Ask the new one.</summary>
-        internal static void OnLeaderReplaced()
+        internal static void OnLeaderReplaced() => RefreshBoardForCurrentRole(closeOfferDetails: true);
+
+        internal static void OnCrewRosterChanged()
+        {
+            bool current = GuestBoard;
+            if (_lastCrewRosterGuestBoard.HasValue && _lastCrewRosterGuestBoard.Value == current) return;
+            RefreshBoardForCurrentRole(closeOfferDetails: true);
+        }
+
+        private static void RefreshBoardForCurrentRole(bool closeOfferDetails)
         {
             Reset();
-            if (GuestBoard) RefreshGuestBoard();
-            else if (SyncEnabled && GameState.inPortMissionList && MissionListUI.instance != null)
+            bool guest = GuestBoard;
+            _lastCrewRosterGuestBoard = guest;
+            if (!SyncEnabled) return;
+            if (closeOfferDetails) CloseOpenOfferDetails();
+            if (guest) RefreshGuestBoard();
+            else if (GameState.inPortMissionList && !ReferenceEquals(MissionListUI.instance, null) && MissionListUI.instance != null)
                 RefreshOwnBoard(MissionListUI.instance);
+        }
+
+        private static void CloseOpenOfferDetails()
+        {
+            if (!SyncEnabled || !GameState.inPortMissionList) return;
+            var details = MissionDetailsUI.instance;
+            if (ReferenceEquals(details, null) || details == null) return;
+            try
+            {
+                var panel = Traverse.Create(details).Field("UI").GetValue<GameObject>();
+                if (panel == null || !panel.activeSelf) return;
+                var shown = Traverse.Create(details).Field("currentMission").GetValue<Mission>();
+                if (shown == null || shown.missionIndex < 0) panel.SetActive(false);
+            }
+            catch (Exception e) { Report(e); }
+        }
+
+        private static float SafeRealtime()
+        {
+            try { return Time.realtimeSinceStartup; }
+            catch { return 0f; }
+        }
+
+        private static int SafeFrameCount()
+        {
+            try { return Time.frameCount; }
+            catch { return -1; }
         }
 
         // A newer request replaces an unanswered one: its answer predates the change.
@@ -353,7 +419,29 @@ namespace SailwindCoop.Sync
             try
             {
                 var letter = _waitingLetter.GetValue(__instance) as Good;
-                if (letter == null) return true;
+                if (letter == null)
+                {
+                    _dropOffWait.Remove(__instance);
+                    return true;
+                }
+                float now = SafeRealtime();
+                if (_dropOffWait.TryGetValue(__instance, out var wait))
+                {
+                    if (ReferenceEquals(wait.Letter, letter))
+                    {
+                        if (wait.HoldUntilAuthorityChange || now < wait.RetryAt) return false;
+                    }
+                    else _dropOffWait.Remove(__instance);
+                }
+                if (PendingLetters.Count > 0)
+                {
+                    List<uint> expired = null;
+                    foreach (var kv in PendingLetters)
+                        if (now - kv.Value.SentAt >= PendingLetterTimeoutSeconds)
+                            (expired ?? (expired = new List<uint>())).Add(kv.Key);
+                    if (expired != null)
+                        for (int i = 0; i < expired.Count; i++) PendingLetters.Remove(expired[i]);
+                }
                 if (PendingLetters.Values.Any(attempt => attempt.Letter == letter)) return false;
                 var match = new object[] { letter, null };
                 if (!(bool)_matchingLetter.Invoke(__instance, match) || !(match[1] is Mission mission)) return true;
@@ -364,7 +452,7 @@ namespace SailwindCoop.Sync
                 string dialogue = _getDialogue.Invoke(args[1], new object[] { mission }) as string;
                 uint id = SessionCounters.NextRevision();
                 if (sync.RequestDeliver(letter.GetComponent<ShipItem>(), mission.destinationPort.portIndex, true, id))
-                    PendingLetters.Add(id, new PendingLetter { Area = __instance, Letter = letter, Dialogue = dialogue });
+                    PendingLetters.Add(id, new PendingLetter { Area = __instance, Letter = letter, Dialogue = dialogue, SentAt = now });
             }
             catch (Exception error) { Report(error); }
             return false;
@@ -378,12 +466,25 @@ namespace SailwindCoop.Sync
             bool stillWaiting = ReferenceEquals(_waitingLetter.GetValue(attempt.Area), attempt.Letter);
             if (!delivered)
             {
-                if (!stillWaiting) return true;
-                // Leave the letter waiting. The trigger can try again after clock sync or when it reopens.
+                if (!stillWaiting)
+                {
+                    _dropOffWait.Remove(attempt.Area);
+                    return true;
+                }
+                // Back off retries while the same letter stays in the area; hold foreign-crew
+                // refusals until leader/crew changes or the letter leaves the drop-off.
+                _dropOffWait[attempt.Area] = new DropOffWait
+                {
+                    Letter = attempt.Letter,
+                    HoldUntilAuthorityChange = !GuestBoard,
+                    RetryAt = SafeRealtime() + DropOffRetryCooldownSeconds,
+                };
                 bool show = !(bool)_closedNotice.GetValue(attempt.Area);
                 _closedNotice.SetValue(attempt.Area, true);
                 return show;
             }
+
+            _dropOffWait.Remove(attempt.Area);
 
             if (stillWaiting)
             {
@@ -418,24 +519,30 @@ namespace SailwindCoop.Sync
         // Mission metadata
 
         /// <summary>Read the mail kind and letter identifier for a mission snapshot.</summary>
-        public static void Describe(Mission mission, out byte kind, out string letterId)
+        public static void Describe(Mission mission, out byte kind, out string letterId) =>
+            TryDescribe(mission, out kind, out letterId);
+
+        private static bool TryDescribe(Mission mission, out byte kind, out string letterId)
         {
             kind = KindNone;
             letterId = "";
-            if (!SyncEnabled || mission == null) return;
+            if (!SyncEnabled || mission == null) return false;
             try
             {
                 var args = new object[] { mission, null };
-                if ((bool)_anonTryGet.Invoke(null, args)) { kind = KindAnonymous; letterId = PostalLetterLayout.IdOf(args[1]); return; }
+                if ((bool)_anonTryGet.Invoke(null, args)) { kind = KindAnonymous; letterId = PostalLetterLayout.IdOf(args[1]); return true; }
                 args = new object[] { mission, null };
-                if ((bool)_regTryGet.Invoke(null, args)) { kind = KindRegistered; letterId = PostalLetterLayout.IdOf(args[1]); return; }
-                if ((bool)_isGolden.Invoke(null, new object[] { mission })) { kind = KindGolden; return; }
+                if ((bool)_regTryGet.Invoke(null, args)) { kind = KindRegistered; letterId = PostalLetterLayout.IdOf(args[1]); return true; }
+                if ((bool)_isGolden.Invoke(null, new object[] { mission })) { kind = KindGolden; return true; }
                 if ((bool)_isUrgent.Invoke(null, new object[] { mission })) kind = KindUrgent;
                 else if (IsKind(mission.goodPrefab, _isExpress)) kind = KindExpress;
+                else if (IsKind(mission.goodPrefab, _isLetter)) kind = KindRegistered;
+                return true;
             }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[PostalCompat] Could not read a mission's mail kind: " + e.Message);
+                return false;
             }
         }
 
@@ -504,12 +611,11 @@ namespace SailwindCoop.Sync
         internal static bool IsSpecialMail(Mission mission)
         {
             if (!IsInstalled || mission == null) return false;
-            if (!SyncEnabled)
+            if (!SyncEnabled || !TryDescribe(mission, out byte kind, out _))
             {
                 var sp = mission.goodPrefab != null ? mission.goodPrefab.GetComponent<SaveablePrefab>() : null;
                 return sp != null && IsUnclassifiedPostalMailPrefab(sp.prefabIndex);
             }
-            Describe(mission, out byte kind, out _);
             return kind != KindNone;
         }
 
@@ -626,7 +732,7 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool TryBuildOwnBoardPage(Port port, bool isWorld, int requestedPage,
-            out Mission[] missions, out int page, out int pages)
+            int pageSize, out Mission[] missions, out int page, out int pages)
         {
             missions = null;
             page = 0;
@@ -635,9 +741,9 @@ namespace SailwindCoop.Sync
             try
             {
                 var offers = OwnOffers(port, CurrentTab(isWorld));
-                pages = PageCount(offers.Count);
+                pages = PageCount(offers.Count, pageSize);
                 page = Math.Max(0, Math.Min(Math.Max(0, requestedPage), pages - 1));
-                missions = PageOf(offers, page);
+                missions = PageOf(offers, page, pageSize);
                 return true;
             }
             catch (Exception e)
@@ -679,7 +785,9 @@ namespace SailwindCoop.Sync
                 var port = board.Field("currentPortDude").GetValue<PortDude>()?.GetPort();
                 if (port == null) return;
                 int current = board.Field("currentPage").GetValue<int>();
-                if (TryBuildOwnBoardPage(port, ui.worldMissions, current, out var missions, out int page, out int pages))
+                var buttons = board.Field("missionButtons").GetValue<GPButtonListedMission[]>();
+                int pageSize = buttons != null && buttons.Length > 0 ? buttons.Length : PageSize;
+                if (TryBuildOwnBoardPage(port, ui.worldMissions, current, pageSize, out var missions, out int page, out int pages))
                     ApplyOwnBoardPage(ui, missions, page, pages);
             }
             catch (Exception e) { Report(e); }

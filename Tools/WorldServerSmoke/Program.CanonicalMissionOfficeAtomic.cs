@@ -123,6 +123,13 @@ internal static partial class Program
 
             // Native mail is generated independently of the warehouse goods array.
             // Good 51 is absent, as in an ordinary mission office.
+            // An active Postal Expansion special mail on the same route (also prefab 221)
+            // must not block accepting ordinary mail, while a second ordinary mail is refused.
+            host.Database.Crews[crewId].SavedMissions.Add(new MissionEntry
+            {
+                MissionIndex = 4, OriginPort = 0, DestinationPort = 31, GoodPrefabIndex = 221,
+                GoodCount = 1, TotalPrice = 120, DueDay = 9, PostalKind = 5,
+            });
             var beforeMail = Snapshot();
             mail = Request(221, 1);
             SendModWireMsg(host, 91, mail.Pack());
@@ -132,7 +139,12 @@ internal static partial class Program
                 mailAtomic && mailIds.Length == 1 && host.Database.Items[mailIds[0]].PrefabIndex == 221 &&
                 Count(Snapshot(), 51) == 0 && Snapshot().Offices.Single().Goods.SequenceEqual(beforeMail.Offices.Single().Goods) &&
                 Snapshot().MarketRevision == revision + 2,
-                "surveyed native mail must be accepted without a positive Good 51 office amount");
+                "surveyed native mail must be accepted alongside special mail on the same route without a positive Good 51 office amount");
+            SendModWireMsg(host, 91, Request(221, 1).Pack());
+            Assert(Result(91).Status == (byte)OperationReceiptStatus.Conflict &&
+                host.Database.LastOperationId == operation + 3,
+                "a second ordinary mail on the same route is still rejected");
+            host.Database.Crews[crewId].SavedMissions.RemoveAll(m => m.MissionIndex == 4 && m.PostalKind == 5);
             SendModWireMsg(host, 91, mail.Pack());
             Assert(Result(91).Status == (byte)OperationReceiptStatus.DuplicateCached &&
                 host.Database.LastOperationId == operation + 3 && Snapshot().MarketRevision == revision + 2,
