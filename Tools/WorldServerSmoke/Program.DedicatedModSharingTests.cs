@@ -652,7 +652,7 @@ internal static partial class Program
                 capHost.OnPeerConnected(10u, "127.0.0.1:9999");
                 var capSess = capSessions[10u];
                 capSess.Stage = PeerJoinStage.CheckingMods;
-                capSess.OfferedModCatalog = capHost.ModSharing.GetCatalogSnapshot(1000L);
+                capSess.OfferedModCatalog = capHost.ModSharing.GetSnapshot(1000L);
                 Assert(capSess.OfferedModCatalog.Items.Length == 1 && capSess.OfferedModCatalog.Items[0].Entry.Files.Length == 2,
                     "Expected CapMod catalog with 2 files");
                 ushort hugeIdx = (ushort)Array.FindIndex(capSess.OfferedModCatalog.Items[0].Entry.Files, f => f.Path == "huge.bin");
@@ -663,12 +663,12 @@ internal static partial class Program
                 // Duplicate TransferId must be refused immediately.
                 int sentBeforeDup = capWire.Sent.Count;
                 capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 2 }, capWire, 1000L);
-                Assert(capWire.Sent.Skip(sentBeforeDup).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 2 && !e.Ok),
+                Assert(capWire.Sent.Skip(sentBeforeDup).Any(p => p.Msg is ModFileEndMsg e && e.TransferId == 2 && !e.Ok),
                     "Duplicate TransferId must be refused");
                 // One PumpUploads tick must honor MaxRawBytesPerTick and NOT finish the entire 5 MB file in one tick.
                 int sentBeforeTick = capWire.Sent.Count;
                 capHost.ModSharing.PumpUploads(capSessions, capWire, 1050L);
-                Assert(!capWire.Sent.Skip(sentBeforeTick).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 1 && e.Ok),
+                Assert(!capWire.Sent.Skip(sentBeforeTick).Any(p => p.Msg is ModFileEndMsg e && e.TransferId == 1 && e.Ok),
                     "5 MB compressible file must span multiple ticks under MaxRawBytesPerTick");
                 // Cancel before transfer 2 ever opens: quota should reflect only transfer 1, allowing retry of transfer 3!
                 capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = ServerModSharing.CancelIndex, File = ServerModSharing.CancelIndex, TransferId = 0 }, capWire, 1100L);
@@ -676,10 +676,10 @@ internal static partial class Program
                     "Cancelled unstarted queued request must not leak quota (reqs=" + capSess.ModSyncFileRequests + ", bytes=" + capSess.ModSyncBytesSent + ")");
                 int sentBeforeRetry = capWire.Sent.Count;
                 capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 3 }, capWire, 1150L);
-                Assert(!capWire.Sent.Skip(sentBeforeRetry).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 3 && !e.Ok),
+                Assert(!capWire.Sent.Skip(sentBeforeRetry).Any(p => p.Msg is ModFileEndMsg e && e.TransferId == 3 && !e.Ok),
                     "Retry after cancel must succeed within session quota");
                 for (int t = 0; t < 20; t++) capHost.ModSharing.PumpUploads(capSessions, capWire, 1200L + t * 50L);
-                Assert(capWire.Sent.Any(p => p.Message is ModFileEndMsg e && e.TransferId == 3 && e.Ok),
+                Assert(capWire.Sent.Any(p => p.Msg is ModFileEndMsg e && e.TransferId == 3 && e.Ok),
                     "Retried 5 MB file must complete across multiple ticks");
             }
         }
