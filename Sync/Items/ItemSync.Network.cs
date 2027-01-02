@@ -1191,10 +1191,17 @@ namespace SailwindCoop.Sync
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
             {
-                if (pose && !ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: false))
+                bool fastStored = ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: false);
+                bool fastPoseApplied = false;
+                if (pose && !fastStored)
+                {
                     PushRemoteItemPose(e, msg);
+                    fastPoseApplied = true;
+                }
                 _pendingBootstrapMemberships.Remove(msg.InstanceId);
                 e.Gate.Commit(accepted);
+                ApplyPendingDropPlacementFromState(e, msg, fastPoseApplied,
+                    IsLooseAppliedItemState(e, msg, locallyHeld, locallyBelted, fastStored));
                 ForgetAcknowledgedInteraction(e, msg, myNetId);
                 CompleteCargoWithdrawal(e, msg, myNetId);
                 return ItemApplyStatus.Applied;
@@ -1307,6 +1314,7 @@ namespace SailwindCoop.Sync
             bool wasContained = e.NativeContainerReplica;
             bool stored = !locallyHeld && !InStove(e) &&
                 ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: true);
+            bool poseApplied = false;
             if (!stored)
             {
                 if (wasContained && msg.InventorySlot < 0 && msg.CrateId == 0 && msg.CargoPort < 0 && !InStove(e))
@@ -1317,7 +1325,11 @@ namespace SailwindCoop.Sync
                 // native child transform and collider state, just like crate/cart contents.
                 if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);
                 else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
-                if (!locallyHeld && (pose || wasContained)) PushRemoteItemPose(e, msg);
+                if (!locallyHeld && (pose || wasContained))
+                {
+                    PushRemoteItemPose(e, msg);
+                    poseApplied = true;
+                }
             }
             if (!locallyHeld)
                 WindicatorsCompat.SyncVisual(e.Item,
@@ -1335,12 +1347,26 @@ namespace SailwindCoop.Sync
             ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.ParkedRemoteHand = false;
             e.Gate.Commit(accepted);
+            ApplyPendingDropPlacementFromState(e, msg, poseApplied,
+                IsLooseAppliedItemState(e, msg, locallyHeld, locallyBelted, stored));
             e.ConfirmedLocalHand = msg.HolderNetId == myNetId && msg.InventorySlot < 0 && locallyHeld && !locallyBelted;
             ForgetAcknowledgedInteraction(e, msg, myNetId);
             if (acceptLeaderHandSnapshot && !locallyHeld)
                 StartLeaderHandPlayback(e, msg);
             CompleteCargoWithdrawal(e, msg, myNetId);
             return ItemApplyStatus.Applied;
+        }
+
+        private bool IsLooseAppliedItemState(ItemEntry e, ItemStateMsg msg, bool locallyHeld, bool locallyBelted, bool stored)
+        {
+            if (e?.Item == null || msg == null || locallyHeld || locallyBelted || stored) return false;
+            if (msg.HolderNetId != 0 || msg.InventorySlot >= 0 || msg.CrateId != 0 || msg.CargoPort >= 0 ||
+                msg.Attached || msg.Nailed || InStove(e) ||
+                (msg.Details?.CookStoveId ?? 0) != 0 || msg.Details?.FuelInserted == true ||
+                IsHanging(e.Item) || HooksHangMoreCompat.IsAttached(e.Item) ||
+                HooksHangMoreCompat.VerifiedHook(e.Item) != null || HangingHammocksCompat.IsHung(e.Item))
+                return false;
+            return msg.Frame == CoordFrame.Boat || msg.Frame == CoordFrame.World;
         }
 
         private static bool LeaderHandSnapshotAlreadyBuffered(ItemEntry entry, ItemStateMsg state) =>

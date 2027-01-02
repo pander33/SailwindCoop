@@ -1268,6 +1268,7 @@ namespace SailwindCoop.Sync
                 SetRootCollider(item, false);
                 SetPuppet(item, true);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
+                float nowUnscaled = Time.unscaledTime;
                 _pendingDynamic.Add(new PendingDynamicRelease
                 {
                     Item = item,
@@ -1284,7 +1285,9 @@ namespace SailwindCoop.Sync
                     Pos = pos,
                     Rot = rot,
                     Gate = gate,
-                    RetryAt = Time.unscaledTime+0.15f,
+                    RetryAt = nowUnscaled + 0.15f,
+                    CreatedAt = nowUnscaled,
+                    NextWaitLogAt = nowUnscaled + PendingDeckDropDecision.ProlongedWaitLogDelaySeconds,
                 });
                 if (_byItem.TryGetValue(item, out var entry))
                 {

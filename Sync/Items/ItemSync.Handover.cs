@@ -992,6 +992,7 @@ namespace SailwindCoop.Sync
                     if (e.HolderNetId == myNetId) SetHolder(e, 0);
                     SetPuppet(e, true);
                 }
+                OnPendingDynamicDemoted(tr.BoatIndex);
             }
         }
 
@@ -1012,7 +1013,11 @@ namespace SailwindCoop.Sync
             if (fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
                 CancelDeferredDeckVelocity(boatIndex);
             if (!fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
+            {
                 FlushDeferredRejectedDrops(boatIndex);
+                if (SessionGateway.IsBubbleLeader()) ProcessPendingDynamic();
+                else ProcessFollowerPendingDynamic();
+            }
         }
 
         internal void OnServerItemRequestRejected(in ItemRequestRejectedFrame frame)

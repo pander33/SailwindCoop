@@ -618,6 +618,7 @@ namespace SailwindCoop.Sync
                         {
                             e.RemotePose = null; // rebind the coordinate frame of the empty playback buffer
                             PushRemoteItemPose(e, pose);
+                            ApplyPendingDropPlacementFromState(e, pose, poseApplied: true, loose: false);
                         }
                     }
                 }
@@ -675,6 +676,7 @@ namespace SailwindCoop.Sync
             if (msg.InstanceId > 0)
             {
                 // An admin move can revive the same ID before the next retry tick.
+                CancelPendingDynamicById(msg.InstanceId);
                 _itemUses.Remove(msg.InstanceId);
                 _restoringItems.Remove(msg.InstanceId);
                 _givenItems.Remove(msg.InstanceId);
@@ -865,6 +867,7 @@ namespace SailwindCoop.Sync
                 _droppedBeforeBind.Remove(item);
                 _solidCargo.Remove(item);
                 _puppetAwaitingStart.Remove(item);
+                CancelPendingDynamic(item);
                 if (_pendingHeldItem == item) _pendingHeldItem = null;
                 DetachFromContainersBeforeDestroy(item);
                 // Like vanilla DestroyItem: a destroyed prefab left in SaveLoadManager.currentPrefabs makes

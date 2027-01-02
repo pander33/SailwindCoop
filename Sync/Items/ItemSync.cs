@@ -354,13 +354,17 @@ namespace SailwindCoop.Sync
             public ulong World;
             public uint AcceptedRevision;
             public ulong PreDropPlacementObservation;
+            public ulong AppliedPlacementObservation;
             public ClientItemLedgerEntry ScalarReceipt;
-            public bool HasScalarReceipt, BlockPlacementReplay;
+            public bool HasScalarReceipt, BlockPlacementReplay, PlacementSuperseded, DeferFollowerInteraction, PendingCancel;
             public ushort Boat;
             public Vector3 Pos;
             public Quaternion Rot;
             public PendingDeckReleaseGate Gate;
             public float RetryAt;
+            public float CreatedAt;
+            public float NextWaitLogAt;
+            public PendingDeckWaitReason LastWaitReason;
         }
 
         private uint _nextRequest;
@@ -634,7 +638,7 @@ namespace SailwindCoop.Sync
                             if (LocalHand(e.Item))
                                 ReleaseLocallyHeldPuppetToVanilla(e, irb);
                         }
-                        else if (DeckAuthorityHeld(e))
+                        else if (DeckAuthorityHeld(e) || HasPendingDynamicForPromotion(e))
                             SetPuppet(e, true, irb);
                         else
                         {
@@ -643,11 +647,13 @@ namespace SailwindCoop.Sync
                         }
                     }
                 }
+                ProcessPendingDynamic();
                 PublishUnansweredItems();
                 _refreshTimer = 2f;
             }
             else
             {
+                OnPendingDynamicDemoted();
                 _pendingDedicatedManifest = false;
                 SendUnpublishedItems();
                 _blockedDeckSpawns.Clear();
@@ -677,6 +683,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ShipItem, uint> _localHeld = new Dictionary<ShipItem, uint>();
         private readonly List<ShipItem> _poseScratch = new List<ShipItem>();
         private readonly List<PendingDynamicRelease> _pendingDynamic = new List<PendingDynamicRelease>();
+        private PendingDropBaselineRequestGate _pendingDropBaselineGate;
         private readonly HashSet<ShipItem> _suppressNextDrop = new HashSet<ShipItem>();
         private bool _pendingDedicatedManifest;
 
@@ -1554,10 +1561,17 @@ namespace SailwindCoop.Sync
                                 ObserveConfirmedRodWear(live, rec.ItemRevision, rec.Health);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
                                 PendingDynamicRelease retiredDrop = null;
+                                bool looseRestore = desiredCrate == 0 && cargoPort < 0 &&
+                                    (rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.VesselDeck ||
+                                     rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.WorldShore) &&
+                                    !rec.Nailed && !ItemComponents.InStove(live.Item) &&
+                                    !IsHanging(live.Item) && !HooksHangMoreCompat.IsAttached(live.Item) &&
+                                    !HangingHammocksCompat.IsHung(live.Item);
                                 if (spatialReady && attachmentReady)
                                 {
-                                    if (!ItemComponents.InStove(live.Item))
-                                        retiredDrop = SupersedePendingDropPlacement(live, restoredRevision, frame, boatIndex, wirePos, wireRot);
+                                    retiredDrop = SupersedePendingDropPlacement(
+                                        live, restoredRevision, frame, boatIndex, wirePos, wireRot,
+                                        loose: looseRestore, placementApplied: true, crateId: (uint)Math.Max(0, desiredCrate));
                                     ApplyWirePose(
                                         live.Item,
                                         frame,
@@ -1580,9 +1594,7 @@ namespace SailwindCoop.Sync
                                 }
                                 ItemComponents.RestoreSavedValues(live.Item, rec);
                                 ReconcileBootstrapMembership(live.Item, id, desiredCrate, cargoPort, rec.DaysInStorage, attachmentReady, cartAnchor, forceRestore: wasParked);
-                                CompleteSupersedingDropPlacement(retiredDrop, desiredCrate==0 && cargoPort<0 &&
-                                    (rec.Placement==ItemPlacementKind.VesselDeck || rec.Placement==ItemPlacementKind.WorldShore) &&
-                                    !rec.Nailed);
+                                CompleteSupersedingDropPlacement(retiredDrop, looseRestore && !ItemComponents.InStove(live.Item));
                                 updatedCount++;
                             }
                         }
@@ -2082,6 +2094,7 @@ namespace SailwindCoop.Sync
 
             if (!isLeader)
             {
+                ProcessFollowerPendingDynamic();
                 _pendingCargoRequests.Clear();
                 ClearPendingCrateRequests();
                 return;
@@ -2465,6 +2478,17 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void CancelPendingDynamicById(int instanceId)
+        {
+            if (instanceId <= 0 || _pendingDynamic.Count == 0) return;
+            for (int i = _pendingDynamic.Count - 1; i >= 0; i--)
+            {
+                var p = _pendingDynamic[i];
+                if (p == null || p.Item == null || p.Entry == null || p.Entry.InstanceId == instanceId)
+                    _pendingDynamic.RemoveAt(i);
+            }
+        }
+
         private static bool IsHanging(ShipItem item)
         {
             try
@@ -2495,60 +2519,177 @@ namespace SailwindCoop.Sync
             for (int i = _pendingDynamic.Count - 1; i >= 0; i--)
             {
                 var p = _pendingDynamic[i];
-                if (p == null || p.Item == null)
+                if (p == null || p.Item == null || p.Entry == null)
                 {
                     _pendingDynamic.RemoveAt(i);
                     continue;
                 }
-                if (!SamePendingReleaseItem(p) || PendingReleaseSuperseded(p))
+                bool sameIdentity = SamePendingReleaseItem(p);
+                bool superseded = sameIdentity && PendingReleaseSuperseded(p);
+                if (!sameIdentity || superseded)
                 {
                     _pendingDynamic.RemoveAt(i);
                     continue;
                 }
-                var ledger=ReadPendingDropLedger(p);
-                if(ledger==PendingDeckLedgerDisposition.Cancel)
+                var ledger = ReadPendingDropLedger(p);
+                ReadPendingDropLedgerDetails(p, out bool found, out bool floor, out var row);
+                bool awaitingAny = AwaitingAuthoritativeDropPlacement(p);
+                CheckAwaitingDropDetails(p, out bool pendingRestore, out bool awaitingDeferredSpawn);
+                bool placementMatchesLedger = p.PlacementSuperseded && found &&
+                    PendingDeckPlacementWitness.SamePlacementObservation(p.AppliedPlacementObservation, row.PlacementObservation);
+                bool currentRoute = TryCaptureDropRoute(p.Item, p.Frame, p.Boat, out _, out var route) && p.Scope.Same(route);
+                bool ready = DropProjectionReady(p.Item, p.Frame, p.Boat);
+                bool due = Time.time >= p.ReleaseAt;
+                bool retryDue = Time.unscaledTime >= p.RetryAt;
+
+                var input = new PendingDropQueueInput(
+                    sameIdentityAndWorld: true,
+                    superseded: false,
+                    ledger: ledger,
+                    adminFloor: floor,
+                    pendingRestore: pendingRestore,
+                    awaitingDeferredSpawn: awaitingDeferredSpawn || (awaitingAny && !pendingRestore),
+                    placementSuperseded: p.PlacementSuperseded,
+                    placementMatchesCurrentLedger: placementMatchesLedger,
+                    blockPlacementReplay: p.BlockPlacementReplay,
+                    originalRouteLost: p.Gate.OriginalRouteLost,
+                    isLeader: true,
+                    currentRoute: currentRoute,
+                    expectedSupportReady: ready,
+                    followerSupportReady: false,
+                    deferFollowerInteraction: false,
+                    hidden: IsPendingDropHidden(p),
+                    due: due,
+                    retryDue: retryDue);
+
+                if (PendingDeckDropDecision.TryDecideQueuePreGate(in input, out var preDecision, out bool retireThrow))
                 {
-                    _pendingDynamic.RemoveAt(i);
-                    continue;
+                    if (retireThrow || preDecision.RetireThrow) p.Gate.RetireThrow();
+                    if (preDecision.BlockPlacementReplay) p.BlockPlacementReplay = true;
+                    if (preDecision.Action == PendingDropQueueAction.Cancel)
+                    {
+                        _pendingDynamic.RemoveAt(i);
+                        continue;
+                    }
+                    if (preDecision.Action == PendingDropQueueAction.WaitWithBaselineRequest)
+                    {
+                        TryRequestPendingDropBaseline(p, preDecision.WaitReason);
+                        LogProlongedPendingDropWait(p, preDecision.WaitReason, isLeader: true);
+                        continue;
+                    }
+                    if (preDecision.Action == PendingDropQueueAction.RetryAcceptedProjection)
+                    {
+                        // This is a bounded retry for an accepted local projection, not an
+                        // authority request; never reapply after a handover or to a reused slot.
+                        p.RetryAt = Time.unscaledTime + 0.25f;
+                        RetryAcceptedDropProjection(p);
+                        // The gate must see any lost witness even if repair succeeded now.
+                        p.Gate.Observe(true, false, currentRoute, false, false);
+                        ready = DropProjectionReady(p.Item, p.Frame, p.Boat);
+                    }
+                    else
+                    {
+                        LogProlongedPendingDropWait(p, preDecision.WaitReason, isLeader: true);
+                        continue;
+                    }
                 }
-                if(ledger==PendingDeckLedgerDisposition.Wait || AwaitingAuthoritativeDropPlacement(p))
+                else if (retireThrow)
                 {
                     p.Gate.RetireThrow();
-                    p.BlockPlacementReplay=true;
-                    continue; // a conflicting canonical row/floor must project before releasing
                 }
-                bool canRepair=ledger==PendingDeckLedgerDisposition.Replay && !p.BlockPlacementReplay;
-                if(!canRepair) p.Gate.RetireThrow();
-                bool currentRoute = TryCaptureDropRoute(p.Item,p.Frame,p.Boat,out _,out var route) && p.Scope.Same(route);
-                bool ready = DropProjectionReady(p.Item,p.Frame,p.Boat);
-                bool due = Time.time >= p.ReleaseAt;
-                if (!ready && canRepair && currentRoute && !p.Gate.OriginalRouteLost && due && Time.unscaledTime >= p.RetryAt)
-                {
-                    // This is a bounded retry for an accepted local projection, not an
-                    // authority request; never reapply after a handover or to a reused slot.
-                    p.RetryAt = Time.unscaledTime + 0.25f;
-                    RetryAcceptedDropProjection(p);
-                    // The gate must see any lost witness even if repair succeeded now.
-                    p.Gate.Observe(true,false,currentRoute,false,false);
-                    ready = DropProjectionReady(p.Item,p.Frame,p.Boat);
-                }
-                // Refuse to publish new physics until the current support is known AND
-                // actively simulated; a changed role is reconciled, never an old throw.
-                // A new canonical deck snapshot can put this same item on another
-                // known simulated hull. Reconcile only the interaction state there;
-                // do not replay this dropped item's original hull-local pose.
-                if (!ready && (!currentRoute || p.Gate.OriginalRouteLost) &&
-                    TryGetSimulatedDeck(p.Item,out ushort currentDeck))
-                    ready = DropProjectionReady(p.Item,CoordFrame.Boat,currentDeck);
-                var action = p.Gate.Observe(true,false,currentRoute,ready,due);
+
+                // Route loss alone never proves a new pose on an arbitrary deck: ready strictly
+                // validates the accepted (or proven applied superseding) support via DropProjectionReady.
+                bool effectiveDue = due || p.PlacementSuperseded;
+                if (!ready || !effectiveDue)
+                    LogProlongedPendingDropWait(p, PendingDeckWaitReason.TimerOrSupport, isLeader: true);
+                var action = p.Gate.Observe(true, false, currentRoute, ready, effectiveDue);
                 if (action == PendingDeckReleaseAction.Wait) continue;
                 _pendingDynamic.RemoveAt(i);
                 if (action == PendingDeckReleaseAction.Cancel) continue;
                 InvalidateLooseCache();
                 if (action == PendingDeckReleaseAction.ReleaseVelocity || action == PendingDeckReleaseAction.ReleaseZero)
-                    EnterFreeDynamic(p.Item,p.Frame,action==PendingDeckReleaseAction.ReleaseVelocity ? p.Vel : Vector3.zero,p.Reason,p.Boat);
+                    EnterFreeDynamic(p.Item, p.Frame, action == PendingDeckReleaseAction.ReleaseVelocity ? p.Vel : Vector3.zero, p.Reason, p.Boat);
                 else
                     RestoreAcceptedFreeProjection(p.Item);
+            }
+        }
+
+        private void ProcessFollowerPendingDynamic()
+        {
+            if (_pendingDynamic.Count == 0) return;
+            for (int i = _pendingDynamic.Count - 1; i >= 0; i--)
+            {
+                var p = _pendingDynamic[i];
+                if (p == null || p.Item == null || p.Entry == null)
+                {
+                    _pendingDynamic.RemoveAt(i);
+                    continue;
+                }
+                bool sameIdentity = SamePendingReleaseItem(p);
+                bool superseded = sameIdentity && PendingReleaseSuperseded(p);
+                bool found = false, floor = false;
+                ClientItemLedgerEntry row = default;
+                PendingDeckLedgerDisposition ledger = PendingDeckLedgerDisposition.Cancel;
+                if (sameIdentity)
+                {
+                    ledger = ReadPendingDropLedger(p);
+                    ReadPendingDropLedgerDetails(p, out found, out floor, out row);
+                }
+                bool pendingRestore = false;
+                bool awaitingDeferredSpawn = false;
+                bool placementMatchesLedger = false;
+                bool hidden = !sameIdentity || IsPendingDropHidden(p);
+                if (sameIdentity)
+                {
+                    CheckAwaitingDropDetails(p, out pendingRestore, out awaitingDeferredSpawn);
+                    placementMatchesLedger = p.PlacementSuperseded && found &&
+                        PendingDeckPlacementWitness.SamePlacementObservation(p.AppliedPlacementObservation, row.PlacementObservation);
+                }
+
+                var input = new PendingDropQueueInput(
+                    sameIdentityAndWorld: sameIdentity,
+                    superseded: superseded,
+                    ledger: ledger,
+                    adminFloor: sameIdentity && floor,
+                    pendingRestore: pendingRestore,
+                    awaitingDeferredSpawn: awaitingDeferredSpawn,
+                    placementSuperseded: p.PlacementSuperseded,
+                    placementMatchesCurrentLedger: placementMatchesLedger,
+                    blockPlacementReplay: p.BlockPlacementReplay,
+                    originalRouteLost: p.Gate.OriginalRouteLost,
+                    isLeader: false,
+                    currentRoute: false,
+                    expectedSupportReady: false,
+                    followerSupportReady: sameIdentity && p.DeferFollowerInteraction && FollowerSupportReady(p.Item, p.Frame, p.Boat),
+                    deferFollowerInteraction: p.DeferFollowerInteraction,
+                    hidden: hidden,
+                    due: false,
+                    retryDue: false);
+
+                var decision = PendingDeckDropDecision.DecideQueueStep(in input, p.Gate);
+                if (decision.RetireThrow) p.Gate.RetireThrow();
+                if (decision.BlockPlacementReplay) p.BlockPlacementReplay = true;
+
+                if (decision.Action == PendingDropQueueAction.Cancel)
+                {
+                    _pendingDynamic.RemoveAt(i);
+                    continue;
+                }
+                if (decision.Action == PendingDropQueueAction.RestoreFollowerInteractive)
+                {
+                    RestoreFollowerPendingDropPosture(p.Item);
+                    _pendingDynamic.RemoveAt(i);
+                    continue;
+                }
+                if (decision.Action == PendingDropQueueAction.WaitWithBaselineRequest)
+                {
+                    TryRequestPendingDropBaseline(p, decision.WaitReason);
+                    LogProlongedPendingDropWait(p, decision.WaitReason, isLeader: false);
+                    continue;
+                }
+                if (decision.Action == PendingDropQueueAction.Wait && p.DeferFollowerInteraction)
+                    LogProlongedPendingDropWait(p, decision.WaitReason, isLeader: false);
             }
         }
 
@@ -3623,6 +3764,7 @@ namespace SailwindCoop.Sync
             _ownShoreDrops.Clear();
             _poseScratch.Clear();
             _pendingDynamic.Clear();
+            _pendingDropBaselineGate.Reset();
             _suppressNextDrop.Clear();
             ClearOperations();
             PreserveHostIdsForOfflineRejoin();

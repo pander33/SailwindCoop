@@ -356,5 +356,373 @@ internal static partial class Program
                 !Match(valid,Scope(generation:12)) && !Match(valid,Scope(transfer:6)), "only exact accepted transition on the same live lease");
             Assert(Match(Scope(transfer:0),Scope(transfer:0)) && !Match(Scope(transfer:0),valid), "legacy same scope vs newly negotiated lease");
         }));
+        TestRetiredDropProjection();
+    }
+
+    private struct RetiredDropQueueResult
+    {
+        public string Action;
+        public string WaitReason;
+        public bool RetireThrow;
+        public bool BlockReplay;
+    }
+
+    private static void TestRetiredDropProjection()
+    {
+        const BindingFlags stat = BindingFlags.Static | BindingFlags.NonPublic;
+        const BindingFlags ins = BindingFlags.Instance | BindingFlags.NonPublic;
+        Test("TestRetiredDropProjection: retired drop demotion, placement receipt, re-promotion and Cecil wiring", () => WithRuntimeAssembly(plugin =>
+        {
+            var decisionType = plugin.GetType("SailwindCoop.Sync.PendingDeckDropDecision", true);
+            var gateType = plugin.GetType("SailwindCoop.Sync.PendingDeckReleaseGate", true);
+            var witnessType = plugin.GetType("SailwindCoop.Sync.PendingDeckPlacementWitness", true);
+            var ledgerType = plugin.GetType("SailwindCoop.Sync.ClientItemLedger", true);
+            var dispEnum = plugin.GetType("SailwindCoop.Sync.PendingDeckLedgerDisposition", true);
+            var waitEnum = plugin.GetType("SailwindCoop.Sync.PendingDeckWaitReason", true);
+            var demotionInputType = plugin.GetType("SailwindCoop.Sync.PendingDropDemotionInput", true);
+            var receiptInputType = plugin.GetType("SailwindCoop.Sync.PendingDropReceiptInput", true);
+            var queueInputType = plugin.GetType("SailwindCoop.Sync.PendingDropQueueInput", true);
+            var routeKeyType = plugin.GetType("SailwindCoop.Sync.PendingDropRouteKey", true);
+            var baselineGateType = plugin.GetType("SailwindCoop.Sync.PendingDropBaselineRequestGate", true);
+
+            var decideDemotion = decisionType.GetMethod("DecideDemotion", stat);
+            var decideReceipt = decisionType.GetMethod("DecidePlacementReceipt", stat);
+            var decideQueue = decisionType.GetMethod("DecideQueueStep", stat);
+            var classifyWait = decisionType.GetMethod("ClassifyWaitReason", stat);
+            var ledgerConflicts = decisionType.GetMethod("LedgerConflictsWithIncoming", stat);
+            var holdOnPromotion = decisionType.GetMethod("ShouldHoldPhysicsOnPromotion", stat);
+            var shouldLogWait = decisionType.GetMethod("ShouldLogProlongedWait", stat);
+
+            var demotionCtor = demotionInputType.GetConstructors(ins).Single();
+            var receiptCtor = receiptInputType.GetConstructors(ins).Single();
+            var queueCtor = queueInputType.GetConstructors(ins).Single();
+            var routeCtor = routeKeyType.GetConstructors(ins).Single();
+            var gateCtor = gateType.GetConstructors(ins).Single();
+            var retireRoute = gateType.GetMethod("RetireRoute", ins);
+            var origRouteLost = gateType.GetProperty("OriginalRouteLost", ins);
+
+            string Demote(bool same = true, bool tomb = false, bool superseded = false,
+                bool hidden = false, bool awaiting = false, bool floor = false)
+            {
+                var input = demotionCtor.Invoke(new object[] { same, tomb, superseded, hidden, awaiting, floor });
+                return decideDemotion.Invoke(null, new object[] { input }).ToString();
+            }
+
+            string Receipt(
+                bool same = true, bool tomb = false, bool floor = false,
+                uint accepted = 8u, uint incoming = 8u,
+                bool placementApplied = true, bool scalarOnly = false, bool loose = true,
+                bool routeLost = true, bool supportChanged = false, bool poseChanged = false,
+                bool ledgerConflict = false, bool isLeader = false,
+                bool leaderSimReady = false, bool followerSupportReady = true)
+            {
+                var input = receiptCtor.Invoke(new object[]
+                {
+                    same, tomb, floor, accepted, incoming, placementApplied, scalarOnly, loose,
+                    routeLost, supportChanged, poseChanged, ledgerConflict, isLeader, leaderSimReady, followerSupportReady
+                });
+                return decideReceipt.Invoke(null, new object[] { input }).ToString();
+            }
+
+            RetiredDropQueueResult QueueStep(
+                object gate,
+                bool same = true, bool superseded = false, string ledgerDisp = "Replay",
+                bool floor = false, bool pendingRestore = false, bool awaitingSpawn = false,
+                bool placementSuperseded = false, bool placementMatchesLedger = false,
+                bool blockReplay = false, bool routeLost = true, bool isLeader = true,
+                bool currentRoute = false, bool expectedReady = true, bool followerReady = true,
+                bool deferFollower = false, bool hidden = false, bool due = true, bool retryDue = false)
+            {
+                var input = queueCtor.Invoke(new object[]
+                {
+                    same, superseded, Enum.Parse(dispEnum, ledgerDisp), floor, pendingRestore, awaitingSpawn,
+                    placementSuperseded, placementMatchesLedger, blockReplay, routeLost, isLeader,
+                    currentRoute, expectedReady, followerReady, deferFollower, hidden, due, retryDue
+                });
+                var result = decideQueue.Invoke(null, new object[] { input, gate });
+                var rt = result.GetType();
+                return new RetiredDropQueueResult
+                {
+                    Action = rt.GetField("Action", ins).GetValue(result).ToString(),
+                    WaitReason = rt.GetField("WaitReason", ins).GetValue(result).ToString(),
+                    RetireThrow = (bool)rt.GetField("RetireThrow", ins).GetValue(result),
+                    BlockReplay = (bool)rt.GetField("BlockPlacementReplay", ins).GetValue(result),
+                };
+            }
+
+            // 1. Demotion at 50 ms: retire original velocity/repair; follower clickable ONLY when visible loose.
+            var dropGate = gateCtor.Invoke(new object[] { true });
+            retireRoute.Invoke(dropGate, null);
+            Assert((bool)origRouteLost.GetValue(dropGate), "route loss permanently retires original route");
+            Assert(Demote() == "RestoreFollowerInteractive", "visible loose item becomes clickable on follower");
+            Assert(Demote(hidden: true) == "KeepBlocked", "hidden item stays non-clickable on follower");
+            Assert(Demote(awaiting: true) == "KeepBlocked", "item awaiting authoritative placement stays blocked on demotion");
+            Assert(Demote(floor: true) == "KeepBlocked", "admin floor stays blocked on demotion");
+            Assert(Demote(superseded: true) == "Cancel", "hand/belt/crate/cart/stove/hook/wall cancels without physics");
+            Assert(Demote(tomb: true) == "Cancel", "tombstone cancels without physics");
+            Assert(Demote(same: false) == "Cancel", "reused ID / wrong world cancels without touching new item");
+
+            // 2. Promotion physics guard holds pending drops until QueueStep validates support.
+            Assert((bool)holdOnPromotion.Invoke(null, new object[] { true }), "promotion must not blindly release pending drop");
+            Assert(!(bool)holdOnPromotion.Invoke(null, new object[] { false }), "ordinary item without pending drop promotes normally");
+
+            // 3. Demotion with NO packet -> re-promotion: never replays old velocity, never accepts missing geometry.
+            var noPacketWait = QueueStep(dropGate, isLeader: true, expectedReady: false, due: true);
+            Assert(noPacketWait.Action == "Wait" && noPacketWait.WaitReason == "TimerOrSupport",
+                "re-promotion without ready support keeps waiting and never falls back to arbitrary deck");
+            var noPacketReconcile = QueueStep(dropGate, isLeader: true, expectedReady: true, due: true);
+            Assert(noPacketReconcile.Action == "ReconcileLeader",
+                "re-promotion on ready validated support reconciles once without replaying old velocity");
+            Assert(QueueStep(dropGate, isLeader: true, expectedReady: true, due: true).Action == "Cancel",
+                "repeated observe after reconcile is idempotent and never replays impulse");
+
+            // 4. Placement receipt: older, queued unapplied, scalar-only, floor, same-cut echo never clear.
+            Assert(Receipt(incoming: 7) == "Ignore", "older packet does not clear pending drop");
+            Assert(Receipt(incoming: 9, placementApplied: false) == "Ignore", "queued unapplied packet does not clear");
+            Assert(Receipt(incoming: 9, scalarOnly: true) == "Ignore", "scalar-only receipt does not clear");
+            Assert(Receipt(incoming: 9, floor: true) == "Ignore", "admin floor does not clear");
+            Assert(Receipt(incoming: 8, routeLost: false, supportChanged: false, poseChanged: false) == "Ignore",
+                "same-cut active route echo does not prematurely cancel own drop");
+
+            // 5. Matching accepted snapshot AFTER OriginalRouteLost completes old wait without velocity.
+            Assert(Receipt(incoming: 8, routeLost: true, supportChanged: false, poseChanged: false,
+                isLeader: false, followerSupportReady: true) == "CompleteFollowerInteractive",
+                "matching accepted snapshot after demotion clears follower wait without releasing physics");
+            Assert(Receipt(incoming: 8, routeLost: true, supportChanged: false, poseChanged: false,
+                isLeader: false, followerSupportReady: false) == "DeferFollowerInteraction",
+                "matching snapshot with missing geometry defers follower interaction");
+            Assert(Receipt(incoming: 8, routeLost: true, supportChanged: false, poseChanged: false,
+                isLeader: true, leaderSimReady: true) == "CompleteLeaderReconcile",
+                "matching snapshot on leader reconciles without velocity");
+
+            // 6. Same revision with new support (other boat / shore) and higher revision (state/spawn/bootstrap).
+            Assert(Receipt(incoming: 8, routeLost: false, supportChanged: true, isLeader: false, followerSupportReady: true) == "CompleteFollowerInteractive",
+                "same revision with new support (other boat / shore) supersedes on follower when support ready");
+            Assert(Receipt(incoming: 8, routeLost: true, supportChanged: true, isLeader: false, followerSupportReady: false) == "DeferFollowerInteraction",
+                "same revision with new support and missing geometry defers follower interaction");
+            Assert(Receipt(incoming: 9, routeLost: true, supportChanged: true, isLeader: true, leaderSimReady: true) == "CompleteLeaderReconcile",
+                "higher revision on other boat / shore reconciles on leader when local sim ready");
+            Assert(Receipt(incoming: 9, routeLost: true, supportChanged: true, isLeader: true, leaderSimReady: false) == "DeferLeaderReconcile",
+                "higher revision on other boat / shore waits when local sim not ready");
+
+            // 7. Crate, hand, attachment, tombstone, reused ID cancel WITHOUT reviving physics.
+            Assert(Receipt(incoming: 8, loose: false, isLeader: false) == "CancelWithoutPhysics",
+                "crate/hand/attachment at equal rev cancels without physics on follower");
+            Assert(Receipt(incoming: 9, loose: false, isLeader: true, leaderSimReady: true) == "CancelWithoutPhysics",
+                "crate/hand/attachment at higher rev cancels without physics even on leader");
+            Assert(Receipt(tomb: true, isLeader: true, leaderSimReady: true) == "CancelWithoutPhysics",
+                "tombstone cancels without physics");
+            Assert(Receipt(same: false, isLeader: true, leaderSimReady: true) == "CancelWithoutPhysics",
+                "reused ID / wrong world cancels without physics");
+
+            // 8. Real ClientItemLedger + PlacementObservation conflict checks (other boat, shore, crate, scalar, pre-drop).
+            var ledger = Activator.CreateInstance(ledgerType);
+            var tryAccept = ledgerType.GetMethod("TryAcceptSnapshot");
+            var tryGet = ledgerType.GetMethod("TryGet");
+            var obsField = plugin.GetType("SailwindCoop.Sync.ClientItemLedgerEntry", true).GetField("PlacementObservation", ins);
+            var sameObs = witnessType.GetMethod("SamePlacementObservation", stat);
+            bool AcceptRow(uint rev, ushort boat, uint parent) =>
+                (bool)tryAccept.Invoke(ledger, new object[] { 441u, rev, boat, parent, true, true });
+            ulong CurrentObs()
+            {
+                object[] args = { 441u, null };
+                Assert((bool)tryGet.Invoke(ledger, args), "expected ledger row");
+                return (ulong)obsField.GetValue(args[1]);
+            }
+            bool Conflicts(bool preDrop, bool scalar, uint ledgerRev, ushort ledgerBoat, uint ledgerParent,
+                uint inRev, ushort inBoat, uint inParent) =>
+                (bool)ledgerConflicts.Invoke(null, new object[]
+                {
+                    true, false, false, preDrop, scalar, ledgerRev, ledgerBoat, ledgerParent, inRev, inBoat, inParent
+                });
+
+            Assert(AcceptRow(8, 10002, 0), "seed pre-drop held row");
+            ulong preDropObs = CurrentObs();
+            Assert(!Conflicts((bool)sameObs.Invoke(null, new object[] { preDropObs, preDropObs }), false,
+                8, 10002, 0, 8, 10001, 0), "pre-drop observation does not conflict with post-drop state");
+            Assert(AcceptRow(8, 10002, 0), "new same-revision authoritative restore on other boat");
+            ulong newBoatObs = CurrentObs();
+            Assert(newBoatObs != preDropObs, "fresh server restore advances PlacementObservation");
+            Assert(Conflicts((bool)sameObs.Invoke(null, new object[] { preDropObs, newBoatObs }), false,
+                8, 10002, 0, 8, 10001, 0), "fresh conflicting server row blocks outdated peer state on old boat");
+            Assert(Receipt(incoming: 8, ledgerConflict: true, isLeader: false) == "Ignore",
+                "conflicting ledger blocks outdated peer receipt from clearing pending drop");
+            Assert(!Conflicts(false, false, 8, 10002, 0, 8, 10002, 0),
+                "matching incoming placement on boat 10002 resolves conflict");
+            Assert(!Conflicts(false, true, 9, 0, 0, 8, 10001, 0),
+                "scalar-only receipt exemption preserved");
+
+            // 9. ClassifyWaitReason & DecideQueueStep distinguish floor, pending restore, awaiting spawn, conflicting ledger.
+            var gConflict = gateCtor.Invoke(new object[] { true });
+            var floorStep = QueueStep(gConflict, ledgerDisp: "Wait", floor: true, isLeader: true);
+            Assert(floorStep.Action == "WaitWithBaselineRequest" && floorStep.WaitReason == "AdminFloor" &&
+                floorStep.RetireThrow && floorStep.BlockReplay, "floor keeps blocking and requests baseline");
+            var restoreStep = QueueStep(gConflict, ledgerDisp: "Replay", pendingRestore: true, isLeader: true);
+            Assert(restoreStep.Action == "WaitWithBaselineRequest" && restoreStep.WaitReason == "PendingRestore",
+                "pending restore keeps blocking and accelerates restore/baseline");
+            var spawnStep = QueueStep(gConflict, ledgerDisp: "Replay", awaitingSpawn: true, isLeader: true);
+            Assert(spawnStep.Action == "WaitWithBaselineRequest" && spawnStep.WaitReason == "AwaitingDeferredSpawn",
+                "awaiting deferred spawn keeps blocking");
+            var conflictStep = QueueStep(gConflict, ledgerDisp: "Wait", placementMatchesLedger: false, isLeader: true);
+            Assert(conflictStep.Action == "WaitWithBaselineRequest" && conflictStep.WaitReason == "ConflictingLedger",
+                "conflicting ledger without applied pose blocks and requests baseline");
+
+            // 10. Follower deferred interaction completes ONLY when support becomes ready and item is visible.
+            var gFollower = gateCtor.Invoke(new object[] { true });
+            retireRoute.Invoke(gFollower, null);
+            var deferMissing = QueueStep(gFollower, isLeader: false, deferFollower: true, followerReady: false, hidden: false);
+            Assert(deferMissing.Action == "Wait" && deferMissing.WaitReason == "DeferredFollowerSupport",
+                "follower waits while boat geometry is missing");
+            var deferHidden = QueueStep(gFollower, isLeader: false, deferFollower: true, followerReady: true, hidden: true);
+            Assert(deferHidden.Action == "Wait" && deferHidden.WaitReason == "DeferredFollowerSupport",
+                "follower stays non-clickable while hidden even if geometry exists");
+            var deferReady = QueueStep(gFollower, isLeader: false, deferFollower: true, followerReady: true, hidden: false);
+            Assert(deferReady.Action == "RestoreFollowerInteractive",
+                "follower becomes clickable once support is ready and item is visible, without physics release");
+
+            // 11. Proven applied new placement on re-promotion reconciles immediately once local sim is ready (even before old timer).
+            var gSuperseded = gateCtor.Invoke(new object[] { true });
+            retireRoute.Invoke(gSuperseded, null);
+            var supersededWait = QueueStep(gSuperseded, isLeader: true, placementSuperseded: true,
+                placementMatchesLedger: true, expectedReady: false, due: false);
+            Assert(supersededWait.Action == "Wait", "proven new placement waits while local simulation is not ready");
+            var supersededDone = QueueStep(gSuperseded, isLeader: true, placementSuperseded: true,
+                placementMatchesLedger: true, expectedReady: true, due: false);
+            Assert(supersededDone.Action == "ReconcileLeader",
+                "proven applied new placement reconciles once when local sim ready, resuming publication without old impulse");
+            Assert(QueueStep(gSuperseded, isLeader: true, placementSuperseded: true,
+                placementMatchesLedger: true, expectedReady: true, due: false).Action == "Cancel",
+                "post-reconcile step cannot re-run");
+
+            // 12. CurrentOnly (scalar receipt) still releases zero on active same-route leader, never replays throw.
+            var gScalar = gateCtor.Invoke(new object[] { true });
+            var scalarStep = QueueStep(gScalar, ledgerDisp: "CurrentOnly", routeLost: false, isLeader: true,
+                currentRoute: true, expectedReady: true, due: true);
+            Assert(scalarStep.Action == "ReleaseZero", "scalar-only CurrentOnly on original route releases zero without throw");
+
+            // 13. Baseline request gate rate-limits and deduplicates per route.
+            var bg = Activator.CreateInstance(baselineGateType);
+            var tryReq = baselineGateType.GetMethod("TryRequest", ins);
+            object Route(ulong w, uint b, uint e, uint l, bool lead) => routeCtor.Invoke(new object[] { w, b, e, l, lead });
+            bool Req(object r, float now, bool canSend)
+            {
+                object[] args = { r, now, canSend };
+                bool ok = (bool)tryReq.Invoke(bg, args);
+                return ok;
+            }
+            var followerRoute1 = Route(1, 10, 2, 7, false);
+            var followerRoute2 = Route(1, 10, 3, 8, false);
+            var leaderRoute = Route(1, 10, 2, 7, true);
+            Assert(!Req(leaderRoute, 1f, false), "leader does not send self-manifest ping");
+            Assert(Req(followerRoute1, 1f, true), "first request on follower route allowed");
+            Assert(!Req(followerRoute1, 2f, true), "duplicate within rate limit suppressed");
+            Assert(Req(followerRoute1, 6.5f, true), "second request after 5s allowed");
+            Assert(Req(followerRoute1, 12f, true), "third request after 5s allowed");
+            Assert(!Req(followerRoute1, 20f, true), "capped at max requests per route");
+            Assert(Req(followerRoute2, 20.1f, true), "new epoch/leader route resets deduplication gate");
+
+            // 14. Prolonged wait logging gate.
+            object wrFloor = Enum.Parse(waitEnum, "AdminFloor");
+            object wrConflict = Enum.Parse(waitEnum, "ConflictingLedger");
+            object wrNone = Enum.Parse(waitEnum, "None");
+            Assert(!(bool)shouldLogWait.Invoke(null, new object[] { 4f, 0f, 5f, wrFloor, wrNone }), "no prolonged log before 5s");
+            Assert((bool)shouldLogWait.Invoke(null, new object[] { 5f, 0f, 5f, wrFloor, wrNone }), "logs at 5s");
+            Assert(!(bool)shouldLogWait.Invoke(null, new object[] { 7f, 0f, 15f, wrFloor, wrFloor }), "rate-limited for same reason");
+            Assert((bool)shouldLogWait.Invoke(null, new object[] { 7f, 0f, 15f, wrConflict, wrFloor }), "logs immediately when reason changes");
+
+            // 15. Cecil IL verification of all Unity hooks in ItemSync.
+            using var dll = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.Types.Single(t => t.Name == "ItemSync");
+            List<string> Calls(string name) => sync.Methods.Single(m => m.Name == name).Body.Instructions
+                .Where(i => i.Operand is Mono.Cecil.MethodReference).Select(i => ((Mono.Cecil.MethodReference)i.Operand).Name).ToList();
+
+            var authorityChanged = Calls("OnBubbleAuthorityChanged");
+            Assert(authorityChanged.Contains("RetireRoute") &&
+                authorityChanged.Contains("HasPendingDynamicForPromotion") &&
+                authorityChanged.Contains("ProcessPendingDynamic") &&
+                authorityChanged.Contains("OnPendingDynamicDemoted"),
+                "authority change wires promotion hold/re-eval and follower demotion posture");
+
+            var demoted = Calls("OnPendingDynamicDemoted");
+            Assert(demoted.Contains("RetireRoute") &&
+                demoted.Contains("SamePendingReleaseItem") &&
+                demoted.Contains("PendingReleaseSuperseded") &&
+                demoted.Contains("IsPendingDropHidden") &&
+                demoted.Contains("AwaitingAuthoritativeDropPlacement") &&
+                demoted.Contains("BlocksAdminProjection") &&
+                demoted.Contains("DecideDemotion") &&
+                demoted.Contains("RestoreFollowerPendingDropPosture") &&
+                !demoted.Contains("RestoreAcceptedFreeProjection") &&
+                !demoted.Contains("EnterFreeDynamic"),
+                "demotion restores follower clickability only when visible loose and never releases vanilla physics");
+
+            var followerPosture = Calls("RestoreFollowerPendingDropPosture");
+            Assert(followerPosture.Contains("RestoreInteractableLayer") &&
+                followerPosture.Contains("SetRootCollider") &&
+                followerPosture.Contains("SetPuppet") &&
+                followerPosture.Contains("MoveProxyToItem") &&
+                !followerPosture.Contains("RestoreAcceptedFreeProjection") &&
+                !followerPosture.Contains("EnterFreeDynamic") &&
+                !followerPosture.Contains("WakeUp"),
+                "follower posture keeps kinematic puppet and never calls RestoreAcceptedFreeProjection");
+
+            var applyState = Calls("TryApplyItemState");
+            int lastCommit = applyState.LastIndexOf("Commit");
+            int lastApplyPending = applyState.LastIndexOf("ApplyPendingDropPlacementFromState");
+            Assert(applyState.Count(c => c == "ApplyPendingDropPlacementFromState") == 2 &&
+                lastCommit >= 0 && lastApplyPending > lastCommit &&
+                applyState.IndexOf("HasPendingBinding") < lastApplyPending,
+                "TryApplyItemState unifies pending drop superseding after binding and Commit on both apply paths");
+
+            var spawnCalls = Calls("OnSpawnObject");
+            Assert(spawnCalls.Contains("OnItemState") && spawnCalls.Contains("TryApplyItemState") &&
+                spawnCalls.Contains("ApplyPendingDropPlacementFromState") &&
+                !Calls("ApplyDedicatedConsumableSnapshot").Contains("SupersedePendingDropPlacement"),
+                "peer OnSpawnObject routes through state path; scalar consumable receipt does not supersede");
+
+            var supersedeCalls = Calls("SupersedePendingDropPlacement");
+            Assert(supersedeCalls.Contains("SamePendingReleaseItem") &&
+                supersedeCalls.Contains("LedgerConflictsWithIncoming") &&
+                supersedeCalls.Contains("DecidePlacementReceipt") &&
+                supersedeCalls.Contains("RetireRoute"),
+                "SupersedePendingDropPlacement delegates to pure receipt decision with identity/world/ledger checks");
+
+            var completeCalls = Calls("CompleteSupersedingDropPlacement");
+            Assert(completeCalls.Contains("FollowerSupportReady") &&
+                completeCalls.Contains("RestoreFollowerPendingDropPosture") &&
+                completeCalls.Contains("DropProjectionReady") &&
+                completeCalls.Contains("RestoreAcceptedFreeProjection") &&
+                completeCalls.Contains("InvalidateLooseCache") &&
+                completeCalls.Contains("CancelPendingDynamic"),
+                "CompleteSupersedingDropPlacement splits follower posture from leader reconcile");
+
+            var processLeader = Calls("ProcessPendingDynamic");
+            Assert(processLeader.Contains("TryDecideQueuePreGate") &&
+                processLeader.Contains("TryRequestPendingDropBaseline") &&
+                processLeader.Contains("LogProlongedPendingDropWait") &&
+                processLeader.Contains("InvalidateLooseCache") &&
+                !processLeader.Contains("TryGetSimulatedDeck"),
+                "ProcessPendingDynamic uses pure decision machine, baseline request, wait logging, and never falls back to arbitrary deck on route loss");
+
+            var processFollower = Calls("ProcessFollowerPendingDynamic");
+            Assert(processFollower.Contains("DecideQueueStep") &&
+                processFollower.Contains("RestoreFollowerPendingDropPosture") &&
+                processFollower.Contains("TryRequestPendingDropBaseline") &&
+                processFollower.Contains("LogProlongedPendingDropWait") &&
+                !processFollower.Contains("RestoreAcceptedFreeProjection") &&
+                !processFollower.Contains("EnterFreeDynamic"),
+                "follower queue completes deferred interaction and baseline retry without releasing physics");
+
+            Assert(Calls("Tick").Contains("ProcessFollowerPendingDynamic") &&
+                Calls("OnServerDeckFenceChanged").Contains("ProcessPendingDynamic") &&
+                Calls("OnServerDeckFenceChanged").Contains("ProcessFollowerPendingDynamic") &&
+                Calls("OnDespawnObject").Contains("CancelPendingDynamicById") &&
+                Calls("DestroyClientEntry").Contains("CancelPendingDynamic"),
+                "re-evaluation wired on Tick and fence lift; despawn/destroy cancel pending drop without physics");
+
+            Assert(Calls("PendingBoatDrop").Contains("IsBoatDropEntry") &&
+                Calls("BlocksPendingBoatDropPublication").Contains("IsBoatDropEntry"),
+                "PendingBoatDrop and BlocksPendingBoatDropPublication stay accurate until resolved");
+        }));
     }
 }
