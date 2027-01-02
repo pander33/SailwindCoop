@@ -491,6 +491,25 @@ internal static partial class Program
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
+    private static void RunNativeShipyardTests(string root)
+    {
+        RunPaidVesselReadinessTests(root);
+        Test("1.0.4 native shipyard prices, capability and bound wire", TestNativeShipyardWire);
+        Test("1.0.4 shipyard ingress: two crew quotes, stale/debit/idempotency and observer projection",
+            () => TestNativeShipyardIngress(root));
+        Test("1.0.4 shipyard pending quote survives a shared-wallet recovery and server drain without charging",
+            () => TestNativeShipyardIngress(root, shared: true));
+        Test("1.0.4 native shipyard quote uses live vanilla FX rates when present and falls back otherwise",
+            () => TestNativeShipyardLiveMarketRate(root));
+        Test("Shipyard real starter and imported FX, live override and receipt after reopen",
+            () => TestShipyardRealAndImportedFx(root));
+        Test("Scoped shipyard pays once and keeps the exact moving vessel lease through paint", () => TestNativeShipyardScopedLease(root));
+        Test("Shipyard WAL-only replay and uncertain append keep wallet, paint and repair atomic",
+            () => TestNativeShipyardWal(root));
+        Test("A structural refit invalidates old rope lengths live and on WAL replay",
+            () => TestNativeShipyardRopeReset(root));
+    }
+
     private static void RunNativeOnsenTests(string tempRoot)
     {
         Test("Native onsen handshake, private receipt and exact personal WAL replay", () => TestNativeOnsenTransaction(tempRoot, false));

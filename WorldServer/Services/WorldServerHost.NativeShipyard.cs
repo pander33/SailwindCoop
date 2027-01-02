@@ -212,20 +212,16 @@ namespace SailwindCoop.WorldServer
         private bool TryGetShipyardCurrencyRate(int region, out double rate)
         {
             rate = 0;
-            if (region < 0) return false;
-            if (ModCompat != null && ModCompat.TryGetNativeShelfRate(region, out float liveRate))
+            if (region < 0 || region > 2 || ModCompat == null) return false;
+            if (ModCompat.TryGetNativeShelfRate(region, out float liveRate))
             {
                 rate = liveRate;
                 return true;
             }
-            if (ModCompat != null && ModCompat.BlocksNativeShipyardRateFallback)
-                return false;
-            if (Database.CurrencyRates?.Rates != null && region < Database.CurrencyRates.Rates.Length)
-            {
-                rate = Database.CurrencyRates.Rates[region];
-                return true;
-            }
-            return false;
+            var market = ModCompat.ClassifyShipyardMarket();
+            if (market == ServerModCompatCoordinator.ShipyardMarket.Blocked) return false;
+            bool allowUnmarked = market == ServerModCompatCoordinator.ShipyardMarket.Missing && !Config.UseRealStarterWorld;
+            return VanillaExportState.TryGetCurrencyRate(Database, region, allowUnmarked, out rate);
         }
 
         private bool TryPrepareShipyardTerms(WorldClientSession session, ShipyardOrderWire.Order request,
@@ -286,8 +282,17 @@ namespace SailwindCoop.WorldServer
 
     public sealed partial class ServerModCompatCoordinator
     {
-        internal bool BlocksNativeShipyardRateFallback =>
-            _hasMarket || _eoFleetInvalid || _eoFleet != null || _marketContinuation != null ||
-            CargoPriceGridActive || RequiresEconomyOverhaulAdapter(_config);
+        internal enum ShipyardMarket { Blocked, Missing, VanillaSeed }
+
+        // Only consulted when the ordinary shelf check could not confirm live FX.
+        internal ShipyardMarket ClassifyShipyardMarket()
+        {
+            if (_eoFleetInvalid || _eoFleet != null || _marketContinuation != null || CargoPriceGridActive ||
+                RequiresEconomyOverhaulAdapter(_config) || _marketHasFx || _marketHasDemand)
+                return ShipyardMarket.Blocked;
+            if (!_hasMarket) return ShipyardMarket.Missing;
+            return _marketVanillaStock && _marketRevision == 0 && _marketPorts.Count > 0
+                ? ShipyardMarket.VanillaSeed : ShipyardMarket.Blocked;
+        }
     }
 }

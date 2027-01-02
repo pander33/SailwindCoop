@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
     internal static class VanillaExportState
     {
         internal const string ModDataKey = "vanilla_moddata";
-        private const string FxImportKey = "vanilla_fx_imported";
+        internal const string FxImportKey = "vanilla_fx_imported";
         private const byte FxImportVersion = 1;
         private const int ModDataVersion = 1;
         private const int MaxEntries = 65536;
@@ -105,6 +105,20 @@ namespace SailwindCoop.WorldServer
         internal static bool HasImportedCurrencyRates(WorldDatabase db)
             => db.Sidecars.TryGetValue(FxImportKey, out byte[] marker) &&
                 marker != null && marker.Length == 1 && marker[0] == FxImportVersion;
+
+        internal static bool TryGetCurrencyRate(WorldDatabase db, int region, bool allowUnmarked, out double rate)
+        {
+            rate = 0;
+            // A damaged marker is never evidence that this is a synthetic world.
+            if (!HasImportedCurrencyRates(db) && (!allowUnmarked || db.Sidecars.ContainsKey(FxImportKey)))
+                return false;
+            var rates = db.CurrencyRates?.Rates;
+            if (rates == null || rates.Length != 4 || region < 0 || region >= rates.Length) return false;
+            for (int i = 0; i < rates.Length; i++)
+                if (!IsVanillaRate(rates[i])) return false;
+            rate = rates[region];
+            return true;
+        }
 
         internal static float[] ExportCurrencyRates(CurrencyRatesDto authoritative, bool imported, float[] template)
         {

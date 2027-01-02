@@ -10,23 +10,6 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void RunNativeShipyardTests(string root)
-    {
-        RunPaidVesselReadinessTests(root);
-        Test("1.0.4 native shipyard prices, capability and bound wire", TestNativeShipyardWire);
-        Test("1.0.4 shipyard ingress: two crew quotes, stale/debit/idempotency and observer projection",
-            () => TestNativeShipyardIngress(root));
-        Test("1.0.4 shipyard pending quote survives a shared-wallet recovery and server drain without charging",
-            () => TestNativeShipyardIngress(root, shared: true));
-        Test("1.0.4 native shipyard quote uses live vanilla FX rates when present and falls back otherwise",
-            () => TestNativeShipyardLiveMarketRate(root));
-        Test("Scoped shipyard pays once and keeps the exact moving vessel lease through paint", () => TestNativeShipyardScopedLease(root));
-        Test("Shipyard WAL-only replay and uncertain append keep wallet, paint and repair atomic",
-            () => TestNativeShipyardWal(root));
-        Test("A structural refit invalidates old rope lengths live and on WAL replay",
-            () => TestNativeShipyardRopeReset(root));
-    }
-
     private static void TestNativeShipyardWire()
     {
         var ack = new HelloExtAckMsg
@@ -341,6 +324,171 @@ internal static partial class Program
         Assert(Last(blockedOrder.Id).Result == ShipyardOrderResult.Refused,
             "incompatible market state fails closed instead of falling back to Database.CurrencyRates stubs");
         host.ModCompat.CargoPriceGridActive = false;
+    }
+
+    private static void TestShipyardRealAndImportedFx(string root)
+    {
+        Assert(WorldPortCatalog.TryGetPort(9, out var port) && port.Region == 1, "Dragon Cliffs uses the second rate");
+        var pier = new Vector3(port.X, 0, port.Z);
+        var id = IdentityCrypto.GenerateIdentity();
+        var wire = new CapturingTransport();
+        const uint sid = 73;
+        WorldClientSession Join(WorldServerHost host)
+        {
+            host.Tick(50);
+            wire.Sent.Clear();
+            ScopedHello(host, host.Config, wire, sid, id, HelloExtClientFeatures.AtomicNativeShipyardV1, false, "1.0.4");
+            Assert(host.Sessions.TryGetBySessionId(sid, out var session), "shipyard client admitted");
+            session.Stage = PeerJoinStage.Playing;
+            session.Routing.RealPos = pier;
+            host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+            return session;
+        }
+
+        ShipyardOrderWire.Reply Send(WorldServerHost host, ShipyardOrderWire.Order order)
+        {
+            wire.Sent.Clear();
+            ScopedSend(host, sid, ShipyardOrderWire.Pack(order), PeerExt.MarketChannel);
+            return wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Select(m => ShipyardOrderWire.TryReply(m, out var reply) ? reply : null).Single(r => r?.Id == order.Id);
+        }
+
+        foreach (bool imported in new[] { false, true })
+        {
+            string name = imported ? "shipyard-import" : "shipyard-real";
+            string world = Path.Combine(root, name + "-" + Guid.NewGuid().ToString("N"));
+            var cfg = new ServerConfig { WorldId = name, UseRealStarterWorld = true,
+                CrewMode = ServerConfig.CrewModeSoloTeams, AtomicNativeShipyard = true };
+            ShipyardOrderWire.Order pending;
+            ulong operation;
+            using (var host = new WorldServerHost(world, wire, cfg))
+            {
+                var db = host.Database;
+                var actor = db.GetOrCreatePlayer(id.PlayerId, "Painter", "");
+                actor.HasCompletedInitialSpawn = true;
+                actor.SupportKind = SupportAnchorKind.Shore;
+                actor.SupportPos = pier;
+                actor.Currencies[1] = 2000;
+                var vessel = db.AddStarterVessel(20, pier);
+                vessel.OwnerCrewId = actor.CrewId;
+                vessel.OriginalOwnerPlayerId = actor.PlayerId;
+                db.Crews[actor.CrewId].OwnedVesselIds.Add(vessel.VesselId);
+                var session = Join(host);
+                var market = host.ModCompat;
+                var sender = new ModCompatSenderContext { SessionId = sid, NetId = session.NetId,
+                    IsPlaying = true, IsBubbleLeader = true };
+                void Publish(ulong revision, bool fx)
+                {
+                    market.SetPrimaryEconomyLeader(sender.NetId);
+                    var state = new EconomyStateMsg { VanillaStock = true, MarketRevision = revision,
+                        Ports = new[] { new MarketPort { Port = 9, Supply = new[] { 10f } } },
+                        HasFx = fx, FxDay = 1, Rates = fx ? new[] { 1d, .5d, 1d, 1d } : Array.Empty<double>() };
+                    Assert(market.HandleModMessage(state, sender, wire, new[] { sender }), "vanilla market update accepted");
+                }
+
+                (ShipyardOrderWire.Order, Guid) Quote(string scenario, int? cost = null, int color = 0)
+                {
+                    var order = new ShipyardOrderWire.Order { Epoch = db.WorldEpoch, Id = Guid.NewGuid(),
+                        Step = ShipyardOrderStep.Quote, Boat = vessel.BoatIndex, Generation = vessel.Generation,
+                        Colors = new[] { -1, color, -1, -1, -1 } };
+                    int balance = actor.Currencies[1];
+                    ulong before = db.LastOperationId;
+                    var reply = Send(host, order);
+                    Assert(cost.HasValue
+                        ? reply.Result == ShipyardOrderResult.Quote && reply.Currency == 1 && reply.Cost == cost
+                        : reply.Result == ShipyardOrderResult.Refused && reply.Ticket == Guid.Empty,
+                        scenario + " returned " + reply.Result + " at " + reply.Cost);
+                    Assert(actor.Currencies[1] == balance && db.LastOperationId == before && vessel.Generation == order.Generation,
+                        scenario + " must not debit, write WAL or mutate the hull");
+                    return (order, reply.Ticket);
+                }
+
+                if (!imported)
+                {
+                    Quote("real starter awaiting live FX");
+                    Publish(0, true);
+                    Quote("new request after live FX arrives", 318);
+                    continue;
+                }
+
+                cfg.UseRealStarterWorld = false;
+                Quote("synthetic world without market or marker", 160);
+                db.Sidecars[VanillaExportState.FxImportKey] = Array.Empty<byte>();
+                Quote("corrupt import marker");
+                var rates = new[] { 2f, 1f, .5f, .25f };
+                VanillaExportState.CaptureCurrencyRates(db, rates);
+                cfg.UseRealStarterWorld = true;
+                Quote("import without supply", 637);
+                cfg.UseRealStarterWorld = false;
+                foreach (double invalid in new[] { 0.0001, double.NaN, double.PositiveInfinity, double.MaxValue })
+                {
+                    db.CurrencyRates.Rates[3] = invalid;
+                    Quote("invalid unselected import rate");
+                }
+                db.CurrencyRates.Rates = new[] { 2d, 1d };
+                Quote("short imported vector");
+                VanillaExportState.CaptureCurrencyRates(db, rates);
+                market.CargoPriceGridActive = true;
+                Quote("price grid");
+                market.CargoPriceGridActive = false;
+                cfg.RequiredModGuids.Add(CargoPriceGridProvider.EconomyOverhaulGuid);
+                Quote("Economy Overhaul");
+                cfg.RequiredModGuids.Clear();
+                db.Sidecars[ServerModCompatCoordinator.SidecarMarket] = new byte[] { 1 };
+                market.BindDatabase(db, cfg);
+                Quote("unreadable market");
+
+                var supply = new float[10][];
+                supply[9] = new[] { 10f };
+                ServerModCompatCoordinator.SeedVanillaMarket(db, supply);
+                market.BindDatabase(db, cfg);
+                db.Sidecars.Remove(VanillaExportState.FxImportKey);
+                Quote("seeded supply without imported FX");
+                VanillaExportState.CaptureCurrencyRates(db, rates);
+                Assert(!market.TryGetNativeShelfRate(1, out _), "imported FX cannot price ordinary shelves");
+                // Isolate incompatible flags that normal vanilla publishers cannot send.
+                void BlockedWith(string name, object value)
+                {
+                    var field = typeof(ServerModCompatCoordinator).GetField(name,
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    object saved = field.GetValue(market);
+                    field.SetValue(market, value);
+                    try { Quote(name); }
+                    finally { field.SetValue(market, saved); }
+                }
+                BlockedWith("_marketHasDemand", true);
+                BlockedWith("_marketVanillaStock", false);
+                BlockedWith("_marketHasFx", true);
+                BlockedWith("_marketContinuation", new EoMarketContinuation());
+                BlockedWith("_eoFleet", new byte[] { 1 });
+                cfg.UseRealStarterWorld = true;
+                Guid ticket;
+                (pending, ticket) = Quote("seeded supply at revision zero", 637);
+                Publish(0, false);
+                Quote("revision one without live FX");
+                Publish(1, true);
+                BlockedWith("_marketRates", new[] { 1d, .5d, 1d, 0d });
+
+                var repeated = Send(host, pending);
+                Assert(repeated.Result == ShipyardOrderResult.Quote && repeated.Ticket == ticket && repeated.Cost == 637,
+                    "the same preview retains its imported terms after live FX changes");
+                pending.Ticket = ticket;
+                pending.Step = ShipyardOrderStep.Confirm;
+                var paid = Send(host, pending);
+                Assert(paid.Result == ShipyardOrderResult.Committed && paid.Cost == 637 && actor.Currencies[1] == 1363,
+                    "confirm settles the original imported price once");
+                operation = paid.Op;
+                Quote("live FX overrides imported FX on the next preview", 318, color: 1);
+            }
+
+            using var reopened = new WorldServerHost(world, wire, cfg);
+            Join(reopened);
+            ulong last = reopened.Database.LastOperationId;
+            var retry = Send(reopened, pending);
+            Assert(retry.Result == ShipyardOrderResult.Committed && retry.Cost == 637 && retry.Op == operation &&
+                reopened.Database.Players[id.PlayerId].Currencies[1] == 1363 && reopened.Database.LastOperationId == last,
+                "duplicate confirm after reopen returns the same receipt without another debit");
+        }
     }
 
     private static void TestNativeShipyardScopedLease(string root)
