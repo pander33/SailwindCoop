@@ -10,7 +10,14 @@ namespace HarmonyLib
     internal static class Priority { public const int First = 800, Last = 0; }
     internal static class AccessTools { public static MethodInfo Method(Type type, string name) => throw new NotSupportedException(); }
     internal class HarmonyMethod { public HarmonyMethod(Type type, string name) { } public int priority; }
-    internal class Harmony { public void Patch(MethodInfo method, HarmonyMethod prefix, HarmonyMethod postfix, HarmonyMethod finalizer) => throw new NotSupportedException(); }
+    internal class Patch { }
+    internal class Harmony
+    {
+        internal static Harmony GetPatchInfo(MethodInfo method) => null;
+        internal Patch[] Prefixes = Array.Empty<Patch>(), Postfixes = Array.Empty<Patch>(),
+            Transpilers = Array.Empty<Patch>(), Finalizers = Array.Empty<Patch>();
+        public void Patch(MethodInfo method, HarmonyMethod prefix, HarmonyMethod postfix, HarmonyMethod finalizer) => throw new NotSupportedException();
+    }
 }
 
 namespace SailwindCoop

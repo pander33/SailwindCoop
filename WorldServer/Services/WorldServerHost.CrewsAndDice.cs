@@ -680,7 +680,7 @@ namespace SailwindCoop.WorldServer
                     if (req.StarterItems != null)
                     {
                         if (req.TargetVesselId != cvr.VesselId || req.TargetBoatIndex != cvr.BoatIndex ||
-                            req.StarterItems.Any(t => IsManagedConsumablePrefab(session, t.PrefabIndex))) return;
+                            req.StarterItems.Any(t => !Database.AllowsPrefab(t.PrefabIndex) || IsManagedConsumablePrefab(session, t.PrefabIndex))) return;
                         var granted = Economy.GrantStarterItems(session.PlayerId, cvr.VesselId, req.StarterItems, wallNowMs);
                         if (granted == null) return;
                         foreach (var item in granted)

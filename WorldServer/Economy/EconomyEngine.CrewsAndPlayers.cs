@@ -1847,8 +1847,12 @@ namespace SailwindCoop.WorldServer
         internal void CommitItem(ItemRecord item, long nowUtcMs)
         {
             lock (_txLock)
+            {
+                if (item == null || !_db.AllowsPrefab(item.PrefabIndex))
+                    throw new InvalidDataException("Cannot journal an unknown world item prefab.");
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.ItemCommitted, nowUtcMs,
                     w => WorldDatabase.WriteItem(w, item, 7), () => ApplyItem(item));
+            }
         }
 
         private void ApplyItem(ItemRecord item)

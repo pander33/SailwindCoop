@@ -297,11 +297,6 @@ namespace SailwindCoop.WorldServer
         {
             spawned = null;
             error = "";
-            if (prefabIndex < 0)
-            {
-                error = "Invalid item prefab index.";
-                return false;
-            }
             // This API has no parent item or holder argument.
             if ((placement != ItemPlacementKind.WorldShore && placement != ItemPlacementKind.VesselDeck && placement != ItemPlacementKind.Fixture) ||
                 (placement == ItemPlacementKind.WorldShore) != (vesselId == Guid.Empty))
@@ -317,6 +312,11 @@ namespace SailwindCoop.WorldServer
             rot = NormalizeQuatOrIdentity(rot);
             lock (_txLock)
             {
+                if (!_db.AllowsPrefab(prefabIndex))
+                {
+                    error = "Invalid item prefab index.";
+                    return false;
+                }
                 if (vesselId != Guid.Empty && (!_db.Vessels.TryGetValue(vesselId, out var target) || target.IsStored))
                 {
                     error = "Target vessel not found.";

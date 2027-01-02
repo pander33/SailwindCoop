@@ -408,8 +408,8 @@ namespace SailwindCoop.WorldServer
                 },
                 Shelves = new List<ShopShelfState>
                 {
-                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 0, PrefabIndex = 88, Price = 50, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(5f, 1f, 2f) },
-                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 1, PrefabIndex = 89, Price = 120, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(6f, 1f, 2f) },
+                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 0, PrefabIndex = 80, Price = 50, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(5f, 1f, 2f) },
+                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 1, PrefabIndex = 90, Price = 120, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(6f, 1f, 2f) },
                     new ShopShelfState { PortId = portId, MerchantKey = "tavern", SlotKey = 0, PrefabIndex = 95, Price = 25, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(-4f, 1f, 3f) },
                 },
                 BoatListings = new List<BoatListingRecord>
@@ -939,6 +939,13 @@ namespace SailwindCoop.WorldServer
                 player = pr.Clone();
                 player.Currencies = (int[])(crew.Treasury ?? new int[4]).Clone();
             }
+            if (!fullWorldExport && PrefabAuthority != null && player.BeltItemIds != null &&
+                Array.Exists(player.BeltItemIds, PrefabAuthority.Hidden.Contains))
+            {
+                player = player.Clone();
+                for (int i = 0; i < player.BeltItemIds.Length; i++)
+                    if (PrefabAuthority.Hidden.Contains(player.BeltItemIds[i])) player.BeltItemIds[i] = 0;
+            }
             Vector3 spawnPos = player.SupportPos;
             if (player.SupportKind == SupportAnchorKind.Vessel &&
                 Vessels.TryGetValue(player.SupportVesselId, out var sv) &&
@@ -972,6 +979,8 @@ namespace SailwindCoop.WorldServer
                             Placement=ItemPlacementKind.Tombstone,TombstoneReason=AdminQuarantineVault.Hidden});
                     continue;
                 }
+                if (!fullWorldExport && PrefabAuthority != null &&
+                    (PrefabAuthority.Hidden.Contains(item.ItemId) || !PrefabAuthority.IsAllowed(item.PrefabIndex))) continue;
                 if (IsItemAnchoredToStoredVessel(item)) continue;
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {

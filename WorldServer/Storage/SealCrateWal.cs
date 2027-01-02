@@ -115,7 +115,7 @@ namespace SailwindCoop.WorldServer
                     for(int i=0;i<fish.Length;i++)if(!Read(q.Fish[i],actor,authorize,out fish[i])||HasChildren(q.Fish[i].Id)) {all=false;break;}
                     if(all&&!HasChildren(nails.ItemId)&&!HasChildren(hammer.ItemId)&&
                         Db.Items.Values.Where(x=>x!=null&&x.Placement!=ItemPlacementKind.Tombstone&&x.ParentItemId==crate.ItemId).Select(x=>x.ItemId).OrderBy(x=>x).SequenceEqual(q.Fish.Select(f=>f.Id))&&
-                        SelectRecipe(crate,nails,hammer,fish,actor,out int prefab,out float amount,out float health))
+                        SelectRecipe(crate,nails,hammer,fish,actor,out int prefab,out float amount,out float health)&&Db.AllowsPrefab(prefab))
                     {
                         uint id=Db.NextItemId;while(Wire.ValidId(id)&&Db.Items.ContainsKey(id))id++;
                         if(!Wire.ValidId(id))return deny;

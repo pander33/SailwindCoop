@@ -261,6 +261,8 @@ namespace SailwindCoop.WorldServer
                     if (buyerWallet[shelf.CurrencyIndex] < shelf.Price)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
                 }
+                if (!_db.AllowsPrefab(shelf.PrefabIndex))
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown shop item prefab.");
                 uint newItemId = PeekNextItemId();
                 allocatedItemId = newItemId;
 
@@ -427,7 +429,7 @@ namespace SailwindCoop.WorldServer
                     return cached;
                 }
 
-                if (goodCount <= 0 || goodCount > 64 || currencyIndex < 0 || currencyIndex >= 4 ||
+                if (!_db.AllowsPrefab(goodPrefabIndex) || goodCount <= 0 || goodCount > 64 || currencyIndex < 0 || currencyIndex >= 4 ||
                     !_db.Players.TryGetValue(playerId, out PlayerRecord player) ||
                     !_db.Crews.TryGetValue(player.CrewId, out CrewRecord crew))
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Invalid mission parameters.");
@@ -596,6 +598,8 @@ namespace SailwindCoop.WorldServer
 
                 uint[] consumed = consumedIds ?? Array.Empty<uint>();
                 int[] prefabs = createdPrefabs ?? Array.Empty<int>();
+                if (Array.Exists(prefabs, id => !_db.AllowsPrefab(id)))
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown created item prefab.");
                 if (consumed.Length > 512 || prefabs.Length > 512)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Compound item operation exceeds limit.");
                 var seen = new HashSet<uint>();

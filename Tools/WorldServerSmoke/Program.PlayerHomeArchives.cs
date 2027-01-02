@@ -30,7 +30,7 @@ internal static partial class Program
                 var r=ExchangeWorldOperation(h,transport,40,net,mod.ModId,buy);
                 Assert(r.Durable && r.Status==OperationReceiptStatus.Applied,"Pay once at the real Embedded server entry: "+r.Error);
                 stored=h.Database.AllocateItemId();
-                h.Database.Items[stored]=new ItemRecord{ItemId=stored,PrefabIndex=89,Placement=ItemPlacementKind.WorldShore,
+                h.Database.Items[stored]=new ItemRecord{ItemId=stored,PrefabIndex=90,Placement=ItemPlacementKind.WorldShore,
                     LastConfirmedPos=new Vector3(32220,4,-5702),Amount=3,Health=.625f};
                 Assert(h.TryFinalizeShutdown(out var error),"Close complete owned world with title: "+error);
             }

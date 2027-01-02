@@ -208,7 +208,7 @@ namespace SailwindCoop.WorldServer
                     if(rod.Health>0f)
                     {
                         uint id=Db.NextItemId;while(Wire.ValidId(id)&&Db.Items.ContainsKey(id))id++;
-                        if(!Wire.ValidId(id))return deny;
+                        if(!Wire.ValidId(id)||!Db.AllowsPrefab(slot.LurePrefab))return deny;
                         // Return to the exact hand location of the consumed incoming lure. A new ID
                         // avoids resurrecting a retired identity or admitting delayed old packets.
                         returned=new ItemRecord{ItemId=id,PrefabIndex=slot.LurePrefab,Amount=slot.Amount,Health=slot.Health,

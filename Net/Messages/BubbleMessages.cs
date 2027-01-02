@@ -253,6 +253,7 @@ namespace SailwindCoop.Net
         public string NativeRescueGameAssembly = "", NativeRescueSceneDigest = "";
         public string NativeOnsenGameAssembly = "", NativeOnsenSceneDigest = "";
         public string NativeCaulkCatalogDigest = "";
+        public ClientPrefabGroup[] ClientPrefabGroups = Array.Empty<ClientPrefabGroup>();
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -281,6 +282,7 @@ namespace SailwindCoop.Net
             for (int i = 0; i < modApis.Length; i++)
                 (modApis[i] ?? new ModRegistrationRecord()).Write(w);
             w.Put(SupportsInteractiveSpawn);
+            if (ProtocolVersion >= 162 && RequestedMode != 0) PrefabInventoryWire.Write(w, ClientPrefabGroups);
             // Keep the mode-zero probe readable by older Dedicated servers so
             // both directions can report a version mismatch before authentication.
             if (ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0)
@@ -354,6 +356,8 @@ namespace SailwindCoop.Net
             for (int i = 0; i < modApiCount; i++)
                 ClientModApis[i] = ModRegistrationRecord.Read(r);
             SupportsInteractiveSpawn = r.GetBool();
+            ClientPrefabGroups = ProtocolVersion >= 162 && RequestedMode != 0
+                ? PrefabInventoryWire.Read(r) : Array.Empty<ClientPrefabGroup>();
             Passcode = ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0
                 ? System.Text.Encoding.UTF8.GetString(BubbleWire.ReadBytesInt(r, MaxPasscodeBytes))
                 : "";

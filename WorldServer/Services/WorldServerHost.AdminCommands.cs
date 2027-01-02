@@ -70,6 +70,7 @@ namespace SailwindCoop.WorldServer
                 case ServerModCompatCoordinator.ModReleaseResult.InUse:
                     return "Mod " + guid + " is in use by an online player. Release it when they have left.";
                 case ServerModCompatCoordinator.ModReleaseResult.Released:
+                    ConfigureWorldPrefabs(ModSharing?.GetSnapshot(CurrentLogicMs()));
                     bool saved = WriteAndPruneCheckpoint(adminBaseline: true) != null;
                     return "Released " + guid + "." +
                         (ServerModCompatCoordinator.ConfigNames(Config, guid)
@@ -507,7 +508,7 @@ namespace SailwindCoop.WorldServer
                 case "help":
                 case "?":
                 {
-                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], nightshops [on|off], secretrespawn [days|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
+                    string baseHelp = "Commands: status, reload-config, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], nightshops [on|off], secretrespawn [days|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
 #if !THUNDERSTORE
                            ", reload-mods" +
 #endif
@@ -658,9 +659,11 @@ namespace SailwindCoop.WorldServer
                 case "panel-snapshot":
                     return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
 
+                case "reload-config":
 #if !THUNDERSTORE
                 case "reload-mods":
                 case "reloadmods":
+#endif
                 {
                     string cfgPath = Config.ResolveSavePath(_worldDir);
                     if (!Config.AccessChangesSessionOnly && !string.IsNullOrWhiteSpace(cfgPath) &&
@@ -675,21 +678,35 @@ namespace SailwindCoop.WorldServer
                             Config.UnknownModPolicy = diskCfg.UnknownModPolicy;
                             Config.UnknownModPolicyProblem = diskCfg.UnknownModPolicyProblem;
                             Config.ApprovedModGuids = diskCfg.ApprovedModGuids ?? new List<string>();
+                            Config.OrphanedPrefabPolicy = diskCfg.OrphanedPrefabPolicy;
+                            Config.OrphanedPrefabPolicyProblem = diskCfg.OrphanedPrefabPolicyProblem;
+                            Config.AutoRequireSharedClientMods = diskCfg.AutoRequireSharedClientMods;
+#if !THUNDERSTORE
                             Config.ShareMods = diskCfg.ShareMods;
                             Config.ClientModsDirectory = diskCfg.ClientModsDirectory ?? "";
+#endif
                         }
                         else if (!string.IsNullOrEmpty(loadErr))
                         {
                             return loadErr;
                         }
                     }
+#if !THUNDERSTORE
                     ModSharing?.AbortAllUploads(_transport);
                     ModSharing?.Invalidate();
+#endif
                     ServerModCatalogSnapshot snap = ModSharing != null ? ModSharing.GetSnapshot(CurrentLogicMs()) : ServerModCatalogSnapshot.Empty;
-                    foreach (WorldClientSession sess in _sessionsById.Values)
+                    if (_sessionsById.Count == 0) ModCompat.SyncRequiredSignalFlaresPin();
+                    ConfigureWorldPrefabs(snap);
+#if !THUNDERSTORE
+                    foreach (WorldClientSession sess in new List<WorldClientSession>(_sessionsById.Values))
                     {
                         if (sess.Stage == PeerJoinStage.CheckingMods)
-                            sess.OfferedModCatalog = snap;
+                        {
+                            // Never reinterpret a file index from an outstanding, potentially filtered offer.
+                            DisconnectJoinPeer(sess.SessionId, RejectReason.SessionLocked, "Server mod requirements changed. Reconnect to check them.");
+                            OnPeerDisconnected(sess.SessionId, "mod-catalog-reloaded");
+                        }
                     }
                     int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
                     int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
@@ -697,8 +714,10 @@ namespace SailwindCoop.WorldServer
                         ", unknownMods=" + Config.UnknownModPolicy +
                         (Config.UnknownModPolicyProblem.Length > 0 ? ". " + Config.UnknownModPolicyProblem : "") +
                         (Config.AccessChangesSessionOnly ? " (using live settings; configuration belongs to a different world)" : "");
-                }
+#else
+                    return "Reloaded item mod requirements.";
 #endif
+                }
 
                 case "save":
                     GenerationManifest m = WriteAndPruneCheckpoint();

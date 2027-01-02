@@ -171,6 +171,11 @@ namespace SailwindCoop.WorldServer
             foreach (uint id in w.LeftItems) w.ItemIds.Add(id, 0u);
             var ids = new List<uint>(w.LeftItems);
             ids.Sort();
+            if (w.Fresh.PrefabAuthority != null)
+                foreach (uint id in ids)
+                    if (!w.Fresh.AllowsPrefab(w.Old.Items[id].PrefabIndex))
+                        throw new InvalidDataException("A guest item requires unavailable prefab #" + w.Old.Items[id].PrefabIndex +
+                            ". Restore its mod before transferring guests.");
             foreach (uint id in ids)
             {
                 uint next = w.Fresh.AllocateItemId();

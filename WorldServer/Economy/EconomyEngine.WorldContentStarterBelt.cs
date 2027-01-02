@@ -166,6 +166,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (catalog == null || product == null || !product.StarterBelt ||
                     product.Kind != WorldContentCatalog.ProductKind.SingleItem || product.Box != product.Unit || product.Capacity != 1 ||
+                    (_db.PrefabAuthority != null && !_db.AllowsPrefab(product.Box)) ||
                     !catalog.Prefabs.TryGetValue(product.Box, out var installed) || !ReferenceEquals(product, installed) ||
                     product.Mod?.Registration == null || product.Mod.Registration.ModId == 0 ||
                     !_db.Sidecars.TryGetValue(WorldContentCatalog.PinKey, out byte[] pin) ||

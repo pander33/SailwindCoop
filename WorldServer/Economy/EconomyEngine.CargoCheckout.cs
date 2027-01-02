@@ -176,6 +176,7 @@ namespace SailwindCoop.WorldServer
                         var pose = quote.Delivery.At(granted.Count);
                         at = pose.Real; rotation = pose.Rotation;
                     }
+                    if (!_db.AllowsPrefab(good.Prefab)) return Fail(CargoTxCode.Rejected, "Unknown cargo prefab.");
                     var item = new ItemRecord { ItemId = id, PrefabIndex = good.Prefab,
                         Placement = ItemPlacementKind.WorldShore, LocalPos = at, LastConfirmedPos = at,
                         LocalRot = rotation, LastConfirmedRot = rotation,

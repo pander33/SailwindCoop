@@ -131,6 +131,7 @@ namespace SailwindCoop.Server
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");
 
                             host.LogSink = logger.Info;
+                            foreach (string message in host.PrefabStartupLog) logger.Info(message);
                             if (opt.LabProvision == null && !opt.SmokeBoot)
                             {
                                 host.History = new WorldEventHistory(Path.Combine(configDir, "logs", "world-history",

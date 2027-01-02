@@ -195,6 +195,9 @@ namespace SailwindCoop.WorldServer
             {
                 LegacyBeltItemDto src = sorted[i];
                 if (src == null) continue;
+                if (!db.AllowsPrefab(src.PrefabIndex) &&
+                    !(KemyNavigationWire.IsPrefab(src.PrefabIndex) && isExtraKnownPrefab?.Invoke(src.PrefabIndex) == true))
+                    return false;
                 if (!IsKnownPrefab(src.PrefabIndex, itemCatalog, isExtraKnownPrefab))
                     continue;
                 if (CoopGuideScrollPolicy.IsGuide(src.PrefabIndex, src.Amount))

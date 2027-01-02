@@ -638,6 +638,25 @@ namespace SailwindCoop.WorldServer
         /// <summary>When false (default), rejects known map-override mods (Terra Incognita, Scrambled Seas, Ship Shuffle) unless explicitly listed in RequiredModGuids or self-synced via Mod API.</summary>
         public bool AllowUnsupportedDedicatedMods;
         public const string UnknownModsAllow = "Allow", UnknownModsAsk = "Ask", UnknownModsRefuse = "Refuse";
+        // Only the embedded shell supplies a trusted, live directory. Never read this from JSON.
+        internal ClientPrefabGroup[] EmbeddedPrefabs = null;
+        internal ModCapabilityEntry[] EmbeddedPlugins = null;
+
+        internal void RequireEmbeddedItemMods()
+        {
+            if (EmbeddedPrefabs == null || EmbeddedPlugins == null) return;
+            foreach (var group in EmbeddedPrefabs)
+            {
+                if (group.OwnerGuid.Length == 0 || ServerModCompatCoordinator.ConfigNames(this, group.OwnerGuid) ||
+                    ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(group.OwnerGuid)) continue;
+                var plugin = Array.Find(EmbeddedPlugins, c => string.Equals(c.Guid, group.OwnerGuid, StringComparison.OrdinalIgnoreCase));
+                if (plugin != null) RequiredModGuids.Add(plugin.Guid + (string.IsNullOrEmpty(plugin.Version) ? "" : "@" + plugin.Version));
+            }
+        }
+
+        /// <summary>Trash preserves removed mod items in admin trash. Warn keeps them out of join projections only.</summary>
+        public string OrphanedPrefabPolicy = "Trash";
+        internal string OrphanedPrefabPolicyProblem = "";
         /// <summary>What happens to a player whose mod neither this build nor the operator knows. Allow (default) tells the player, Ask also waits for their answer, Refuse does not let them in.</summary>
         public string UnknownModPolicy = UnknownModsAllow;
         /// <summary>Mods the operator has checked: never treated as unknown. This does not require them.</summary>
@@ -837,6 +856,7 @@ namespace SailwindCoop.WorldServer
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AllowUnsupportedDedicatedMods != defaults.AllowUnsupportedDedicatedMods) dict["AllowUnsupportedDedicatedMods"] = AllowUnsupportedDedicatedMods;
+            if (OrphanedPrefabPolicy != defaults.OrphanedPrefabPolicy) dict["OrphanedPrefabPolicy"] = OrphanedPrefabPolicy;
             if (UnknownModPolicy != defaults.UnknownModPolicy) dict["UnknownModPolicy"] = UnknownModPolicy;
             if (ApprovedModGuids != null && ApprovedModGuids.Count > 0) dict["ApprovedModGuids"] = ApprovedModGuids;
             if (RequireModWorldRecipes != defaults.RequireModWorldRecipes) dict["RequireModWorldRecipes"] = RequireModWorldRecipes;
@@ -1029,6 +1049,13 @@ namespace SailwindCoop.WorldServer
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AllowUnsupportedDedicatedMods = SimpleJson.GetBool(map, "AllowUnsupportedDedicatedMods", cfg.AllowUnsupportedDedicatedMods);
+            if (map.TryGetValue("OrphanedPrefabPolicy", out object orphanPolicy))
+            {
+                if (string.Equals((orphanPolicy as string)?.Trim(), "Warn", StringComparison.OrdinalIgnoreCase))
+                    cfg.OrphanedPrefabPolicy = "Warn";
+                else if (!string.Equals((orphanPolicy as string)?.Trim(), "Trash", StringComparison.OrdinalIgnoreCase))
+                    cfg.OrphanedPrefabPolicyProblem = "OrphanedPrefabPolicy must be Trash or Warn. Using Trash.";
+            }
             if (map.TryGetValue("UnknownModPolicy", out object unknownMods))
                 cfg.ReadUnknownModPolicy(unknownMods);
             cfg.ApprovedModGuids = SimpleJson.GetStringList(map, "ApprovedModGuids");

@@ -130,7 +130,8 @@ internal static partial class Program
     }
 
     private static uint V5Join(WorldServerHost host, ModApiSmokeTransport t, uint sid, ClientIdentity id,
-        ModRegistrationRecord[] mods, ModCapabilityEntry[] caps, out string reject, Vector3? at = null)
+        ModRegistrationRecord[] mods, ModCapabilityEntry[] caps, out string reject, Vector3? at = null,
+        ClientPrefabGroup[] prefabs = null)
     {
         PlayerRecord p = host.Economy.EnsurePlayerCreated(id.PlayerId, "Sailor" + sid, "", 1000L);
         if (at.HasValue || p.SupportKind != SupportAnchorKind.Shore)
@@ -139,7 +140,8 @@ internal static partial class Program
             p.SupportPos = at ?? Vector3.zero;
         }
         int before = t.Disconnects.Count;
-        uint net = AuthenticateModClient(host, t, sid, id, "Sailor" + sid, mods, out bool rejected, caps);
+        uint net = AuthenticateModClient(host, t, sid, id, "Sailor" + sid, mods, out bool rejected, caps,
+            configureSignedHello: (hello, _) => hello.ClientPrefabGroups = prefabs ?? Array.Empty<ClientPrefabGroup>());
         reject = rejected ? (t.Disconnects.Count > before ? t.Disconnects.Last().Detail : "rejected") : null;
         return net;
     }

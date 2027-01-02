@@ -453,10 +453,17 @@ internal static partial class Program
     private static ItemTemplate ModItem(int prefab, float health = 1f, float amount = 2f, string name = "Mod lamp")
         => new ItemTemplate { Prefab = prefab, SavedId = prefab, Component = "ShipItemMod", Name = name, Health = health, Amount = amount, Footprint = 0.4f };
 
+    private static void IncludeLamp(HelloExtMsg hello)
+    {
+        hello.Capabilities = new[] { new ModCapabilityEntry { Guid = "fixture.lamp", Version = "1" } };
+        hello.ClientPrefabGroups = new[] { new ClientPrefabGroup { OwnerGuid = "fixture.lamp", PrefabIndices = new ushort[] { KemyNavigationWire.FirstPrefab, 25000 }, CatalogDigest = 123 } };
+    }
+
     private static WorldClientSession JoinPlaying(WorldServerHost host, ModApiSmokeTransport transport, uint sid, string name, out PlayerRecord player)
     {
         var identity = IdentityCrypto.GenerateIdentity();
-        uint net = AuthenticateModClient(host, transport, sid, identity, name, Array.Empty<ModRegistrationRecord>(), out bool rejected);
+        uint net = AuthenticateModClient(host, transport, sid, identity, name, Array.Empty<ModRegistrationRecord>(), out bool rejected,
+            configureSignedHello: (h, _) => { if (host.Config.RequiredModGuids.Contains("fixture.lamp")) IncludeLamp(h); });
         Assert(!rejected, name + " joined");
         player = host.Database.Players[identity.PlayerId];
         player.HasCompletedInitialSpawn = true;
@@ -513,7 +520,7 @@ internal static partial class Program
 
     private static void TestSharedModItems(string tempRoot)
     {
-        var cfg = new ServerConfig { WorldId = "player-card-mods", Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
+        var cfg = new ServerConfig { WorldId = "player-card-mods", RequiredModGuids = { "fixture.lamp" }, Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
         var transport = new ModApiSmokeTransport();
         using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), transport, cfg);
         var ivan = JoinPlaying(host, transport, 81, "Ivan", out _);
@@ -617,6 +624,7 @@ internal static partial class Program
         internal GrantFixture(string root, string name, uint sid = 91)
         {
             Config = new ServerConfig { WorldId = name, Port = 0, DurableCommandWorld = true, UseRealStarterWorld = false };
+            Config.RequiredModGuids.Add("fixture.lamp");
             Folder = Path.Combine(root, name);
             Host = new WorldServerHost(Folder, Transport, Config);
             Session = JoinPlaying(Host, Transport, sid, "Ivan", out Player);

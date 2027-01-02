@@ -651,7 +651,9 @@ namespace SailwindCoop.WorldServer
                 List<ModCapabilityEntry> unknownMods = FindUnknownMods(hello, catalog);
                 var prohibitedMods = modCheckRequested && ModCompat != null
                     ? ModCompat.FindProhibitedClientMods(hello, Config) : new List<string>();
-                if (modCheckRequested && (catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0 ||
+                var prefabOffenders = new List<string>();
+                string prefabProblem = modCheckRequested ? CheckWorldPrefabs(playerId, hello, prefabOffenders) : null;
+                if (modCheckRequested && (prefabProblem != null || catalog.Entries.Length > 0 || ruleOffers != null || unknownMods.Count > 0 ||
                     prohibitedMods.Count > 0 || ModVersions.IsPlainReleaseVersion(Config.ServerModVersion)))
                 {
                     var staleModCheckIds = new List<uint>();
@@ -697,11 +699,15 @@ namespace SailwindCoop.WorldServer
                         }
                     }
 
+                    if (prefabProblem != null && (prefabOffenders.Count != 0 || string.IsNullOrEmpty(compatProblem)))
+                        compatProblem = string.IsNullOrEmpty(compatProblem) ? prefabProblem : prefabProblem + "\n" + compatProblem;
                     string unknownRefusal = UnknownModRefusal(playerId, unknownMods);
                     bool askUnknown = Config.UnknownModPolicy == ServerConfig.UnknownModsAsk;
                     bool offerAsk = askUnknown && string.IsNullOrEmpty(compatProblem);
                     if (unknownRefusal != null || offerAsk)
-                        foreach (var mod in unknownMods) prohibitedMods.Add(mod.Guid);
+                        foreach (var mod in unknownMods)
+                            if (!prohibitedMods.Exists(g => string.Equals(g, mod.Guid, StringComparison.OrdinalIgnoreCase)))
+                                prohibitedMods.Add(mod.Guid);
                     if (string.IsNullOrEmpty(compatProblem)) compatProblem = unknownRefusal ?? "";
                     if (!string.IsNullOrEmpty(compatProblem))
                         compatProblem = catalog.EnrichProblemText(compatProblem);
@@ -715,6 +721,8 @@ namespace SailwindCoop.WorldServer
                     session.PendingAuthPlayerName = SanitizeForLog(hello.PlayerName ?? "");
                     session.ModCheckEnteredMs = enteredMs;
                     session.ModCheckLastProgressMs = enteredMs;
+                    var offenderSet = new HashSet<string>(prefabOffenders, StringComparer.OrdinalIgnoreCase);
+                    catalog = PrefabOffer(catalog, offenderSet);
 #if !THUNDERSTORE
                     session.ModSyncBytesSent = 0L;
                     session.ModSyncFileRequests = 0;
@@ -734,6 +742,12 @@ namespace SailwindCoop.WorldServer
                         foreach (var api in manifestApis) pinnedApis.Add(api.ModGuid);
                         prohibitedMods.RemoveAll(pinnedApis.Contains);
                     }
+                    // A config-following API pin can still be in the old manifest after reload.
+                    if (offenderSet.Count != 0)
+                        manifestApis = Array.FindAll(manifestApis, api => !offenderSet.Contains(api.ModGuid));
+                    foreach (string offender in prefabOffenders)
+                        if (!prohibitedMods.Exists(g => string.Equals(g, offender, StringComparison.OrdinalIgnoreCase)))
+                            prohibitedMods.Add(offender);
 
                     var manifest = new ModManifestMsg
                     {
@@ -1110,6 +1124,8 @@ namespace SailwindCoop.WorldServer
             }
             session.SupportsNativeConsumption = Database.RequiresNativeConsumption;
 
+            var offenders = new List<string>();
+            string prefabProblem = CheckWorldPrefabs(playerId, hello, offenders);
             NegotiatedModApiEntry[] effectiveModApis = Array.Empty<NegotiatedModApiEntry>();
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
@@ -1118,7 +1134,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(modApiDetail, 120));
-                DisconnectJoinPeer(session.SessionId, modApiReject, modApiDetail);
+                DisconnectJoinPeer(session.SessionId, modApiReject, offenders.Count == 0 ? modApiDetail : prefabProblem + "\n" + modApiDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -1140,6 +1156,13 @@ namespace SailwindCoop.WorldServer
                 IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
                 return;
             ServerModCatalogSnapshot currentCatalog = ModSharing != null ? ModSharing.GetSnapshot(logicNowMs) : null;
+            if (prefabProblem != null)
+            {
+                EmitLog("[Prefabs] " + SanitizeForLog(prefabProblem, 512));
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, prefabProblem);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (currentCatalog != null && !EvaluateFirstClientOfferedSimulationMods(hello, currentCatalog, out string firstClientSimProblem))
             {
                 string enrichedSimProblem = currentCatalog.EnrichProblemText(firstClientSimProblem);
@@ -1313,6 +1336,7 @@ namespace SailwindCoop.WorldServer
             if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
                 IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
                 return;
+            if (!CommitWorldPrefabs(session, playerId, hello, currentCatalog)) return;
             bool willDeferStarterGrant = Database.IsNewWorld || hello.SupportsInteractiveSpawn;
             PlayerRecord pr = Economy.EnsureAuthenticatedPlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.IsSingleCrewMode, deferStarterGrant: willDeferStarterGrant);
             if (Config.IsSingleCrewMode)
@@ -1809,7 +1833,7 @@ namespace SailwindCoop.WorldServer
             bool kemy = KemyNavigationWire.AllowsImport(session?.EffectiveModApis);
             void AddExtra(int prefab)
             {
-                if (prefab <= 0 || extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return;
+                if (!Database.AllowsPrefab(prefab) || extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return;
                 if (KemyNavigationWire.IsPrefab(prefab) && !kemy) return;
                 if (LegacyCharacterImport.IsKnownVanillaPrefab(prefab)) return;
                 if (ItemCatalogService.Default.TryGetItem(prefab, out _)) return;
@@ -1835,6 +1859,7 @@ namespace SailwindCoop.WorldServer
             }
             if (kemy)
                 for (int id = KemyNavigationWire.FirstPrefab; id <= KemyNavigationWire.LastPrefab; id++) AddExtra(id);
+            foreach (int id in PrefabAuthority.ExtraSlots) AddExtra(id);
             if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return null;
             if (extra.Count == 0) return Array.Empty<int>();
             extra.Sort();
@@ -2289,8 +2314,9 @@ namespace SailwindCoop.WorldServer
                 claimPrivateImport: legacyCharacter == null && MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex),
                 legacyCharacter: legacyCharacter,
                 itemCatalog: ItemCatalog,
-                isExtraKnownPrefab: prefab => KemyNavigationWire.IsPrefab(prefab) ? KemyNavigationWire.AllowsImport(session.EffectiveModApis) :
-                    IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab),
+                isExtraKnownPrefab: prefab => KemyNavigationWire.IsPrefab(prefab)
+                    ? KemyNavigationWire.AllowsImport(session.EffectiveModApis)
+                    : Database.AllowsPrefab(prefab),
                 directedEmbeddedOwner: directedEmbeddedOwner,directedEmbeddedFlightFallback:directedEmbeddedFlightFallback,
                 directedEmbeddedFlightSupport:directedEmbeddedFlightSupport,
                 autoJoinHostCrew: Config.EmbeddedGuestsStartInHostCrew))

@@ -121,8 +121,11 @@ namespace SailwindCoop.WorldServer
                     KeepNextItemIdAbove(saved.ItemId);
                     item.ItemRevision = Math.Max(item.ItemRevision, saved.ItemRevision);
                     item.LifecycleRevision = Math.Max(item.LifecycleRevision, saved.LifecycleRevision);
+                    item.BeforeSale = null;
                     TombstoneItemRecord(item, "AdminTrashed", now);
+                    _db.PrefabAuthority?.Hidden.Remove(saved.ItemId);
                 }
+            RemoveItemsFromContracts(_db, ids);
             var all = AdminItemTrash.Read(_db);
             all.AddRange(added);
             AdminItemTrash.Write(_db, all);
@@ -139,6 +142,9 @@ namespace SailwindCoop.WorldServer
             {
                 AdminItemTrash.Entry entry = AdminItemTrash.Read(_db).Find(e => e.Id == entryId);
                 if (entry == null) throw new InvalidOperationException("The trash entry is gone.");
+                foreach (var row in entry.Rows)
+                    if (!_db.AllowsPrefab(row.PrefabIndex))
+                        throw new InvalidOperationException("Cannot restore item with unknown prefab #" + row.PrefabIndex + ". Require its mod first.");
                 uint[] ids = PeekNextItemIds(entry.Rows.Length);
                 var renamed = new Dictionary<uint, uint>();
                 for (int i = 0; i < ids.Length; i++) renamed[entry.Rows[i].ItemId] = ids[i];

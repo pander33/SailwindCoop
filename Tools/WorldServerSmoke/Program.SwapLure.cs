@@ -8,9 +8,18 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static ServerConfig FishingConfig(string root, string name)
+    {
+        string path = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+        File.WriteAllText(Path.Combine(path, ItemCatalogService.OverrideFileName),
+            @"{""items"":[{""prefabIndex"":800,""name"":""Crate""},{""prefabIndex"":802,""name"":""Nails""},
+              {""prefabIndex"":803,""name"":""Hook A""},{""prefabIndex"":804,""name"":""Hook B""},{""prefabIndex"":805,""name"":""Hook C""}]}");
+        return NativeConsumeConfig(name);
+    }
+
     private static void TestSwapLureWal(string tempRoot)
     {
-        var cfg = NativeConsumeConfig("swap-lure-wal");
+        var cfg = FishingConfig(tempRoot, "swap-lure-wal");
         var world = Path.Combine(tempRoot, cfg.WorldId);
         var actor = Guid.NewGuid();
         const uint rod = 15000, incoming = 15001, next = 15002;
@@ -52,7 +61,7 @@ internal static partial class Program
     }
     private static void TestSwapLureWireRoute(string tempRoot)
     {
-        var cfg = NativeConsumeConfig("swap-lure-route");
+        var cfg = FishingConfig(tempRoot, "swap-lure-route");
         var mod = MakeModRec(SwapLureWire.ModGuid, ModRequirementPolicy.ClientOptional, SwapLureWire.Schema, 0x21D1A590u, "1.7.2");
         mod.Flags |= SwapLureWire.Flag;
         var caps = new[] {new ModCapabilityEntry { Guid="com.raddude.betterfishing", Version="1.7.2", FeatureFlags=(ulong)ModFeatures.BetterFishing }};
@@ -65,9 +74,11 @@ internal static partial class Program
         var owner=host.Database.GetOrCreatePlayer(a.PlayerId,"A","");
         var guest=host.Database.GetOrCreatePlayer(b.PlayerId,"B","");
         owner.SupportPos=guest.SupportPos=position;
-        uint na=AuthenticateModClient(host,transport,70,a,"A",new[]{mod},out bool denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        void OfferFishing(HelloExtMsg hello, HelloExtAckMsg _) => hello.ClientPrefabGroups = new[] {
+            new ClientPrefabGroup { OwnerGuid = caps[0].Guid, PrefabIndices = new ushort[] { 800, 802, 803, 804, 805 } } };
+        uint na=AuthenticateModClient(host,transport,70,a,"A",new[]{mod},out bool denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,configureSignedHello:OfferFishing);
         Assert(!denied,"qualified adapter joins");
-        uint nb=AuthenticateModClient(host,transport,71,b,"B",new[]{mod},out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        uint nb=AuthenticateModClient(host,transport,71,b,"B",new[]{mod},out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,configureSignedHello:OfferFishing);
         Assert(!denied,"qualified observer joins");
         SendModWireMsg(host,70,new PlayerStateMsg{NetId=na,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});
         SendModWireMsg(host,71,new PlayerStateMsg{NetId=nb,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});
@@ -97,7 +108,7 @@ internal static partial class Program
             host.OnPacketReceived(sid,channel,method,packet.Type,new ArraySegment<byte>(writer.CopyData()));
         }
         var c=IdentityCrypto.GenerateIdentity();var legacy=host.Database.GetOrCreatePlayer(c.PlayerId,"Legacy","");legacy.SupportPos=position;
-        uint nc=AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        uint nc=AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,configureSignedHello:OfferFishing);
         Assert(!denied,"old v144 client can join before canonical slot exists");
         SendModWireMsg(host,72,new PlayerStateMsg{NetId=nc,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
         Send(70,SwapLureWire.RequestId,q.Encode());
@@ -162,7 +173,7 @@ internal static partial class Program
         var late=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==SwapLureWire.ResponseId);
         Assert(Body(late,na,out var lateBody)&&SwapLureWire.TryRead(lateBody,out SwapLureWire.Reply lateReply)&&lateReply.Applied&&lateReply.Returned==(uint)privateGrant.InstanceId&&!lateReply.GrantAvailable&&
             !transport.Sent.Any(s=>s.Msg is SpawnObjectMsg m&&m.InstanceId==privateGrant.InstanceId),"retained receipt terminates wait when current grant has left actor hand; never respawn it");
-        AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,configureSignedHello:OfferFishing);
         Assert(denied,"old client is refused only after an authoritative lure slot exists");
         host.Database.Items[source+5]=HeldConsume(source+5,804,a.PlayerId,1,.4f);host.Database.NextItemId=source+6;
         var abandoned=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,3,source+5,1,2);
@@ -185,7 +196,7 @@ internal static partial class Program
 
     private static void TestDormantStockHookRoute(string tempRoot)
     {
-        var cfg=NativeConsumeConfig("dormant-stock-hook-route");
+        var cfg=FishingConfig(tempRoot, "dormant-stock-hook-route");
         var mod=MakeModRec(SwapLureWire.ModGuid,ModRequirementPolicy.ClientOptional,SwapLureWire.Schema,0x21D1A590u,"1.7.2");
         mod.Flags|=SwapLureWire.Flag;
         var caps=new[]{new ModCapabilityEntry{Guid="com.raddude.betterfishing",Version="1.7.2",FeatureFlags=(ulong)ModFeatures.BetterFishing}};
@@ -259,7 +270,7 @@ internal static partial class Program
 
     private static void TestDormantStockHookOldWriterReplay(string root)
     {
-        var cfg=NativeConsumeConfig("dormant-stock-hook-old-wal");var path=Path.Combine(root,cfg.WorldId);
+        var cfg=FishingConfig(root, "dormant-stock-hook-old-wal");var path=Path.Combine(root,cfg.WorldId);
         var actor=Guid.NewGuid();const uint rid=20700,sid=20701,emptyRod=20702,nativeHook=20703;
         uint returned;
         using(var host=new WorldServerHost(path,new NullTransport(),cfg))
@@ -302,7 +313,7 @@ internal static partial class Program
 
     private static void TestSwapLurePolicy(string tempRoot)
     {
-        var cfg=NativeConsumeConfig("swap-lure-policy");
+        var cfg=FishingConfig(tempRoot, "swap-lure-policy");
         using var host=new WorldServerHost(Path.Combine(tempRoot,cfg.WorldId),new NullTransport(),cfg);
         var actor=Guid.NewGuid();var other=Guid.NewGuid();host.Database.GetOrCreatePlayer(actor,"A","");host.Database.GetOrCreatePlayer(other,"B","");
         const uint rid=17000,sid=17001;

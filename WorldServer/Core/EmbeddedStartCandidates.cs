@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal Action<ServerConfig> ConfigurePrefabs;
         private readonly Func<ServerIdentity> _identity;
         private LegacyReservation _legacyStart;
         private Ticket _ticket;
@@ -74,6 +75,7 @@ namespace SailwindCoop.WorldServer
             {
                 transport = new LiteNetLibWorldTransport();
                 if (_identity != null) transport.Identity = _identity();
+                ConfigurePrefabs?.Invoke(startup.Config);
                 _host = startup.Open(transport);
                 _transport = transport;
                 _openedTick = _host.Database.ServerTick;

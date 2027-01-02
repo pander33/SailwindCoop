@@ -38,7 +38,7 @@ internal static partial class Program
                             new ServerConfig(), null, true, out _, out _, out _), "seed existing SMC3");
                     var id = IdentityCrypto.GenerateIdentity();
                     host.Economy.EnsurePlayerCreated(id.PlayerId, "budget", "", 1000L).SupportKind = SupportAnchorKind.Shore;
-                    int needed = maps.Length + 1 + (seedPins ? 0 : 1);
+                    int needed = maps.Length + 2 + (seedPins ? 0 : 1); // HAM2 and world prefab snapshot, plus SMC3 if new
                     int fill=0;
                     while (CheckpointWriter.HasSidecarRoom(host.Database, needed))
                         host.Database.Sidecars.Add("budget-fixture-" + fill++, Array.Empty<byte>());

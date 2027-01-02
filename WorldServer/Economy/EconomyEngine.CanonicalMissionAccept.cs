@@ -53,7 +53,7 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Refresh the mission journal before accepting another mission.");
 
                 var offer = request.Offer;
-                if (!ValidCanonicalOffer(offer) || !VanillaWarehouse102.TryFreightScalars(offer.GoodPrefabIndex, out float amount, out float health) ||
+                if (!ValidCanonicalOffer(offer) || !_db.AllowsPrefab(offer.GoodPrefabIndex) || !VanillaWarehouse102.TryFreightScalars(offer.GoodPrefabIndex, out float amount, out float health) ||
                     !WorldServerHost.IsReasonablePos(request.DockPosition) ||
                     !WorldServerHost.IsFinite(request.DockRotation))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Invalid native mission offer.");

@@ -595,6 +595,15 @@ namespace SailwindCoop.Runtime
                     return;
                 }
 
+                // A title-scene reload can finish after the server challenge. Wait for
+                // PrefabsDirectory.Start and registration callbacks on the main thread.
+                if (!ClientPrefabScanner.Ready)
+                {
+                    if (_waitingForDirectory == null) _directoryDeadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 5000;
+                    _waitingForDirectory = ack;
+                    return;
+                }
+                _waitingForDirectory = null;
                 if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
                 {
                     EndLink("better-fishing-not-ready", betterFishingError);
@@ -856,6 +865,17 @@ namespace SailwindCoop.Runtime
                     CargoProviderAssembly = cargoAssembly,
                     CargoProviderSettings = cargoSettings,
                 };
+                try
+                {
+                    login.ClientPrefabGroups = ClientPrefabScanner.Scan();
+                    RememberPrefabInventory(login.ClientPrefabGroups);
+                    PrefabInventoryWire.Write(new LiteNetLib.Utils.NetDataWriter(), login.ClientPrefabGroups);
+                }
+                catch (Exception ex)
+                {
+                    EndLink("item-inventory", "Cannot check installed item mods. " + ex.Message);
+                    return;
+                }
                 // The unauthenticated receive path has a byte budget. Never silently omit the last plugins.
                 if (login.Capabilities.Length > HelloExtMsg.MaxCapabilities ||
                     Protocol.Write(login).Length - 1 > BubbleWire.MaxEnvelopeBytes)
@@ -871,6 +891,19 @@ namespace SailwindCoop.Runtime
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
                 EndLink("invalid-world-epoch", LastError);
+                return;
+            }
+            try
+            {
+                if (_offeredInventory == null || !PrefabInventoryBuilder.Matches(_offeredInventory, ClientPrefabScanner.Scan()))
+                {
+                    EndLink("item-inventory-changed", "Item mods changed while connecting. Reconnect to verify the new items.");
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                EndLink("item-inventory", "Cannot recheck installed item mods. " + ex.Message);
                 return;
             }
             if (!NativeContentAdmission.ConfirmGrant(_offeredNativeModRows, SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),

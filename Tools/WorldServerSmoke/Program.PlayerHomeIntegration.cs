@@ -182,14 +182,14 @@ internal static partial class Program
             for(int i=0;i<16;++i)host.StepClustering(500000L+i*250L,true);
             Assert(host.Clusterer.CurrentBubbles.Count>=2,"Two independent spatial groups.");
             var pa=host.Database.Players[a.PlayerId];var pb=host.Database.Players[b.PlayerId];pa.Currencies[3]=pb.Currencies[3]=200;
-            host.Database.Items[item]=new ItemRecord{ItemId=item,PrefabIndex=89,Placement=ItemPlacementKind.PlayerHand,
+            host.Database.Items[item]=new ItemRecord{ItemId=item,PrefabIndex=90,Placement=ItemPlacementKind.PlayerHand,
                 HolderPlayerId=a.PlayerId, LastConfirmedPos=pos,Amount=3,Health=.625f};
             // Drive the pickup/drop protocol used on deck or ashore. Player Home stores neither a second id
             // nor a private serialized inventory when the crew leaves this building.
             uint revision=host.Database.Items[item].ItemRevision;
-            ScopedSend(host,10,new ItemRequestMsg{Action=ItemAction.Drop,RequestId=81,InstanceId=(int)item,PrefabIndex=89,
+            ScopedSend(host,10,new ItemRequestMsg{Action=ItemAction.Drop,RequestId=81,InstanceId=(int)item,PrefabIndex=90,
                 Frame=CoordFrame.World,Pos=pos,Rot=Quaternion.identity,Sold=true});
-            ScopedSend(host,10,new ItemStateMsg{InstanceId=(int)item,PrefabIndex=89,Frame=CoordFrame.World,Pos=pos,
+            ScopedSend(host,10,new ItemStateMsg{InstanceId=(int)item,PrefabIndex=90,Frame=CoordFrame.World,Pos=pos,
                 Rot=Quaternion.identity,Sold=true,Amount=3,Health=.625f,Revision=revision+1,Requester=x,RequestId=81,HolderNetId=0});
             Assert(host.Database.Items[item].Placement==ItemPlacementKind.WorldShore &&
                 host.Database.Items[item].HolderPlayerId==Guid.Empty,"The owner's real item was dropped on the house floor.");

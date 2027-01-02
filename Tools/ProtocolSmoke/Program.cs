@@ -893,8 +893,9 @@ namespace ProtocolSmoke
             TestCargoUnitQuoteWire(failures);
             TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 161) failures.Add("the WorldServer protocol is 161");
+            if (wireVersion != 162) failures.Add("the WorldServer protocol is 162");
             TestProtocol161CrestWaveWire(failures);
+            TestPrefabInventory(failures);
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestFastSleep157Wire(failures);

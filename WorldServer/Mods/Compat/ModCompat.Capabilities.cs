@@ -43,6 +43,14 @@ namespace SailwindCoop.WorldServer
         /// Evaluates a joining client's <see cref="HelloExtMsg.Capabilities"/> against
         /// <see cref="ServerConfig.RequiredModGuids"/> and <see cref="ServerConfig.PinFirstClientMods"/>.
         /// </summary>
+        internal ModRegistrationRecord[] PersistentPrefabPins()
+        {
+            lock (_modApiLock)
+                return Array.FindAll(_pinnedModApis, row => ModConsumable.IsCompatible(row) ||
+                    (row.PrefabFingerprint != 0 && (NativeContentAdmission.Legacy(row) || OpaqueNativePin(row) ||
+                    ((row.Flags & PinFollowsConfigFlag) == 0 && row.Requirement == ModRequirementPolicy.WorldCritical))));
+        }
+
         public ModRegistrationRecord[] GetPinnedModApisSnapshot()
         {
             lock (_modApiLock)
@@ -206,7 +214,8 @@ namespace SailwindCoop.WorldServer
             if (_db != null)
                 foreach (var item in _db.Items.Values)
                 {
-                    if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                    if (item == null || item.Placement == ItemPlacementKind.Tombstone ||
+                        (_db.PrefabAuthority != null && _db.PrefabAuthority.Hidden.Contains(item.ItemId))) continue;
                     worldKemy |= KemyNavigationWire.IsPrefab(item.PrefabIndex);
                     worldFlares |= ModConsumable.IsPrefab(item.PrefabIndex);
                     if (worldKemy && worldFlares) break;
@@ -379,6 +388,7 @@ namespace SailwindCoop.WorldServer
                 }
                 bool pinsChanged = !_hasPinnedModApis || pins.Count != firstNewPin || firstNewPin != _pinnedModApis.Length;
                 if ((pinsChanged || (cfg.PinFirstClientMods && !_hasPinnedCaps)) && !_db.Sidecars.ContainsKey(SidecarPinnedCaps)) newSlots++;
+                if (_db.PrefabAuthority?.NeedsSidecar(capabilities, incoming, pins) == true) newSlots++;
                 if (newSlots > 0 && !CheckpointWriter.HasSidecarRoom(_db, newSlots))
                 {
                     reason = RejectReason.SessionLocked;
@@ -808,7 +818,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool IsKnownOptionalInventory(ModCapabilityEntry entry, ModRegistrationRecord[] registrations)
+        internal static bool IsKnownOptionalInventory(ModCapabilityEntry entry, ModRegistrationRecord[] registrations)
         {
             if (entry.FeatureFlags != 0UL || IsWorldCriticalOrFeatureMod(entry.Guid))
                 return false;
@@ -1032,7 +1042,7 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        private static bool NormalizeCapabilities(
+        internal static bool NormalizeCapabilities(
             ModCapabilityEntry[] raw,
             out Dictionary<string, ModCapabilityEntry> byGuid,
             out List<ModCapabilityEntry> list,

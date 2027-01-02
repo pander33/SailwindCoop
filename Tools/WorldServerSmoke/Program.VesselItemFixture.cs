@@ -91,9 +91,13 @@ internal static partial class Program
             // Do not checkpoint here: TrySetNailed must persist the actual predecessor itself.
             // Model a live placement change which the spawn WAL did not record.
             host.Database.Items[marker].LocalPos.x = 2f;
-            uint first = AuthenticateModClient(host, transport, 91, primary, "Primary", new[] { record }, out bool failed, fixtureCap);
+            void OfferMarker(HelloExtMsg hello, HelloExtAckMsg _) => hello.ClientPrefabGroups = new[] {
+                new ClientPrefabGroup { OwnerGuid = DeckMarkerFixture.ModGuid, PrefabIndices = new ushort[] { DeckMarkerFixture.Prefab } } };
+            uint first = AuthenticateModClient(host, transport, 91, primary, "Primary", new[] { record }, out bool failed, fixtureCap,
+                configureSignedHello: OfferMarker);
             Assert(!failed && first != 0, "primary admitted");
-            uint second = AuthenticateModClient(host, transport, 92, observer, "Observer", new[] { record }, out failed, fixtureCap);
+            uint second = AuthenticateModClient(host, transport, 92, observer, "Observer", new[] { record }, out failed, fixtureCap,
+                configureSignedHello: OfferMarker);
             Assert(!failed && second != 0, "observer admitted");
             var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(vessel.BoatIndex));
             uint leaderSession = bubble.LeaderNetId == first ? 91u : 92u;

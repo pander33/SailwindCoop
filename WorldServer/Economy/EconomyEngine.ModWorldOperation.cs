@@ -64,6 +64,8 @@ namespace SailwindCoop.WorldServer
                 var known=ModWorldOperationHistory.Find(_db,actor,mod,request.Id,hash);
                 if(known!=null) return known;
                 if(request.StatusOnly) return Deny("No committed operation with this ID.",OperationReceiptStatus.UnknownOrArchived);
+                foreach (var spawn in request.Created)
+                    if (!_db.AllowsPrefab(spawn.PrefabIndex)) return Deny("Unknown world item prefab #" + spawn.PrefabIndex + ".");
                 if(!_db.IsDurableCommandWorld || _wal?.CanWriteDurableCommands!=true ||
                     (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1)!=0 || FenceModOperations==null)
                     return Deny("This world does not support durable mod operations.");

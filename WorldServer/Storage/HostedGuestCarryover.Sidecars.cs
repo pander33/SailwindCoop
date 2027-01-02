@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
         private static readonly string[] LeftByRule =
         {
             "embedded:", HostCrewRecord.Key, HostLeftBehind.SidecarKey, SidecarKey, "vanilla", "wst8_", "world_", "world.content.",
-            "legacy.character.", "legacy-native-freight-detached:", "mission-accept-fence:", "mission-history:", "admin.workbench.", AdminItemTrash.Key,
+            "legacy.character.", "legacy-native-freight-detached:", "mission-accept-fence:", "mission-history:", "admin.workbench.", AdminItemTrash.Key, WorldPrefabAuthority.Key,
             "mod_ops_v1_", "bf_seal_v1_", "atomic-", "dice", "cargo.v1.", "carrier.v1.", "eo.", "native-shelf:", "native-mushroom:",
             "item:cargo_storage_calendar.", "coop.guide.", FreightPrefix, LoanKey,
             "compat:pinned_caps", "compat:catalog_overrides_pin", "compat:native_catalog_v1:", "compat:climate", "compat:market",

@@ -365,7 +365,7 @@ internal static partial class Program
                 foreach (string fault in new[] { "duplicate id", "duplicate belt starter first", "duplicate belt vanilla first",
                     "out of range belt", "negative slot", "belt with crate parent", "belt with object parent",
                     "NaN health", "NaN amount", "NaN extra", "overflow rotation",
-                    "missing crate", "duplicate crate", "skipped crate parent" })
+                    "missing crate", "duplicate crate", "skipped crate parent", "unknown mod item" })
                 {
                     var f = new M5SoloFixture(plugin, save, Path.Combine(root, "bad" + index++));
                     object native;
@@ -376,6 +376,7 @@ internal static partial class Program
                     list.Add(mainItem);
                     switch (fault)
                     {
+                        case "unknown mod item": list.Add(Item(702, 43052, -1)); break;
                         case "duplicate id": list.Add(Item(701, 5, 1)); break;
                         case "duplicate belt starter first": list.Add(Item(702, 5, 2)); break;
                         case "duplicate belt vanilla first": list.Insert(0, Item(702, 5, 2)); break;
@@ -405,7 +406,7 @@ internal static partial class Program
                     using var pending = (IDisposable)prepare.Invoke(null, new object[] {
                         Path.GetDirectoryName(f.Primary), f.Primary, M5SoloFixture.Slot, f.ConfigPath, M5SoloFixture.ProfileSlot,
                         f.Owner, f.StageRoot, "Malformed content fixture", ownedRoot, (Func<bool>)(() => true), catalog });
-                    M5SoloRefuses(() => f.Stage(pending), "World Content");
+                    M5SoloRefuses(() => f.Stage(pending), fault == "unknown mod item" ? "Unknown item prefab #43052" : "World Content");
                     Assert(!Directory.EnumerateFileSystemEntries(f.StageRoot).Any() &&
                         !Directory.EnumerateFileSystemEntries(ownedRoot).Any(), fault + " reserved a malformed world");
                     f.AssertOriginals();
@@ -418,9 +419,9 @@ internal static partial class Program
                 const string marker = "sailwind.world-content.starter-belt." + guid + "." + key;
                 const int prefabId = 24640, itemId = 721, otherPrefab = 24646, otherId = 722;
                 const int hullScene = 20, crateId = 723, cratePrefab = 30;
-                // Numeric native payload/custody coverage for representative currently installed legacy mod prefabs.
-                // This does not load their Unity assemblies, templates, or prove their custom behaviors.
-                int[] ordinaryModPrefabs = { 830, 820, 802, 24560 };
+                // The offline private import has a numeric map for Navigation Tools. Other
+                // third-party slots require a verified live owner or an explicit catalog.
+                int[] ordinaryModPrefabs = { 830, 831, 832, 830 };
                 const string otherGuid = "com.example.sailwind.tools", otherKey = "other-tool";
                 const string otherMarker = "sailwind.world-content.starter-belt." + otherGuid + "." + otherKey;
                 // The long-stage budget has its own synthetic regression; this fixture exercises ordinary

@@ -110,7 +110,11 @@ internal partial class Program
 
     private static void TestGalleyItemGroups(string root)
     {
-        const string name = "galley-two-groups"; const uint pot = 71056, jar = 71057;
+        const string name = "galley-two-groups";
+        string directory = System.IO.Path.Combine(root, name);
+        System.IO.Directory.CreateDirectory(directory);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(directory, ItemCatalogService.OverrideFileName),
+            @"{""items"":[{""prefabIndex"":655,""name"":""Vittles jar""}]}"); const uint pot = 71056, jar = 71057;
         ModRegistrationRecord Mod()
         {
             var mod = MakeModRec(GalleyScopedItem.Guid, ModRequirementPolicy.ClientOptional);
@@ -129,7 +133,8 @@ internal partial class Program
         }
         var id = Enumerable.Range(0,5).Select(_ => IdentityCrypto.GenerateIdentity()).ToArray();
         byte[] p0=Capture(156,1),p1=Capture(156,5),j0=Capture(655,2),j1=Capture(655,3);
-        using (var world = new V5World(root,name,GalleyScopedItem.Guid))
+        var prefabs = new[] { new ClientPrefabGroup { OwnerGuid = GalleyScopedItem.Guid, PrefabIndices = new ushort[] { 655 } } };
+        using (var world = new V5World(root,name,GalleyScopedItem.Guid) { Prefabs = prefabs })
         {
             void Join(uint sid,int i,Vector3 where) => world.Join(sid,id[i],where,Mod());
             Join(10,0,a);Join(11,1,a+Vector3.right*12);Join(12,2,b);Join(13,3,b+Vector3.right*12);world.Step(12);
@@ -148,7 +153,7 @@ internal partial class Program
             Assert(Put(world.Leader(12,13),jar,j1),"distant jar does not rewind: "+world.LastError);
             world.Host.SimulateCrashDispose();
         }
-        using (var restored = new V5World(root,name,GalleyScopedItem.Guid))
+        using (var restored = new V5World(root,name,GalleyScopedItem.Guid) { Prefabs = prefabs })
         {
             Assert(restored.Host.ReplayedWalRecords>0 && (restored.Host.Database.RequiredDurableFeatures & DurableWorldFeatures.VittlesScopedItemsV1) != 0,
                 "restart through VIT1 WAL, not a clean save");

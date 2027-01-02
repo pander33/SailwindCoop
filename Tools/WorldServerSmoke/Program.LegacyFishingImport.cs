@@ -8,7 +8,7 @@ internal static partial class Program
 {
     private static void TestQualifiedNativeRodImport(string tempRoot)
     {
-        var cfg = NativeConsumeConfig("legacy-rod-native-import");
+        var cfg = FishingConfig(tempRoot, "legacy-rod-native-import");
         var dir = Path.Combine(tempRoot, cfg.WorldId);
         using var host = new WorldServerHost(dir, new NullTransport(), cfg);
         var genesis = WorldDatabase.CreateDefault(cfg.WorldId);

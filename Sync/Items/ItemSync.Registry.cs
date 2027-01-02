@@ -275,6 +275,7 @@ namespace SailwindCoop.Sync
                 MissionIndex = freightId != Guid.Empty ? MissionSync.Instance.FreightSlotFor(e.Item) : MissionIndexOf(e.Item),
                 FreightId = freightId,
             };
+            if (Runtime.CoopBehaviour.Instance?.Dedicated?.CanPublishPrefab(msg.PrefabIndex) == false) return false;
             if (freightId != Guid.Empty)
             {
                 if (!SessionGateway.IsGameplayConnected() ||

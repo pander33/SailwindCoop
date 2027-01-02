@@ -1449,12 +1449,13 @@ namespace SailwindCoop.WorldServer
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string key in keys)
-                if (WorldContentStarterBeltLedger.IsReserved(key) && !names.Add(SanitizeFileName(key)))
+                if ((WorldContentStarterBeltLedger.IsReserved(key) || WorldPrefabAuthority.IsReserved(key)) && !names.Add(SanitizeFileName(key)))
                     throw new InvalidDataException("World Content starter entitlement filenames collide.");
         }
 
         private static string SanitizeFileName(string key)
         {
+            if (WorldPrefabAuthority.IsReserved(key)) return "world.allowed-prefabs-v1";
             if (WorldContentStarterBeltLedger.IsReserved(key))
             {
                 // A dot is deliberately impossible in the generic sanitizer's output,

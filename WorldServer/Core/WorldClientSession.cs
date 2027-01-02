@@ -53,6 +53,7 @@ namespace SailwindCoop.WorldServer
         internal int NextItemTemplatePart, ItemTemplateParts;
         internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
+        internal long NextPrefabWarningMs;
         public Guid PlayerId;
         public string IdentityPubKeyHex = "";
         public string PlayerName = "";

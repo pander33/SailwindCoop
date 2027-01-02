@@ -74,7 +74,7 @@ internal static partial class Program
 
     private static void BetterFishingCombinedReplay(string root, bool sealFirst)
     {
-        var cfg = NativeConsumeConfig(sealFirst ? "bf-combined-seal-first" : "bf-combined-lure-first");
+        var cfg = FishingConfig(root, sealFirst ? "bf-combined-seal-first" : "bf-combined-lure-first");
         string world = Path.Combine(root, cfg.WorldId);
         var fisher = Guid.NewGuid(); var sealer = Guid.NewGuid();
         SwapLureWire.Request swap = default;

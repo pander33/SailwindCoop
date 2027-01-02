@@ -140,7 +140,7 @@ namespace SailwindCoop.WorldServer
 
         // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
         // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
-        internal static bool KnownSidecar(string k)=>k==Key||AdminItemTrash.IsReserved(k)||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
+        internal static bool KnownSidecar(string k)=>k==Key||WorldPrefabAuthority.IsReserved(k)||AdminItemTrash.IsReserved(k)||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
             k=="world_spawn"||k=="world_houses"||k==HostCrewRecord.Key||k==ServerModCompatCoordinator.SidecarPinnedCaps;
         // A paid shelf transition can disappear or be reinstated by wallet resolution.
         internal static bool TradeSafe(ItemRecord i)=>i!=null&&!i.UnpaidPurchase&&i.BeforeSale==null;
@@ -163,6 +163,7 @@ namespace SailwindCoop.WorldServer
                 (db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)!=0||
                 !db.Items.TryGetValue(id,out var current)||current==null||
                 !AdminSpawnLedger.TryGetProvenance(db,id,out var origin)||origin.Actor!=actor)return false;
+            if (restore && !db.AllowsPrefab(current.PrefabIndex)) { reason="Unknown item prefab. Require its mod first."; return false; }
             reason="Unknown item references in this world's private data.";
             foreach(var kv in db.Sidecars){
                 if(KnownSidecar(kv.Key))continue;

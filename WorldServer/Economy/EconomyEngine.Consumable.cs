@@ -130,6 +130,7 @@ namespace SailwindCoop.WorldServer
                 ItemRecord grant = null;
                 if (!consume)
                 {
+                    if (!_db.AllowsPrefab(purchase ? request.PrefabIndex : unitPrefab)) return Deny("Unknown consumable prefab.");
                     uint id = PeekNextItemId();
                     if (id > int.MaxValue) return Deny("No available item ID.");
                     grant = new ItemRecord

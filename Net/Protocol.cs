@@ -94,7 +94,8 @@ namespace SailwindCoop.Net
         // cycle inputs and 3-set layout/direction/weight/active metadata; EnvState carries Crest
         // producer route, BaseId, active mask and all 3 sets' actual weights and directions;
         // Crest wave weights allow native values above 1.0.
-        public const int Version = 161; // Dedicated / EmbeddedHost.
+        // 162: Authenticated HelloExt includes the saved item prefab inventory. Mode-zero probe unchanged.
+        public const int Version = 162; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

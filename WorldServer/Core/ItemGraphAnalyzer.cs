@@ -246,6 +246,7 @@ namespace SailwindCoop.WorldServer
                 node.Depth = depth;
                 node.RootItemId = cur.ItemId;
 
+                if (db.PrefabAuthority?.Unknown(item) == true) AddAnomaly(node, "item_unknown_prefab");
                 if (cycle) AddAnomaly(node, "cycle");
                 if (missingParent) AddAnomaly(node, "missing_parent");
                 if (parentTombstoned) AddAnomaly(node, "parent_tombstoned");

@@ -53,7 +53,7 @@ namespace SailwindCoop.WorldServer
         {
             if (rec == null || bubble == null)
                 return rec == null;
-            if (rec.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(rec))
+            if (rec.Placement == ItemPlacementKind.Tombstone || PrefabAuthority.Hidden.Contains(rec.ItemId) || Database.IsItemAnchoredToStoredVessel(rec))
                 return false;
             ItemRecord cur = rec;
             var visited = new HashSet<uint>();
@@ -391,6 +391,7 @@ namespace SailwindCoop.WorldServer
         {
             if (first is SpawnObjectMsg added && added.Kind == (byte)NetObjKind.Item && added.InstanceId > 0)
             {
+                if (!Database.AllowsPrefab(added.PrefabIndex) || PrefabAuthority.Hidden.Contains((uint)added.InstanceId)) return;
                 if (peer.ScopedJoinItems != null) peer.ScopedJoinItems.Add((uint)added.InstanceId);
                 if (added.IsBaselineItem && added.IsSnapshot || PublicHandSnapshot.IsSnapshot(added))
                     ClearPeerEvictedLiveItem(peer, (uint)added.InstanceId);
@@ -619,8 +620,20 @@ namespace SailwindCoop.WorldServer
             // Reject the server-only recovery discriminator before any peer
             // snapshot may mutate the ledger or be forwarded to another player.
             if (NearbyShoreHydrationSnapshot.IsSnapshot(sp)) return false;
-            if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
-                return true;
+            if (sp.Kind != (byte)NetObjKind.Item) return true;
+            if (sp.InstanceId <= 0 || PrefabAuthority.Hidden.Contains((uint)sp.InstanceId)) return false;
+            if (!Database.AllowsPrefab(sp.PrefabIndex))
+            {
+                if (leaderSess != null && wallNowMs >= leaderSess.NextPrefabWarningMs)
+                {
+                    leaderSess.NextPrefabWarningMs = wallNowMs + 5000;
+                    EmitLog("[Prefabs] Blocked unauthorized prefab #" + sp.PrefabIndex + " from " + leaderSess.PlayerId);
+                    if (leaderSess.NetId != 0)
+                        SendGameplayNoticeExternal(leaderSess.NetId, 0, GameplayNoticeKind.ActionUnavailable,
+                            "Item #" + sp.PrefabIndex + " is unavailable on this server and was not saved.");
+                }
+                return false;
+            }
             if (BlocksNativeLampPlacement((uint)sp.InstanceId) ||
                 ConflictsNativeWaterFence((uint)sp.InstanceId, sp.Revision, sp.Health, sp.Details, leaderSess.SessionId)) return false;
             if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
@@ -1088,7 +1101,8 @@ namespace SailwindCoop.WorldServer
             AtomicLeaderMissionProofWire.Stamp ownProof = default)
         {
             correctedWaterPlacement = false;
-            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st))
+            if (st == null || st.InstanceId <= 0 || !Database.AllowsPrefab(st.PrefabIndex) ||
+                PrefabAuthority.Hidden.Contains((uint)st.InstanceId) || IsHandoverItemState(st))
                 return false;
             if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
                 return false;
@@ -1883,7 +1897,8 @@ namespace SailwindCoop.WorldServer
             foreach (var item in Database.Items.Values)
             {
                 IndexCargoAgeRouteItem(item);
-                if (!IsLooseShoreHydrationRoot(item)) continue;
+                if (!IsLooseShoreHydrationRoot(item) || PrefabAuthority.Hidden.Contains(item.ItemId) ||
+                    !Database.AllowsPrefab(item.PrefabIndex)) continue;
                 long key = HydrationCellKey(HydrationCell(item.LocalPos.x), HydrationCell(item.LocalPos.z));
                 if (!grid.TryGetValue(key, out var rows)) grid[key] = rows = new List<ItemRecord>();
                 rows.Add(item);

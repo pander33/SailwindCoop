@@ -133,6 +133,7 @@ namespace SailwindCoop.WorldServer
             {error="Invalid spawn plan.";return false;}
             lock(_txLock)
             {
+                if(!_db.AllowsPrefab(plan.Prefab)){error="Unknown world item prefab.";return false;}
                 if(_wal?.CanWriteDurableFeature(DurableWorldFeatures.AdminWorkbenchV1)!=true){error="Durable admin storage is not fenced.";return false;}
                 var history=AdminSpawnLedger.Read(_db); byte[] fingerprint=plan.Fingerprint();
                 var previous=history.FirstOrDefault(r=>r.OperationId==op);

@@ -410,7 +410,12 @@ namespace SailwindCoop.WorldServer
                     if (!ownedContinue) Checkpoints.LoadCheckpointTemplate(loadedManifest);
                     profileBaseline = loadedManifest;
                     // Before anything uses the world, so every service sees the guests as if they came from disk.
-                    if (ownedContinue && !offlineMaintenanceMode) carried = CarryGuests(selection.Carryover, loadedDb);
+                    if (ownedContinue && !offlineMaintenanceMode)
+                    {
+                        if (Config.EmbeddedPrefabs != null)
+                            loadedDb.PrefabAuthority = new WorldPrefabAuthority(loadedDb, Config, null, null, null, null);
+                        carried = CarryGuests(selection.Carryover, loadedDb);
+                    }
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
@@ -734,6 +739,8 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
+                ConfigureWorldPrefabs(!offlineMaintenanceMode && Config.EmbeddedPrefabs == null && Config.AutoRequireSharedClientMods
+                    ? ModSharing.GetSnapshot(0L) : null);
                 RestoreAtomicMissionOpenFences();
                 RestoreStagedPaidVesselWireFences();
                 if (ownedWorld?.IsNew == true)

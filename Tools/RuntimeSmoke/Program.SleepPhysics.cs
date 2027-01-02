@@ -337,7 +337,8 @@ internal static partial class Program
         Assert(beltSteps.Count == 1 && IndexOf(beltSteps[0], "CoopBehaviour", "get_TimerDt") >= 0,
             "the belt must not repeat four times as often");
         Assert(IndexOf(Find("CrestWaterSync", "PreUpdaterUpdate"), "SleepPhysics", "get_Active") >= 0 &&
-            IndexOf(Find("CrestWaterSync", "Capture"), "SleepPhysics", "get_Active") >= 0,
+            IndexOf(Find("CrestWaterSync", "Capture"), "CrestWaterSync", "CaptureReplayEnv") >= 0 &&
+            IndexOf(Find("CrestWaterSync", "CaptureReplayEnv"), "SleepPhysics", "get_Active") >= 0,
             "a sleeping crew must sail on the game's calmer waves on every machine");
 
         // Protocol158: each snapshot carries native motion and its own presentation rate.

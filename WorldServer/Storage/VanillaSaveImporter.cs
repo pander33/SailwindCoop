@@ -455,6 +455,12 @@ namespace SailwindCoop.WorldServer
                 return false;
             error = WorldContentStarterBeltLedger.SoloImportError(parsed.ModData, parsed.Prefabs.Where(p => p != null).Select(p => p.PrefabIndex));
             if (error != null) return false;
+            foreach (var row in parsed.Prefabs)
+                if (row != null && !VanillaItemCatalog.Items.ContainsKey(row.PrefabIndex))
+                {
+                    error = "Unknown item prefab #" + row.PrefabIndex + ". Import this modded save through a host with its item mods installed.";
+                    return false;
+                }
             ReadFleet(parsed, out FleetLayout fleet);
             parsed.FleetWarning = fleet.Warning;
             for (int i = 0; i < parsed.Objects.Count; i++)

@@ -167,6 +167,8 @@ namespace SailwindCoop.Runtime
             if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
                 _running || _host != null || _transport != null ||
                 !_startCandidates.TryPrepare(worldDirectory, selection, out ticket)) return false;
+            // The transport can also be opened without a game process by offline tools.
+            if (!ReferenceEquals(Plugin.Instance, null)) _startCandidates.ConfigurePrefabs = CaptureHostPrefabs;
             SteamRelayNote = ""; // It described the previous world.
             return true;
         }
@@ -363,6 +365,7 @@ namespace SailwindCoop.Runtime
                 }
 
                 cfg.Port = BoundPort > 0 ? BoundPort : port;
+                CaptureHostPrefabs(cfg);
 
                 if (resetExistingWorld || shouldReexport)
                 {
@@ -376,10 +379,10 @@ namespace SailwindCoop.Runtime
                         LiveFleetSlots.Capture();
                         if (forcedSource != null)
                             WorldPackExporter.ExportSaveContainerToWorldDirectoryAtEpoch(forcedSource, forcedSaveBytes,
-                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch);
+                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch, hostPrefabs: cfg.EmbeddedPrefabs);
                         else
                             WorldPackExporter.ExportSaveToWorldDirectoryAtEpoch(File.ReadAllBytes(savePath),
-                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch);
+                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch, hostPrefabs: cfg.EmbeddedPrefabs);
                     }
                     else
                     {
@@ -920,6 +923,14 @@ namespace SailwindCoop.Runtime
             }
 
             return cfg;
+        }
+
+        private static void CaptureHostPrefabs(ServerConfig cfg)
+        {
+            cfg.EmbeddedPrefabs = ClientPrefabScanner.Scan();
+            PrefabInventoryWire.Write(new LiteNetLib.Utils.NetDataWriter(), cfg.EmbeddedPrefabs);
+            cfg.EmbeddedPlugins = DedicatedModCapabilities.CollectLocalCapabilities(null);
+            cfg.RequireEmbeddedItemMods();
         }
 
         private static bool IsConfiguredContentRequirement(string spec, ModRegistrationRecord[] registrations)

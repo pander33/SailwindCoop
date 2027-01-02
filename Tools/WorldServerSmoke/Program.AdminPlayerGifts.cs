@@ -70,6 +70,7 @@ internal static partial class Program
         var owner=IdentityCrypto.GenerateIdentity();
         var cfg=new ServerConfig{WorldId=Guid.NewGuid().ToString("N"),Port=0,DurableCommandWorld=true,UseRealStarterWorld=false};
         var otherOperator=IdentityCrypto.GenerateIdentity();
+        cfg.RequiredModGuids.Add("fixture.lamp");
         cfg.AdminIds.Add(owner.PlayerId.ToString("N"));
         cfg.AdminIds.Add(otherOperator.PlayerId.ToString("N"));
         var wire=new ModApiSmokeTransport();
@@ -79,7 +80,7 @@ internal static partial class Program
         var target=IdentityCrypto.GenerateIdentity();
         uint Join(uint sid,ClientIdentity who,string label) => AuthenticateModClient(host,wire,sid,who,label,
             Array.Empty<ModRegistrationRecord>(),out _,coreFeatures:HelloExtClientFeatures.CargoStorageAge,
-            configureSignedHello:(h,o)=>h.AdminWorkbenchV1=o.AdminWorkbenchV1);
+            configureSignedHello:(h,o)=>{ h.AdminWorkbenchV1=o.AdminWorkbenchV1; IncludeLamp(h); });
         uint net=Join(91,owner,"Operator"),mate=Join(92,target,"Recipient");
         uint second=Join(93,otherOperator,"Other operator");
         Assert(net>1&&mate>1,"real signed playing parties");

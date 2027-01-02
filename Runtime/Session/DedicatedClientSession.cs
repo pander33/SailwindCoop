@@ -473,6 +473,7 @@ namespace SailwindCoop.Runtime
             TickAdminDeckTeleport();
             if(ticket!=JoinTicket||!IsActive)return;
             TickItemTemplates();
+            if (ticket != JoinTicket || !IsActive) return;
             TickGiveVesselWitness();
             TickSteamInvite();
             TickNativeRescue();
@@ -659,6 +660,9 @@ namespace SailwindCoop.Runtime
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
+            if (msg is SpawnObjectMsg spawn && spawn.Kind == (byte)NetObjKind.Item && spawn.InstanceId > 0 &&
+                !CanPublishPrefab(spawn.PrefabIndex)) return;
+            if (msg is ItemStateMsg state && state.InstanceId > 0 && !CanPublishPrefab(state.PrefabIndex)) return;
             if (TrySendScopedItemStream(msg, method) || TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             if (msg is ModStateWriteMsg modWrite && modWrite.WriteMode == ModStateWriteMode.DurableWalTransaction &&
                 modWrite.ClientRequestGuid != Guid.Empty && modWrite.Ops != null && modWrite.Ops.Length > 0)
@@ -684,7 +688,7 @@ namespace SailwindCoop.Runtime
         // marking it sent when the ordinary void Send skipped a blocked deck.
         internal bool TrySendBoundFreightSpawn(SpawnObjectMsg msg)
         {
-            if (msg == null || msg.FreightId == Guid.Empty || !SupportsBoundMissionCargo ||
+            if (msg == null || !CanPublishPrefab(msg.PrefabIndex) || msg.FreightId == Guid.Empty || !SupportsBoundMissionCargo ||
                 !HasPublishedWorldSession || !IsConnected || !CanSendScopedMessage(msg) ||
                 ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return false;
             PeerExt.Send(_serverPeer, msg, DeliveryMethod.ReliableOrdered);

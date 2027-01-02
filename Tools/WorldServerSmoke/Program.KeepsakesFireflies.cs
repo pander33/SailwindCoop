@@ -24,7 +24,9 @@ internal static partial class Program
             player.SupportKind=SupportAnchorKind.Shore; player.SupportPos=pos;
             var caps=new[] { new ModCapabilityEntry { Guid="com.vikingdmike.adornosmod", Version="1.3.1", FeatureFlags=(ulong)(baseFeature | (qualified ? visual : 0)) } };
             AuthenticateModClient(host,transport,sid,id,"Sailor",Array.Empty<ModRegistrationRecord>(),out bool denied,caps,
-                coreFeatures:HelloExtClientFeatures.CargoStorageAge);
+                coreFeatures:HelloExtClientFeatures.CargoStorageAge,
+                configureSignedHello: (h, _) => h.ClientPrefabGroups = new[] { new ClientPrefabGroup {
+                    OwnerGuid = caps[0].Guid, PrefabIndices = new ushort[] { 23555 }, CatalogDigest = 1 } });
             Assert(!denied,"Pinned inventory must allow both legacy and qualified observers");
             var session=host.SessionsByIdInternal[sid];
             var pose=new PlayerStateMsg { NetId=session.NetId, Frame=CoordFrame.World, BoatIndex=ushort.MaxValue, Pos=pos,

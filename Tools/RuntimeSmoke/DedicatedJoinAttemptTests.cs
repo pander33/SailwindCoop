@@ -350,8 +350,10 @@ internal static partial class Program
             IndexOfCall(receive, "EnsureClientBoat") < IndexOfCall(receive, "Push"),
             "an ordinary near pose delayed by the network cannot enter the staged hull's interpolation buffer");
         Assert(IndexOfCall(apply, "PinScopedNearBody") >= 0 &&
-            IndexOfCall(apply, "PinScopedNearBody") < IndexOfCall(apply, "AdvanceExact") &&
-            IndexOfCall(apply, "AdvanceExact") < IndexOfCall(apply, "Place"),
+            IndexOfCall(apply, "PinScopedNearBody") < IndexOfCall(apply, "Advance") &&
+            IndexOfCall(apply, "Advance") < IndexOfCall(apply, "Place") &&
+            apply.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference m &&
+                m.DeclaringType.Name == "NearGroupPlaybackClock" && m.Name == "Advance"),
             "a held hull keeps its staged transform while ordinary remote bodies still use the interpolator");
     }
 

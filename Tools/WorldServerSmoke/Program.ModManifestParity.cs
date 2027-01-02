@@ -76,6 +76,7 @@ internal static partial class Program
         Assert(!Joined(1) && wire.Disconnects.Any(d => d.SessionId == 1), "Abort should end the pending join");
 
         cfg.RequiredModGuids.Clear();
+        host.ExecuteAdminCommand("reload-config");
         var optional = Check(2);
         Assert(string.IsNullOrEmpty(ExtractDedicatedBlockingProblem(optional)), "Optional mismatch is not a blocker");
         SendModWireMsg(host, 2, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Missing = 1 });

@@ -287,9 +287,9 @@ internal static partial class Program
             "non-leader admin F8 flare box replicated to all bubble members");
 
         transport.Sent.Clear();
-        SendModWireMsg(host, 91, DebugSpawn(700103, 12345, 1f));
+        SendModWireMsg(host, 91, DebugSpawn(700103, 80, 1f));
         Assert(host.Database.Items.TryGetValue(700103u, out ItemRecord genericItem) &&
-            genericItem.PrefabIndex == 12345 && genericItem.Amount == 1f && genericItem.IsSold,
+            genericItem.PrefabIndex == 80 && genericItem.Amount == 1f && genericItem.IsSold,
             "non-leader admin F8 generic item stored");
         Assert(transport.Sent.Count(p => p.Msg is SpawnObjectMsg s && s.InstanceId == 700103) == 3,
             "non-leader admin F8 generic item replicated to all bubble members");
@@ -318,6 +318,8 @@ internal static partial class Program
         WorldDatabase Seed()
         {
             var state = new WorldDatabase();
+            state.PrefabAuthority = new WorldPrefabAuthority(state,
+                new ServerConfig { RequiredModGuids = new List<string> { ModConsumable.ModGuid } }, null, null, null, null);
             state.Players[a] = new PlayerRecord { PlayerId = a, Currencies = new[] { 110, 0, 0, 0 } };
             state.Players[b] = new PlayerRecord { PlayerId = b, CrewId = crew };
             state.Crews[crew] = new CrewRecord { CrewId = crew, IsExplicitTeam = true,

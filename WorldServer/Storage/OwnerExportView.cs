@@ -983,7 +983,7 @@ namespace SailwindCoop.WorldServer
             var keptFreightKeys = new List<string>();
             foreach (string key in db.Sidecars.Keys)
             {
-                if (CoopGuideScrollPolicy.IsReservedSidecar(key) || AdminItemTrash.IsReserved(key) ||
+                if (CoopGuideScrollPolicy.IsReservedSidecar(key) || WorldPrefabAuthority.IsReserved(key) || AdminItemTrash.IsReserved(key) ||
                     string.Equals(key, HostLeftBehind.SidecarKey, StringComparison.Ordinal))
                 {
                     toRemove.Add(key);

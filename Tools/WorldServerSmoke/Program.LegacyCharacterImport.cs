@@ -86,6 +86,9 @@ internal static partial class Program
                 var offer = transport.Sent.Where(x => x.SessionId == 201).Select(x => x.Msg).OfType<SpawnOptionsMsg>().LastOrDefault();
                 Assert(offer != null && offer.AllowOldCharacters, "Dedicated server offers old character import by default");
                 SendModWireMsg(host, 201, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 0, LegacyCharacter = payload1 });
+                Assert(!host.Database.Players[guest1.PlayerId].HasCompletedInitialSpawn, "unknown prefab refuses the entire belt import");
+                payload1.BeltItems = payload1.BeltItems.Where(i => i.PrefabIndex != 98765).ToArray();
+                SendModWireMsg(host, 201, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 0, LegacyCharacter = payload1 });
                 SendModWireMsg(host, 201, new ClientBootstrapReadyMsg { SessionId = 201, AppliedBaselineTick = 0, SceneLoadOk = true });
                 var barrier = transport.Sent.Where(x => x.SessionId == 201).Select(x => x.Msg).OfType<CatchUpBarrierMsg>().Last();
                 SendModWireMsg(host, 201, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
@@ -532,7 +535,7 @@ internal static partial class Program
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, ItemCatalogService.OverrideFileName), @"{
   ""items"": [
-    { ""prefabIndex"": 91234, ""name"": ""Custom Brass Astrolabe"", ""category"": ""navigation"", ""isContainer"": false },
+    { ""prefabIndex"": 51234, ""name"": ""Custom Brass Astrolabe"", ""category"": ""navigation"", ""isContainer"": false },
     { ""prefabIndex"": 80, ""name"": ""Override Spyglass"", ""category"": ""navigation"", ""isContainer"": false }
   ]
 }");
@@ -544,8 +547,7 @@ internal static partial class Program
         var payload = SampleLegacyPayload(seed: 81, emptyBelt: true);
         payload.BeltItems = new[]
         {
-            new LegacyBeltItemDto { Slot = 1, PrefabIndex = 91234, Health = 0.9f, Amount = 1f, IsSold = true, ExtraValues = new float[5] },
-            new LegacyBeltItemDto { Slot = 2, PrefabIndex = 99991, Health = 1f, Amount = 1f, IsSold = true, ExtraValues = new float[5] },
+            new LegacyBeltItemDto { Slot = 1, PrefabIndex = 51234, Health = 0.9f, Amount = 1f, IsSold = true, ExtraValues = new float[5] },
         };
 
         AuthenticateModClient(host, transport, 601, guest, "OverrideGuest", Array.Empty<ModRegistrationRecord>(), out bool rejected,
@@ -554,8 +556,8 @@ internal static partial class Program
             {
                 var offer = transport.Sent.Where(x => x.SessionId == 601).Select(x => x.Msg).OfType<SpawnOptionsMsg>().LastOrDefault();
                 Assert(offer != null && offer.AllowOldCharacters, "server offers old character import");
-                Assert(offer.ExtraKnownPrefabs != null && offer.ExtraKnownPrefabs.Contains(91234),
-                    "custom prefab 91234 from items-catalog.override.json is sent in SpawnOptionsMsg.ExtraKnownPrefabs");
+                Assert(offer.ExtraKnownPrefabs != null && offer.ExtraKnownPrefabs.Contains(51234),
+                    "custom prefab 51234 from items-catalog.override.json is sent in SpawnOptionsMsg.ExtraKnownPrefabs");
                 Assert(!offer.ExtraKnownPrefabs.Contains(80),
                     "default/vanilla prefab 80 is not duplicated in ExtraKnownPrefabs");
                 Assert(offer.ExtraKnownPrefabs.Distinct().Count() == offer.ExtraKnownPrefabs.Length,
@@ -567,10 +569,10 @@ internal static partial class Program
             });
         Assert(!rejected, "guest joined with custom catalog override item");
         var pr = host.Database.Players[guest.PlayerId];
-        Assert(pr.BeltItemIds[1] != 0 && host.Database.Items[pr.BeltItemIds[1]].PrefabIndex == 91234,
-            "custom prefab 91234 from items-catalog.override.json is preserved on belt");
+        Assert(pr.BeltItemIds[1] != 0 && host.Database.Items[pr.BeltItemIds[1]].PrefabIndex == 51234,
+            "custom prefab 51234 from items-catalog.override.json is preserved on belt");
         Assert(pr.BeltItemIds[2] == 0 && !host.Database.Items.Values.Any(i => i.PrefabIndex == 99991),
-            "unknown prefab 99991 is still skipped");
+            "only the operator-defined prefab is imported");
     }
 
     private static void TestLegacyImportEdgeCasesAndSingleCrew(string root)

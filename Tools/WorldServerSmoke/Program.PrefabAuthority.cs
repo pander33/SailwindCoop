@@ -1,0 +1,369 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+using Wire = SailwindCoop.Net.ModWorldOperationWire;
+
+internal static partial class Program
+{
+    private const string RadioGuid = "example.sailwind.radio";
+    private static ClientPrefabGroup RadioGroup(string guid = RadioGuid, ulong digest = 123) => new ClientPrefabGroup
+    {
+        OwnerGuid = guid, OwnerName = "Sailwind Radio", CatalogDigest = digest,
+        SampleItemName = "Emerald Radio", PrefabIndices = new ushort[] { 43052, 43054 }
+    };
+    private static ModCapabilityEntry[] RadioCaps(string guid = RadioGuid) =>
+        new[] { new ModCapabilityEntry { Guid = guid, Version = "1.0" } };
+
+    private static void TestPrefabAdmission(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-admission", Port = 0, ShareMods = false, ApprovedModGuids = new List<string> { RadioGuid } };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        Assert(host.PrefabAuthority.IsCatalogComplete && !host.Database.AllowsPrefab(43052), "vanilla authority");
+        uint sid = 10;
+        foreach (string guid in new[] { RadioGuid, "fluffyjesus.sailwind.hanginghammock", "" })
+        {
+            uint session = sid++;
+            AuthenticateModClient(host, wire, session, IdentityCrypto.GenerateIdentity(), "Extra", null, out bool rejected,
+                guid.Length == 0 ? null : RadioCaps(guid), configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup(guid) });
+            Assert(rejected && wire.Disconnects.Any(d => d.SessionId == session && d.Detail.Contains("43052") &&
+                d.Detail.Contains(guid)), "authenticated reject without mod check " + guid);
+        }
+        var identity = IdentityCrypto.GenerateIdentity();
+        host.OnPeerConnected(30, "203.0.113.30:5000");
+        SendModWireMsg(host, 30, new HelloExtMsg { ProtocolVersion = Protocol.Version, IdentityPubKey = identity.PublicKey, WorldId = cfg.WorldId });
+        var ack = wire.Sent.Where(p => p.SessionId == 30).Select(p => p.Msg).OfType<HelloExtAckMsg>().Single();
+        SendModWireMsg(host, 30, new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version, RequestedMode = 1 | HelloExtMsg.ModeFlagModCheck, PlayerName = "Extra",
+            WorldId = cfg.WorldId, IdentityPubKey = identity.PublicKey, Capabilities = RadioCaps(),
+            AuthSignature = IdentityCrypto.Sign(identity.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version,
+                cfg.WorldId, identity.PublicKey, ack.ChallengeOrAck)), ClientPrefabGroups = new[] { RadioGroup() }
+        });
+        var manifest = wire.Sent.Where(p => p.SessionId == 30).Select(p => p.Msg).OfType<ModManifestMsg>().First();
+        var blocked = DedicatedManifestMeta.ReadProhibitedMods(manifest.Settings);
+        Assert(blocked.IsAuthoritativeComplete && blocked.Guids.Contains(RadioGuid) &&
+            manifest.Settings.Any(s => s.Value.Contains("Sailwind Radio")), "actionable manifest");
+        host.OnPeerDisconnected(30, "done");
+        var sailor = IdentityCrypto.GenerateIdentity();
+        uint net = AuthenticateModClient(host, wire, 40, sailor, "QoL", null, out bool refused, RadioCaps("example.hud"));
+        Assert(!refused && net != 0, "harmless HUD");
+        AuthenticateModClient(host, wire, 41, IdentityCrypto.GenerateIdentity(), "Peer", null, out refused);
+        host.Tick(host.ClockMs + 500);
+        var bubble = host.Clusterer.CurrentBubbles.Values.First(b => b.MemberNetIds.Contains(net));
+        uint leader = net == bubble.LeaderNetId ? 40u : 41u;
+        wire.Sent.Clear();
+        var db = host.Database;
+        var before = host.Wal.LastOperationId;
+        var spawn = new SpawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 777777, PrefabIndex = 43052, Revision = 1, Rot = Quaternion.identity };
+        SendModWireMsg(host, leader, spawn);
+        SendModWireMsg(host, leader, spawn);
+        spawn.InstanceId = 0;
+        SendModWireMsg(host, leader, spawn);
+        spawn.InstanceId = 777777;
+        Assert(!db.Items.ContainsKey(777777) && !wire.Sent.Any(p => p.Msg is SpawnObjectMsg) &&
+            wire.Sent.Count(p => p.Msg is GameplayNoticeMsg) == 1, "spawn blocked before relay, notice rate limited");
+        var original = TrashCrate(db, 777777, Vector3.zero);
+        SendModWireMsg(host, leader, spawn);
+        Assert(original.PrefabIndex == 53, "existing prefab cannot change");
+        try
+        {
+            host.Economy.CommitItem(new ItemRecord { ItemId = 777778, PrefabIndex = 43054 }, 1);
+            throw new Exception("unrecognized journal item accepted");
+        }
+        catch (InvalidDataException) { }
+        Assert(!db.Items.ContainsKey(777778), "journal refused the unrecognized item");
+        var vessel = db.Vessels.Values.First();
+        vessel.StarterSetPending = true;
+        Assert(host.Economy.GrantStarterItems(sailor.PlayerId, vessel.VesselId, new[] {
+            new StarterItemTemplate { PrefabIndex = 53 }, new StarterItemTemplate { PrefabIndex = 43052 } }, 1) == null &&
+            vessel.StarterSetPending, "starter batch rejected");
+        var request = new Wire.Request { Id = Guid.NewGuid(), Created = new[] {
+            new Wire.Spawn { PrefabIndex = 43052, Rot = Quaternion.identity, Amount = 1 } } };
+        var reply = host.Economy.TransactModWorldOperation(host.ModApi, sailor.PlayerId, net, bubble, 99, 1, request, 1,
+            () => true, _ => false, out var change);
+        Assert(change == null && reply.Error.Contains("43052"), "mod operation rejection precedes recording");
+        var entry = new AdminSpawnCatalogEntry { Key = "radio", Proof = "test", Kind = AdminSpawnKind.Item, NativeId = 43052 };
+        var plan = new AdminSpawnPlan(entry, ItemPlacementKind.WorldShore, Guid.Empty, 0, sailor.PlayerId,
+            Guid.Empty, ItemAccessMode.Personal, new[] { Vector3.zero });
+        Assert(!host.Economy.CommitAdminSpawnBatch(sailor.PlayerId, Guid.NewGuid(), Guid.NewGuid(), plan, 1, out _, out _, out var error)
+            && error.Contains("prefab"), "admin plan rejected");
+        Assert(before == host.Wal.LastOperationId && !db.Items.Values.Any(i => i.PrefabIndex == 43052), "no unauthorized WAL or live item");
+
+        var catalog = new ServerModCatalogSnapshot { Entries = new[] { new ModEntry { Plugins = new[] {
+            new ModPlugin { Guid = RadioGuid, Version = "1.0" } } } } };
+        var shared = new ServerConfig { AutoRequireSharedClientMods = true };
+        var offered = new HelloExtMsg { Capabilities = RadioCaps(), ClientPrefabGroups = new[] { RadioGroup() } };
+        var authority = new WorldPrefabAuthority(db, shared, host.ItemCatalog, null, host.ModCompat, catalog);
+        var hudCatalog = new ServerModCatalogSnapshot { Entries = new[] { new ModEntry { Plugins = new[] {
+            new ModPlugin { Guid = "example.hud", Version = "1" } } } } };
+        var hud = new WorldPrefabAuthority(db, shared, host.ItemCatalog, null, host.ModCompat, hudCatalog);
+        Assert(hud.Evaluate(new HelloExtMsg(), null, true) == null && hud.IsCatalogComplete, "sharing a HUD does not require installation");
+        Assert(!authority.IsCatalogComplete && authority.Evaluate(offered, null) == null && !authority.IsAllowed(43052),
+            "offered catalog preflight has no side effects");
+        offered.Capabilities[0].Version = "1.1";
+        Assert(authority.Evaluate(offered, null, true)?.Contains("mismatch") == true && !authority.IsAllowed(43052),
+            "wrong first version cannot poison the auto-required catalog");
+        offered.Capabilities[0].Version = "1.0";
+        Assert(authority.Evaluate(offered, null, true) == null && authority.IsAllowed(43052) && authority.IsCatalogComplete,
+            "auto-required owner can establish its slots");
+        Assert(authority.Evaluate(new HelloExtMsg(), null) != null, "shared item mod remains required after its slots are known");
+        var overrides = new ItemCatalogService();
+        overrides.ExplicitPrefabs.Add(43052);
+        var overrideDb = db.CloneSnapshot();
+        var overrideAuthority = new WorldPrefabAuthority(overrideDb, new ServerConfig(), overrides, null, null, null);
+        Assert(overrideAuthority.Evaluate(new HelloExtMsg(), null) == null, "unused override doesn't require an item");
+        TrashCrate(overrideDb, 71001, Vector3.zero, prefab: 43052);
+        Assert(overrideAuthority.Evaluate(new HelloExtMsg(), null)?.Contains("#43052") == true &&
+            overrideAuthority.Evaluate(new HelloExtMsg { ClientPrefabGroups = new[] {
+                new ClientPrefabGroup { PrefabIndices = new ushort[] { 43052 } } } }, null) == null,
+            "saved override requires a live slot even if the owner cannot be identified");
+        shared.AutoRequireSharedClientMods = false;
+        Assert(new WorldPrefabAuthority(db, shared, host.ItemCatalog, null, host.ModCompat, catalog).Evaluate(offered, null) != null,
+            "sharing a file alone does not grant world item authority");
+
+        var strict = new ServerConfig { WorldId = "prefab-pin-first", ShareMods = false, PinFirstClientMods = true };
+        var strictWire = new ModApiSmokeTransport();
+        using var pinned = new WorldServerHost(Path.Combine(root, strict.WorldId), strictWire, strict);
+        Assert(!pinned.PrefabAuthority.IsCatalogComplete &&
+            !pinned.PrefabAuthority.NeedsSidecar(RadioCaps("com.DogEggz.sailwind.freecameraandcollision"), null),
+            "no auto-trash before first pin and no slot reserved for optional-only inventory");
+        AuthenticateModClient(pinned, strictWire, 50, IdentityCrypto.GenerateIdentity(), "FirstPin", null, out refused, RadioCaps(),
+            configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup() });
+        Assert(!refused && pinned.PrefabAuthority.IsCatalogComplete && pinned.Database.AllowsPrefab(43054) &&
+            pinned.Database.Sidecars.ContainsKey(WorldPrefabAuthority.Key), "first pin establishes a durable item catalog");
+        AuthenticateModClient(pinned, strictWire, 51, IdentityCrypto.GenerateIdentity(), "NextPin", null, out refused, RadioCaps(),
+            configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup(digest: 55) });
+        Assert(refused, "the next player cannot change the pins");
+
+        var embedded = new ServerConfig { WorldId = "prefab-embedded", ShareMods = false,
+            EmbeddedPrefabs = new[] { RadioGroup() }, EmbeddedPlugins = RadioCaps() };
+        var t = new ModApiSmokeTransport();
+        using var eh = new WorldServerHost(Path.Combine(root, embedded.WorldId), t, embedded) { EmbeddedOwnerPlayerId = identity.PlayerId };
+        Assert(eh.PrefabAuthority.IsCatalogComplete && eh.Database.AllowsPrefab(43052) &&
+            eh.Config.RequiredModGuids.Contains(RadioGuid + "@1.0") && eh.Database.Sidecars.ContainsKey(WorldPrefabAuthority.Key),
+            "live embedded authority");
+        AuthenticateModClient(eh, t, 51, identity, "Host", null, out refused, RadioCaps(),
+            configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup(digest: 55) });
+        Assert(!refused, "host not locked out");
+        AuthenticateModClient(eh, t, 52, IdentityCrypto.GenerateIdentity(), "Guest", null, out refused, RadioCaps(),
+            configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup(digest: 55) });
+        Assert(refused, "guest catalog mismatch");
+    }
+
+    private static void TestMixedPrefabManifest(string root)
+    {
+        const string required = "example.missing.required";
+        var cfg = new ServerConfig { WorldId = "prefab-combo", ShareMods = false, UnknownModPolicy = ServerConfig.UnknownModsRefuse,
+            RequiredModGuids = new List<string> { required } };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        var player = IdentityCrypto.GenerateIdentity();
+        host.OnPeerConnected(60, "localhost");
+        var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, IdentityPubKey = player.PublicKey, WorldId = cfg.WorldId };
+        SendModWireMsg(host, 60, hello);
+        var ack = wire.Sent.Select(s => s.Msg).OfType<HelloExtAckMsg>().Single();
+        hello.RequestedMode = 1 | HelloExtMsg.ModeFlagModCheck;
+        hello.PlayerName = "Mixed";
+        hello.Capabilities = RadioCaps(RadioGuid.ToUpperInvariant());
+        hello.ClientPrefabGroups = new[] { RadioGroup() };
+        hello.AuthSignature = IdentityCrypto.Sign(player.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version,
+            cfg.WorldId, player.PublicKey, ack.ChallengeOrAck));
+        SendModWireMsg(host, 60, hello);
+        var manifest = wire.Sent.Select(s => s.Msg).OfType<ModManifestMsg>().First();
+        var prohibited = DedicatedManifestMeta.ReadProhibitedMods(manifest.Settings);
+        string problem = string.Join(" ", manifest.Settings.Select(s => s.Value));
+        Assert(prohibited.IsAuthoritativeComplete && prohibited.Guids.Count == 1 &&
+            string.Equals(prohibited.Guids.Single(), RadioGuid, StringComparison.OrdinalIgnoreCase) &&
+            problem.Contains(required) && problem.Contains("Sailwind Radio"), "both remedies and one prohibited GUID: " + problem);
+        SendModWireMsg(host, 60, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        Assert(wire.Disconnects.Any(d => d.SessionId == 60 && d.Detail.Contains(RadioGuid)) &&
+            !host.Database.Sidecars.ContainsKey(WorldPrefabAuthority.Key), "Proceed cannot bypass refusal or seed a pin");
+
+        ModEntry Entry(string guid) => new ModEntry { Plugins = new[] { new ModPlugin { Guid = guid } } };
+        var entries = new[] { Entry(RadioGuid), Entry(required) };
+        var original = new ServerModCatalogSnapshot { Entries = entries, Items = entries.Select(e => new OfferedModItem { Entry = e }).ToArray() };
+        var offer = WorldServerHost.PrefabOffer(original, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RadioGuid.ToUpperInvariant() });
+        Assert(offer.Entries.Single() == entries[1] && offer.Items.Single().Entry == entries[1] && original.Entries.Length == 2,
+            "filtered manifest and file indices stay aligned without changing the shared snapshot");
+    }
+
+    private static void TestLatePrefabRegistration(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-late", ShareMods = false, AccessChangesSessionOnly = true,
+            RequiredModGuids = new List<string> { RadioGuid } };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        var db = host.Database;
+        var id = IdentityCrypto.GenerateIdentity();
+        AuthenticateModClient(host, wire, 61, id, "Empty", null, out bool rejected, RadioCaps());
+        Assert(!rejected && !db.AllowsPrefab(43052), "empty offer does not authorize late spawns");
+        void Offer(HelloExtMsg h, HelloExtAckMsg _) => h.ClientPrefabGroups = new[] { RadioGroup() };
+        AuthenticateModClient(host, wire, 62, IdentityCrypto.GenerateIdentity(), "Other", null, out rejected, RadioCaps(),
+            configureSignedHello: Offer);
+        Assert(rejected && !db.AllowsPrefab(43052), "no expansion underneath a peer without the items");
+        host.OnPeerDisconnected(61, "recheck");
+        AuthenticateModClient(host, wire, 63, id, "Ready", null, out rejected, RadioCaps(), configureSignedHello: Offer);
+        Assert(!rejected && db.AllowsPrefab(43052), "fresh verified login fills a formerly empty group");
+        var belt = TrashCrate(db, 63001, Vector3.zero, prefab: 43052);
+        belt.Placement = ItemPlacementKind.PlayerBelt;
+        belt.HolderPlayerId = id.PlayerId;
+        db.Players[id.PlayerId].BeltItemIds[1] = belt.ItemId;
+        var child = TrashCrate(db, 63002, Vector3.zero, belt.ItemId);
+        cfg.RequiredModGuids.Clear();
+        cfg.OrphanedPrefabPolicy = "Warn";
+        wire.Sent.Clear();
+        host.ExecuteAdminCommand("reload-config");
+        var removed = wire.Sent.Where(s => s.SessionId == 63).Select(s => s.Msg).OfType<DespawnObjectMsg>().Select(s => s.InstanceId);
+        Assert(removed.Contains(63001) && removed.Contains(63002) && !db.AllowsPrefab(43052), "Warn retires live replicas");
+        var view = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(id.PlayerId, 0));
+        Assert(view.Player.BeltItemIds[1] == 0 && db.Players[id.PlayerId].BeltItemIds[1] == belt.ItemId &&
+            !view.Items.Any(i => i.ItemId == child.ItemId), "Warn protects the joiner's belt without destroying the stored one");
+        host.OnPeerDisconnected(63, "done");
+        AuthenticateModClient(host, wire, 64, IdentityCrypto.GenerateIdentity(), "Clean", null, out rejected);
+        Assert(!rejected, "clean peer joins after live removal");
+    }
+
+    private static void TestPrefabReload(string root)
+    {
+        var invalid = ServerConfig.FromJson("{\"WorldName\":\"Keep\",\"OrphanedPrefabPolicy\":123}");
+        Assert(invalid.WorldName == "Keep" && invalid.OrphanedPrefabPolicy == "Trash" &&
+            invalid.OrphanedPrefabPolicyProblem.Length > 0, "invalid orphan policy keeps the rest of the configuration");
+        var cfg = new ServerConfig { WorldId = "prefab-reload", ShareMods = false, AccessChangesSessionOnly = true };
+        string directory = Path.Combine(root, cfg.WorldId);
+        using var host = new WorldServerHost(directory, new NullTransport(), cfg);
+        var db = host.Database;
+        var vessel = db.Vessels.Values.First();
+        var user = Guid.NewGuid();
+        db.GetOrCreatePlayer(user, "Sailor", "");
+        var owner = db.Players[user];
+        var crate = TrashCrate(db, 61000, Vector3.zero, vessel: vessel.VesselId, prefab: 43052);
+        crate.OwnerPlayerId = user;
+        var child = TrashCrate(db, 61001, Vector3.zero, crate.ItemId);
+        var full = new AdminItemTrash.Entry { Id = Guid.NewGuid(), Rows = Enumerable.Range(1, AdminItemTrash.MaxRows - 1)
+            .Select(i => new ItemRecord { ItemId = (uint)(70000 + i), PrefabIndex = 53 }).ToArray() };
+        AdminItemTrash.Write(db, new[] { full });
+        host.ExecuteAdminCommand("reload-config");
+        Assert(AdminItemTrash.Read(db).Single().Id == full.Id && crate.Placement == ItemPlacementKind.VesselDeck &&
+            child.Placement == ItemPlacementKind.Container && host.PrefabAuthority.Hidden.SetEquals(new[] { crate.ItemId, child.ItemId }),
+            "one free row cannot split a tree or evict earlier trash");
+        var warning = Problem(Attention(host), crate.ItemId);
+        Assert((string)warning["code"] == "item_unknown_prefab" && (string)warning["owner"] == "Sailor" &&
+            Convert.ToInt32(warning["boat"]) == vessel.BoatIndex && warning["x"] != null, "unknown item has actionable context");
+        AdminItemTrash.Write(db, Array.Empty<AdminItemTrash.Entry>());
+        var belt = TrashCrate(db, 61002, Vector3.zero, prefab: 43054);
+        belt.Placement = ItemPlacementKind.PlayerBelt;
+        belt.HolderPlayerId = user;
+        owner.BeltItemIds[0] = belt.ItemId;
+        var hand = TrashCrate(db, 61003, Vector3.zero, prefab: 43052);
+        hand.Placement = ItemPlacementKind.PlayerHand;
+        hand.HolderPlayerId = user;
+        var contract = new ContractRecord { ContractId = Guid.NewGuid(), CargoItemIds = new List<uint> { child.ItemId } };
+        db.Contracts.Add(contract.ContractId, contract);
+        child.MissionIndex = 3;
+        host.ExecuteAdminCommand("reload-config");
+        var entries = AdminItemTrash.Read(db);
+        Assert(entries.Count == 3 && AdminItemTrash.CountRows(entries) == 4 && owner.BeltItemIds[0] == 0 &&
+            contract.CargoItemIds.Count == 0 && entries.SelectMany(e => e.Rows).Any(r => r.MissionIndex == 3) &&
+            new[] { crate, child, hand, belt }.All(i => i.Placement == ItemPlacementKind.Tombstone),
+            "cargo references, belt and hand released without losing the saved rows");
+        host.ExecuteAdminCommand("reload-config");
+        Assert(AdminItemTrash.Read(db).Count == 3 && host.PrefabAuthority.Hidden.Count == 0, "idempotent cleanup");
+        var sale = TrashCrate(db, 61004, Vector3.zero, prefab: 43052);
+        sale.BeforeSale = sale.Clone();
+        sale.Placement = ItemPlacementKind.Tombstone;
+        var unpaid = TrashCrate(db, 61005, Vector3.zero, prefab: 43054);
+        unpaid.UnpaidPurchase = true;
+        host.ExecuteAdminCommand("reload-config");
+        var saved = db.CloneCommittedSnapshot();
+        Assert(host.PrefabAuthority.Hidden.Count == 0 && saved.Items[61004].Placement == ItemPlacementKind.Tombstone &&
+            AdminItemTrash.Read(saved).SelectMany(e => e.Rows).Count(i => i.ItemId == 61004 && i.Placement != ItemPlacementKind.Tombstone) == 1 &&
+            !AdminItemTrash.Read(saved).SelectMany(e => e.Rows).Any(i => i.ItemId == 61005),
+            "unsettled sales are recoverable once and provisional purchases cannot be restored");
+        var fixture = TrashCrate(db, 61006, Vector3.zero, vessel: vessel.VesselId, prefab: 43054);
+        var socket = TrashCrate(db, 61007, Vector3.zero, fixture.ItemId);
+        socket.NativeSocket = NativeSocketKind.VanillaLamp;
+        socket.VesselId = vessel.VesselId;
+        host.ExecuteAdminCommand("reload-config");
+        Assert(host.PrefabAuthority.Hidden.SetEquals(new[] { fixture.ItemId, socket.ItemId }) &&
+            socket.ParentItemId == fixture.ItemId && socket.NativeSocket == NativeSocketKind.VanillaLamp, "bonded tree stays intact");
+        socket.NativeSocket = NativeSocketKind.None;
+        for (int i = 0; i <= AdminItemTrash.MaxBatch; i++)
+            TrashCrate(db, (uint)(62000 + i), Vector3.zero, prefab: 43052);
+        host.ExecuteAdminCommand("reload-config");
+        Assert(AdminItemTrash.Read(db).Count == 6 + AdminItemTrash.MaxBatch && host.PrefabAuthority.Hidden.Count == 0,
+            "WAL batches respect the entry limit and pick up the released tree");
+    }
+
+    private static void TestPrefabRecovery(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-recovery", ShareMods = false, RequiredModGuids = new List<string> { RadioGuid + "@1.0" } };
+        string dir = Path.Combine(root, cfg.WorldId);
+        using (var seed = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            TrashCrate(seed.Database, 60001, Vector3.zero, prefab: 43052);
+            TrashCrate(seed.Database, 60002, Vector3.zero, 60001);
+        }
+        void Learn(WorldServerHost host, ModApiSmokeTransport transport)
+        {
+            AuthenticateModClient(host, transport, 70, IdentityCrypto.GenerateIdentity(), "First", null, out bool rejected, RadioCaps(),
+                configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup() });
+            Assert(!rejected && host.PrefabAuthority.IsCatalogComplete && host.Database.AllowsPrefab(43052) &&
+                host.Database.Sidecars.ContainsKey(WorldPrefabAuthority.Key), "first valid client completes catalog");
+        }
+        var wire = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(dir, wire, cfg))
+        {
+            Assert(!host.PrefabAuthority.IsCatalogComplete && TrashEntries(host).Count == 0 &&
+                host.Database.Items[60001].Placement != ItemPlacementKind.Tombstone, "no cleanup while learning");
+            Learn(host, wire);
+        }
+        using (var host = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            Assert(host.Database.AllowsPrefab(43052) && host.PrefabAuthority.IsCatalogComplete, "reopened cached snapshot");
+            Assert(host.PrefabAuthority.Evaluate(new HelloExtMsg { Capabilities = RadioCaps(), ClientPrefabGroups =
+                new[] { RadioGroup(digest: 124) } }, null)?.Contains("mismatch") == true, "required digest mismatch");
+            var changed = new ServerConfig { RequiredModGuids = new List<string> { RadioGuid + "@2.0" } };
+            var updated = new WorldPrefabAuthority(host.Database, changed, host.ItemCatalog, null, host.ModCompat, null);
+            Assert(!updated.IsCatalogComplete && !updated.IsAllowed(43052), "changed version invalidates snapshot");
+            var corrupt = host.Database.CloneSnapshot();
+            corrupt.Sidecars[WorldPrefabAuthority.Key] = corrupt.Sidecars[WorldPrefabAuthority.Key].Concat(new byte[] { 0 }).ToArray();
+            var safe = new WorldPrefabAuthority(corrupt, cfg, host.ItemCatalog, null, host.ModCompat, null);
+            Assert(safe.CacheProblem != null && !safe.IsCatalogComplete && !safe.IsAllowed(43052),
+                "damaged cache grants no partial slots and defers cleanup until a verified join");
+        }
+        cfg.RequiredModGuids.Clear();
+        cfg.OrphanedPrefabPolicy = "Warn";
+        using (var host = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            var graph = ItemGraphAnalyzer.Build(host.Database, host.Ports, host.VesselCatalog, null, null);
+            Assert(graph.Nodes[60001].Anomalies.Contains("item_unknown_prefab") && TrashEntries(host).Count == 0, "Warn preserves unknown");
+            var data = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(Guid.Empty, 0));
+            Assert(!data.Items.Any(i => i.ItemId == 60001 || i.ItemId == 60002), "Warn protects native bootstrap");
+        }
+        cfg.OrphanedPrefabPolicy = "Trash";
+        using (var host = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            var entry = AdminItemTrash.Read(host.Database).Single();
+            Assert(entry.Rows.Length == 2 && entry.Rows[0].PrefabIndex == 43052 &&
+                host.Database.Items[60002].Placement == ItemPlacementKind.Tombstone && !host.Database.Sidecars.ContainsKey(WorldPrefabAuthority.Key),
+                "orphan subtree recovered");
+            Assert(RpcError(host.RunPanelRpc(TrashRestore(entry.Id.ToString("N"), ToSunspire))).Contains("43052"), "restore blocked");
+        }
+        cfg.RequiredModGuids.Add(RadioGuid + "@1.0");
+        wire = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(dir, wire, cfg))
+        {
+            Learn(host, wire);
+            var entry = AdminItemTrash.Read(host.Database).Single();
+            var ids = host.Economy.CommitAdminItemRestore(Guid.NewGuid().ToString("N"), "restore", 100, entry.Id,
+                ItemPlacementKind.WorldShore, Guid.Empty, Vector3.zero);
+            Assert(host.Database.Items[ids[0]].PrefabIndex == 43052 && host.Database.Items[ids[1]].ParentItemId == ids[0],
+                "reinstalled mod restores complete tree");
+        }
+    }
+}

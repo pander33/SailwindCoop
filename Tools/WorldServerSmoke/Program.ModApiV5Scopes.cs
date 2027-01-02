@@ -21,6 +21,7 @@ internal static partial class Program
         internal readonly ModApiSmokeTransport T = new ModApiSmokeTransport();
         internal readonly WorldServerHost Host;
         internal readonly uint ModId;
+        internal ClientPrefabGroup[] Prefabs = Array.Empty<ClientPrefabGroup>();
         private readonly Dictionary<uint, uint> _nets = new Dictionary<uint, uint>();
         private long _now = 100000L;
 
@@ -37,7 +38,7 @@ internal static partial class Program
 
         internal void Join(uint sid, ClientIdentity id, Vector3 at, params ModRegistrationRecord[] mods)
         {
-            uint net = V5Join(Host, T, sid, id, mods.Length == 0 ? new[] { V5ScopeMod() } : mods, null, out string reject, at);
+            uint net = V5Join(Host, T, sid, id, mods.Length == 0 ? new[] { V5ScopeMod() } : mods, null, out string reject, at, Prefabs);
             Assert(net != 0, "Player " + sid + " joins: " + reject);
             _nets[sid] = net;
             Move(sid, at);

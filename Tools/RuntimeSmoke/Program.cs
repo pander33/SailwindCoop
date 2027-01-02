@@ -330,6 +330,7 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        Test("Client saved item prefab attribution and inventory digest", VerifyPrefabInventory);
         if (args.Contains("--boat-slots-only"))
         {
             Test("Boat slot ownership and canonical network frames", ModApiSmokeTests.TestBoatSlotRouting);

@@ -149,7 +149,9 @@ internal static partial class Program
         var now=host.CurrentLogicMsExternal();
         SendModWireMsg(host,91,new EnvStateMsg { Tick=now,Wind=new Vector3(3,0,4),BaseWind=new Vector3(3,0,4),
             WindRot=Quaternion.identity,HasWaves=true,WavesRot=Quaternion.identity,WavesMagnitude=1.5f,WavesInertia=.6f,
-            HasCrest=true,CrestOceanTime=10,CrestCurrentMult=1.25f,HostTimeScale=1f });
+            HasCrest=true,CrestOceanTime=10,CrestCurrentMult=1.25f,HostTimeScale=1f,
+            CrestSourceBubble=admin.Routing.BubbleId,CrestSourceEpoch=admin.Routing.BubbleEpoch,
+            CrestSourceLeader=admin.NetId,CrestBaseId=1u,CrestActiveMask=7 });
         SendModWireMsg(host,91,new StormStateMsg {Tick=now,Pos=new[]{new Vector3(1,0,2),new Vector3(2,0,3)},
             Active=new[]{true,false},Distance=34f});
         var reply=weather.Query(admin,EnvReq("env.weather"));

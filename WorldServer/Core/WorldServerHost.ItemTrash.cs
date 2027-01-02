@@ -260,6 +260,8 @@ namespace SailwindCoop.WorldServer
             RequestCheckpoint();
             var ids = new List<uint>();
             foreach (AdminItemTrash.Entry entry in entries) ids.AddRange(entry.Rows.Select(r => r.ItemId));
+            var retired = new HashSet<uint>(ids);
+            _tradeItems.RemoveAll(t => t.Row != null && retired.Contains(t.Row.ItemId));
             foreach (uint id in ids)
             {
                 _liveMissionCargoItemIds.Remove(id);
@@ -326,6 +328,9 @@ namespace SailwindCoop.WorldServer
             var blocked = new List<string>();
             if (!TryItemDestination(db, host, ports, vessels, SubObj(req, "target") ?? new Row(), -1, 0u, null, blocked, out ItemDestination dst))
                 blocked.Add("target_unsupported");
+            foreach (var row in chosen.Rows)
+                if (db.PrefabAuthority != null && !db.AllowsPrefab(row.PrefabIndex))
+                    return AdminError("Cannot restore item with unknown prefab #" + row.PrefabIndex + ". Require its mod first.");
             if (chosen.Rows.Any(r => r.MissionIndex >= 0) && !CheckpointWriter.HasSidecarRoom(db, 1)) blocked.Add("storage");
             bool ownerGone = chosen.Rows.Any(r => EconomyEngine.HasLostOwner(db, r));
             Guid vesselId = dst.Vessel?.VesselId ?? Guid.Empty;

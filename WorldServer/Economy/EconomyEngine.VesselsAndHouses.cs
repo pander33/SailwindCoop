@@ -628,7 +628,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < items.Length; i++)
                 {
                     var t = templates[i];
-                    if (ids[i] > int.MaxValue || t.PrefabIndex <= 0 ||
+                    if (ids[i] > int.MaxValue || !_db.AllowsPrefab(t.PrefabIndex) ||
                         !WorldServerHost.IsFinite(t.BoatLocalPos) || !WorldServerHost.IsFinite(t.BoatLocalRot) ||
                         !WorldServerHost.IsFinite(t.Amount) || !WorldServerHost.IsFinite(t.Health)) return null;
                     items[i] = new ItemRecord

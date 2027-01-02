@@ -187,6 +187,7 @@ namespace SailwindCoop.WorldServer
             // A successful payment clears it. A later replacement cannot name it.
             var removed = evidence.Row;
             var restored = removed.BeforeSale.Clone();
+            if (!Database.AllowsPrefab(restored.PrefabIndex)) return;
             restored.BeforeSale = null;
             // A rapid resale can be refused after its original purchase was paid;
             // the live buy flag, not the old preimage's flag, records that commit.

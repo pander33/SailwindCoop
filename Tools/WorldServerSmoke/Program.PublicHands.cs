@@ -392,7 +392,7 @@ internal static partial class Program
         uint scrollId = host.Database.AllocateItemId();
         var scrollRow = host.Database.Items[scrollId] = new ItemRecord
         {
-            ItemId = scrollId, PrefabIndex = 88, ItemRevision = 1, Health = 100f, Amount = 1f,
+            ItemId = scrollId, PrefabIndex = 91, ItemRevision = 1, Health = 100f, Amount = 1f,
             Placement = ItemPlacementKind.WorldShore,
             LocalPos = shoreA, LastConfirmedPos = shoreA,
             LocalRot = Quaternion.identity, LastConfirmedRot = Quaternion.identity,
@@ -413,7 +413,7 @@ internal static partial class Program
         var openDetails = new ItemDetails { HasScroll = true, ScrollOpen = true };
         SendState(leaderAB, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1010, PoseTick = 1010,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev, Tick = 1010, PoseTick = 1010,
             HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
             Details = openDetails,
@@ -432,7 +432,7 @@ internal static partial class Program
         });
         SendState(leaderAB, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1021, PoseTick = 1021,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev, Tick = 1021, PoseTick = 1021,
             HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtMid, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
             Details = openDetails,
@@ -455,7 +455,7 @@ internal static partial class Program
         wire.Sent.Clear();
         SendState(sidA, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 1u, Tick = 1030, PoseTick = 1030,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev + 1u, Tick = 1030, PoseTick = 1030,
             HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
         });
@@ -471,7 +471,7 @@ internal static partial class Program
         });
         SendState(sidB, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1036, PoseTick = 1036,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev, Tick = 1036, PoseTick = 1036,
             HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
             Details = openDetails,
@@ -497,7 +497,7 @@ internal static partial class Program
         wire.Sent.Clear();
         SendState(sidA, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 1u, Tick = 1038, PoseTick = 1038,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev + 1u, Tick = 1038, PoseTick = 1038,
             HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
         });
@@ -515,7 +515,7 @@ internal static partial class Program
         });
         SendState(leaderBC, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1041, PoseTick = 1041,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev, Tick = 1041, PoseTick = 1041,
             HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtMid, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
             Details = openDetails,
@@ -536,7 +536,7 @@ internal static partial class Program
         wire.Sent.Clear();
         SendState(sidC, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 2u, Tick = 1050, PoseTick = 1050,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev + 2u, Tick = 1050, PoseTick = 1050,
             HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
         });
@@ -552,7 +552,7 @@ internal static partial class Program
         });
         SendState(sidB, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev, Tick = 1056, PoseTick = 1056,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev, Tick = 1056, PoseTick = 1056,
             HolderNetId = netB, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtA, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
             Details = openDetails,
@@ -579,7 +579,7 @@ internal static partial class Program
         wire.Sent.Clear();
         SendState(sidC, new ItemStateMsg
         {
-            InstanceId = (int)scrollId, PrefabIndex = 88, Revision = heldRev + 3u, Tick = 1060, PoseTick = 1060,
+            InstanceId = (int)scrollId, PrefabIndex = 91, Revision = heldRev + 3u, Tick = 1060, PoseTick = 1060,
             HolderNetId = 0u, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
             Pos = handAtC, Rot = Quaternion.identity, Health = 100f, Sold = true, Amount = 1f,
         });

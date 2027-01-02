@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using SailwindCoop.ModApi;
 using UnityEngine;
@@ -17,6 +18,14 @@ namespace SailwindCoop.Sync
     /// </summary>
     internal static class PrefabsDirectoryPatches
     {
+        internal static IEnumerable<Patch> StartPatches()
+        {
+            var method = AccessTools.Method(typeof(PrefabsDirectory), "Start");
+            var patches = method == null ? null : Harmony.GetPatchInfo(method);
+            if (patches == null) return Array.Empty<Patch>();
+            return patches.Prefixes.Concat(patches.Postfixes).Concat(patches.Transpilers).Concat(patches.Finalizers);
+        }
+
         private const int StartPrefixPriority = Priority.First + 100;
         private const int StartPostfixPriority = Priority.Last - 100;
 

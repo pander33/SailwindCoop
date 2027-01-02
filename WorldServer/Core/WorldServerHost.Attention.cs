@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
         private const float AttentionMaxHeight = 1000f; // also the farthest place on a deck
 
         private static int AttentionSeverity(string code) =>
-            code == "vessel_idle" ? 1 : code == "vessel_outlier" || code == "vessel_sunk" || code == "item_lost" ? 3 : 2;
+            code == "vessel_idle" ? 1 : code == "vessel_outlier" || code == "vessel_sunk" || code == "item_unknown_prefab" || code == "item_lost" ? 3 : 2;
 
         private static string AttentionAction(string code)
         {
@@ -29,6 +29,7 @@ namespace SailwindCoop.WorldServer
                 case "vessel_sunk": return "rescue_bundle";
                 case "vessel_flooding": return "drain";
                 case "item_lost": return "move";
+                case "item_unknown_prefab": return "trash";
                 case "mission_blocked": return "";
                 default: return "quarantine";
             }
@@ -62,7 +63,8 @@ namespace SailwindCoop.WorldServer
                 counts[code] = counts.TryGetValue(code, out object n) ? (int)n + 1 : 1;
             }
             // The lists are already in the order of ship numbers and item IDs; the sort is stable.
-            rows = rows.OrderByDescending(r => (int)r["severity"]).ToList();
+            rows = rows.OrderByDescending(r => (int)r["severity"])
+                .ThenByDescending(r => (string)r["code"] == "item_unknown_prefab").ToList();
             int limit = Math.Max(1, Math.Min(AttentionMaxRows, SimpleJson.GetInt(req, "limit", AttentionDefaultRows)));
             bool truncated = rows.Count > limit;
             if (truncated) rows.RemoveRange(limit, rows.Count - limit);
@@ -74,7 +76,7 @@ namespace SailwindCoop.WorldServer
             bool placed = pos.HasValue && IsFinite(pos.Value);
             return new Row
             {
-                ["code"] = code, ["severity"] = AttentionSeverity(code), ["entity"] = code == "item_lost" ? "item" : code == "mission_blocked" ? "mission" : "vessel",
+                ["code"] = code, ["severity"] = AttentionSeverity(code), ["entity"] = code == "item_unknown_prefab" || code == "item_lost" ? "item" : code == "mission_blocked" ? "mission" : "vessel",
                 ["id"] = id, ["title"] = title ?? "", ["boat"] = boat, ["owner"] = owner ?? "",
                 ["other"] = null, ["otherId"] = "", ["also"] = Array.Empty<string>(),
                 ["x"] = placed ? (object)pos.Value.x : null, ["y"] = placed ? (object)(double)pos.Value.y : null,
@@ -175,6 +177,11 @@ namespace SailwindCoop.WorldServer
                     broken = trace.Issue == ItemAncestorIssue.MissingParent || trace.Issue == ItemAncestorIssue.Retired ||
                         trace.Issue == ItemAncestorIssue.Cycle;
                 }
+                if (db.PrefabAuthority?.Unknown(item) == true)
+                {
+                    AddItemProblem("item_unknown_prefab", "Unknown prefab #" + item.PrefabIndex, item, root);
+                    continue;
+                }
                 if (root.Placement == ItemPlacementKind.PlayerHand || root.Placement == ItemPlacementKind.PlayerBelt ||
                     belts.Contains(root.ItemId)) continue;
                 VesselRecord ship = null;
@@ -195,13 +202,20 @@ namespace SailwindCoop.WorldServer
                 ItemRecord item = db.Items[id], root = lost[id];
                 // Whoever repairs the container repairs what is inside.
                 if (lost.ContainsKey(item.ParentItemId) && !IsLowestInCycle(db, item)) continue;
+                AddItemProblem("item_lost", itemCatalog.DescribeItem(item.PrefabIndex), item, root);
+            }
+
+            void AddItemProblem(string code, string title, ItemRecord item, ItemRecord root)
+            {
                 string owner = db.Players.TryGetValue(item.OwnerPlayerId, out PlayerRecord p) ? p?.Name
-                    : db.Crews.TryGetValue(item.OwnerCrewId, out CrewRecord c) ? c?.Name : "";
+                    : db.Crews.TryGetValue(item.OwnerCrewId, out CrewRecord c) ? c?.Name
+                    : db.Players.TryGetValue(root.HolderPlayerId, out var holder) ? holder?.Name : "";
                 VesselRecord ship = null;
                 if (root.VesselId != Guid.Empty && root.Placement != ItemPlacementKind.WorldShore) db.Vessels.TryGetValue(root.VesselId, out ship);
-                rows.Add(AttentionRow("item_lost", id.ToString(CultureInfo.InvariantCulture), itemCatalog.DescribeItem(item.PrefabIndex),
+                rows.Add(AttentionRow(code, item.ItemId.ToString(CultureInfo.InvariantCulture), title,
                     ship == null ? null : (object)ship.BoatIndex, owner,
-                    ship != null ? ship.RealPos : root.VesselId == Guid.Empty && root.ParentItemId == 0 ? root.LocalPos : (Vector3?)null));
+                    ship != null ? ship.RealPos : root.VesselId == Guid.Empty && root.ParentItemId == 0 &&
+                    root.Placement != ItemPlacementKind.PlayerHand && root.Placement != ItemPlacementKind.PlayerBelt ? root.LocalPos : (Vector3?)null));
             }
         }
 

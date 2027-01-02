@@ -119,6 +119,11 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        Test("WorldPrefabAuthority admission, manifest, and write barriers", () => TestPrefabAdmission(tempRoot));
+        Test("WorldPrefabAuthority learning, restart, quarantine, and recovery", () => TestPrefabRecovery(tempRoot));
+        Test("WorldPrefabAuthority reload, capacity, belt, hand and cargo", () => TestPrefabReload(tempRoot));
+        Test("WorldPrefabAuthority asynchronous registration and live removal", () => TestLatePrefabRegistration(tempRoot));
+        Test("WorldPrefabAuthority mixed manifest and sidecar budgets", () => TestMixedPrefabManifest(tempRoot));
         Test("BetterPorts dock reopens only on the last server departure", TestBetterPortsDockDeparture);
         Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
         Test("Embedded owner start uses exact route, identity and join cuts", TestEmbeddedOwnerAdmission);
@@ -1596,7 +1601,7 @@ internal static partial class Program
             db.Items[20010] = new ItemRecord { ItemId = 20010, Placement = ItemPlacementKind.VesselDeck, VesselId = other.VesselId };
             db.Items[20011] = new ItemRecord { ItemId = 20011, ParentItemId = 20010, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
             // Valid item actually on target.
-            db.Items[20020] = new ItemRecord { ItemId = 20020, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
+            db.Items[20020] = new ItemRecord { ItemId = 20020, PrefabIndex = 53, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
 
             var req = new Dictionary<string, object>
             {
@@ -1860,9 +1865,9 @@ internal static partial class Program
             source.Moorings.AddRange(new[] { line, dock });
             var player = db.GetOrCreatePlayer(owner, "Carrier", "");
             player.SupportKind = SupportAnchorKind.Shore;
-            var crate = new ItemRecord { ItemId = 19000, VesselId = target.VesselId, Placement = ItemPlacementKind.VesselDeck };
+            var crate = new ItemRecord { ItemId = 19000, PrefabIndex = 53, VesselId = target.VesselId, Placement = ItemPlacementKind.VesselDeck };
             db.Items[19000] = crate;
-            db.Items[19001] = new ItemRecord { ItemId = 19001, ParentItemId = 19000, Placement = ItemPlacementKind.Container,
+            db.Items[19001] = new ItemRecord { ItemId = 19001, PrefabIndex = 53, ParentItemId = 19000, Placement = ItemPlacementKind.Container,
                 VesselId = target.VesselId, OwnerPlayerId = owner };
             db.Items[19002] = new ItemRecord { ItemId = 19002, PrefabIndex = 31, Placement = ItemPlacementKind.VesselDeck,
                 VesselId = target.VesselId, OwnerPlayerId = owner };
@@ -1918,7 +1923,7 @@ internal static partial class Program
             Assert(peer.AboardBoatIndex == 0 && player.SupportKind == SupportAnchorKind.Shore, "late reattachment");
             Send(new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = source.BoatIndex, Rot = Quaternion.identity });
             Assert(peer.AboardBoatIndex == source.BoatIndex, "valid boarding blocked");
-            db.Items[19003] = new ItemRecord { ItemId = 19003, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
+            db.Items[19003] = new ItemRecord { ItemId = 19003, PrefabIndex = 53, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
             var shore = db.Items[19002];
             shore.ItemRevision = 9;
             var state = new ItemStateMsg { InstanceId = 19002, PrefabIndex = 31, Sold = true, Frame = CoordFrame.World,
@@ -2022,14 +2027,14 @@ internal static partial class Program
                 request["mode"] = "preview";
             }
             byIndex.SupportVesselId = Guid.Empty;
-            db.Items[903] = new ItemRecord { ItemId = 903, VesselId = id, Placement = ItemPlacementKind.VesselDeck,
+            db.Items[903] = new ItemRecord { ItemId = 903, PrefabIndex = 53, VesselId = id, Placement = ItemPlacementKind.VesselDeck,
                 OwnerPlayerId = Guid.NewGuid() };
             host.Checkpoints.WriteCheckpoint(db.CloneSnapshot(), host.Receipts.Snapshot());
             db.Items[903].Placement = ItemPlacementKind.WorldShore;
             db.Items[903].VesselId = Guid.Empty;
             request["fingerprint"] = host.RunVesselAdmin(request)["fingerprint"];
-            db.Items[901] = new ItemRecord { ItemId = 901, VesselId = id, Placement = ItemPlacementKind.VesselDeck };
-            db.Items[902] = new ItemRecord { ItemId = 902, ParentItemId = 901, Placement = ItemPlacementKind.Container,
+            db.Items[901] = new ItemRecord { ItemId = 901, PrefabIndex = 53, VesselId = id, Placement = ItemPlacementKind.VesselDeck };
+            db.Items[902] = new ItemRecord { ItemId = 902, PrefabIndex = 53, ParentItemId = 901, Placement = ItemPlacementKind.Container,
                 OwnerPlayerId = Guid.NewGuid() };
             var blocked = host.RunVesselAdmin(request);
             Assert(((string[])blocked["blocked"]).Contains("foreign"), "nested foreign cargo must block");
@@ -2079,7 +2084,7 @@ internal static partial class Program
             Assert(reloaded.RunVesselAdmin(request).ContainsKey("applied"), action);
         }
         Assert(restored.StorageKind == 3 && restored.WaterLevel == 0 && restored.HullDamage == 0, "trash or repair failed");
-        reloaded.Database.Items[900] = new ItemRecord { ItemId = 900, ParentItemId = 902,
+        reloaded.Database.Items[900] = new ItemRecord { ItemId = 900, PrefabIndex = 53, ParentItemId = 902,
             ExtraValues = new float[] { 1, 2, 3, 4, 5 }, Placement = ItemPlacementKind.Container, ItemRevision = 42, SceneKey = "inv:105", LocalPos = new Vector3(1,2,3) };
         reloaded.OnPeerConnected(1, "localhost");
         var sessions = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)

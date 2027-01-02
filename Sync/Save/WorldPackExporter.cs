@@ -134,7 +134,8 @@ namespace SailwindCoop.Sync
         }
 
         internal static GenerationManifest ExportSaveToWorldDirectoryAtEpoch(
-            byte[] sourceSaveBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch)
+            byte[] sourceSaveBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch,
+            ClientPrefabGroup[] hostPrefabs = null)
         {
             if (sourceSaveBytes == null || sourceSaveBytes.Length == 0)
                 throw new ArgumentException("Source save bytes must not be empty.", nameof(sourceSaveBytes));
@@ -142,7 +143,7 @@ namespace SailwindCoop.Sync
                 throw new ArgumentException("Target world directory must not be empty.", nameof(targetWorldDir));
 
             SaveContainer source = ReadTrustedLocalSave(sourceSaveBytes);
-            return ExportSaveContainerToWorldDirectoryAtEpoch(source, sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, worldEpoch);
+            return ExportSaveContainerToWorldDirectoryAtEpoch(source, sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, worldEpoch, hostPrefabs: hostPrefabs);
         }
 
         // Share the existing converter parser for the same trusted local vanilla
@@ -166,7 +167,7 @@ namespace SailwindCoop.Sync
 
         internal static GenerationManifest ExportSaveContainerToWorldDirectoryAtEpoch(
             SaveContainer source, byte[] rawSourceBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch,
-            bool privateOwnerTransfer = false)
+            bool privateOwnerTransfer = false, ClientPrefabGroup[] hostPrefabs = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (string.IsNullOrWhiteSpace(targetWorldDir))
@@ -174,6 +175,7 @@ namespace SailwindCoop.Sync
 
             if (worldEpoch == 0UL) throw new ArgumentOutOfRangeException(nameof(worldEpoch));
             var fleet = ReadFleetLayout(source); // before creating a directory, lock or config
+            RequireImportPrefabs(source, hostPrefabs, null);
             RequireFreshCheckpointTarget(targetWorldDir);
             using var cp = new CheckpointWriter(targetWorldDir);
             cp.AcquireWorldLock();
@@ -233,6 +235,9 @@ namespace SailwindCoop.Sync
                 WorldContentStarterBeltLedger.ValidateSoloContent(catalog, trustedLocal.modData,
                     trustedLocal.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
             var fleet = ReadFleetLayout(trustedLocal, catalogVerified); // before reserving the private staging directory
+            // The live Host This Game capture already proved each saved slot against the
+            // owner's directory and bound that approval to the exact source digest.
+            if (sourcePose == null) RequireImportPrefabs(trustedLocal, null, catalog, privateImport: true);
             var cfg = new ServerConfig
             {
                 WorldId = worldId.ToString("N"), WorldDirectory = ".", WorldName = worldName,
@@ -370,6 +375,24 @@ namespace SailwindCoop.Sync
             }
             Require(db.Items.Values.Count(item => item != null && catalog.Prefabs.ContainsKey(item.PrefabIndex)) == content.Length,
                 "catalog item count changed");
+        }
+
+        private static void RequireImportPrefabs(SaveContainer source, ClientPrefabGroup[] hostPrefabs,
+            WorldContentCatalog catalog, bool privateImport = false)
+        {
+            if (source.savedPrefabs == null) return;
+            var live = new HashSet<int>();
+            foreach (var group in hostPrefabs ?? Array.Empty<ClientPrefabGroup>())
+                foreach (ushort id in group.PrefabIndices) live.Add(id);
+            foreach (var row in source.savedPrefabs)
+            {
+                if (row == null) continue;
+                int id = row.prefabIndex;
+                if (VanillaItemCatalog.Items.ContainsKey(id) || live.Contains(id) || catalog?.Prefabs.ContainsKey(id) == true) continue;
+                // Private imports persist the matching map requirements below.
+                if (privateImport && (KemyNavigationWire.IsPrefab(id) || SharedPrefabRegistry.ImportedLegacyMaps(new[] { id }).Any())) continue;
+                throw new InvalidDataException("Unknown item prefab #" + id + ". Host this save with its item mods installed.");
+            }
         }
 
         private static VanillaSaveImporter.FleetLayout ReadFleetLayout(SaveContainer source, bool catalogVerified = false)

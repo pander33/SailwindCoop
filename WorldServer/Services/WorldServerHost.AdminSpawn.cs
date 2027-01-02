@@ -47,6 +47,7 @@ namespace SailwindCoop.WorldServer
             foreach(var e in rows)
             {
                 if(!e.CanSpawn)continue;
+                if(!Database.AllowsPrefab(e.NativeId)) { e.BlockedReason="Unknown world item prefab."; continue; }
                 if(installed.Compiled?.DeclaresNativePrefab(e.NativeId)==true||
                     installed.Submitted.Any(pack=>pack==null||pack.Items.Any(item=>item==null||item.NativePrefab==e.NativeId)))
                     e.BlockedReason="A plugin claims the native prefab slot.";

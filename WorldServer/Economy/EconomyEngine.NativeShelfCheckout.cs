@@ -117,7 +117,7 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
                 uint itemId = PeekNextItemId();
-                if (itemId == 0 || itemId > int.MaxValue)
+                if (!_db.AllowsPrefab(offer.Prefab) || itemId == 0 || itemId > int.MaxValue)
                     return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, disabled);
                 var facts = NativeShelfCheckoutWal.MakeFacts(_db.WorldEpoch, actor, treasury?.CrewId ?? Guid.Empty,
                     itemId, offer, wallet[offer.Currency], stock, now);

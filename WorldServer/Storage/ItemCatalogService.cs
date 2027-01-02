@@ -39,6 +39,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, ItemCatalogEntry> _entries = new Dictionary<int, ItemCatalogEntry>();
         private readonly Action<string> _log;
 
+        internal readonly HashSet<int> ExplicitPrefabs = new HashSet<int>();
         public string OverrideDigestHex { get; private set; } = "";
 
         public ItemCatalogService(string worldDir = null, Action<string> log = null)
@@ -191,6 +192,7 @@ namespace SailwindCoop.WorldServer
                         ? SimpleJson.GetBool(obj, "isContainer", hasExisting && prev.IsContainer)
                         : (hasExisting && prev.IsContainer);
 
+                    if (isOverride && prefabIndex > 0 && prefabIndex <= ushort.MaxValue) ExplicitPrefabs.Add(prefabIndex);
                     _entries[prefabIndex] = new ItemCatalogEntry(prefabIndex, name, category, isContainer);
                     count++;
                 }
