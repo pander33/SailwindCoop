@@ -14,9 +14,12 @@ internal static partial class Program
         var config = new ServerConfig { WorldId = "single-wave-source", Port = 0, ShareMods = false };
         var tx = new ModApiSmokeTransport();
         using var host = new WorldServerHost(Path.Combine(temp, "single-wave-source"), tx, config);
-        VesselRecord home = host.Database.AddStarterVessel(10, Vector3.zero);
-        VesselRecord east = host.Database.AddStarterVessel(20, new Vector3(8000f, 0f, 0f));
-        VesselRecord west = host.Database.AddStarterVessel(30, new Vector3(-8000f, 0f, 0f));
+        Assert(WorldPortCatalog.TryGetPort(0, out var port), "cart port exists");
+        var dock = new Vector3(port.X, 2f, port.Z);
+        var origin = dock + new Vector3(1700f, 0f, 0f);
+        VesselRecord home = host.Database.AddStarterVessel(10, origin);
+        VesselRecord east = host.Database.AddStarterVessel(20, origin + new Vector3(8000f, 0f, 0f));
+        VesselRecord west = host.Database.AddStarterVessel(30, origin + new Vector3(-8000f, 0f, 0f));
 
         uint Join(uint sid, VesselRecord vessel, string name)
         {
@@ -75,7 +78,7 @@ internal static partial class Program
         void Move(uint sid, VesselRecord vessel, float x)
         {
             var msg = new FarBoatStateMsg { BoatIndex = vessel.BoatIndex, Generation = vessel.Generation,
-                Tick = tick, RealPos = new Vector3(x, 0f, 0f), Rot = Quaternion.identity };
+                Tick = tick, RealPos = origin + new Vector3(x, 0f, 0f), Rot = Quaternion.identity };
             var writer = new NetDataWriter();
             msg.Serialize(writer);
             host.OnPacketReceived(sid, PeerExt.ChannelFor(msg.Type), DeliveryMethod.Unreliable, msg.Type,
@@ -102,11 +105,44 @@ internal static partial class Program
         Assert(other.TargetLeaderNetId == 0u && other.Cycle.CurrentTime < 0f && other.PhasesWindAndInertia.Length == 0 &&
             ToHome().All(p => p.TargetLeaderNetId != westNetId), "second active source preloads boats without replacing the wave target");
 
+        // A new ordinary deck item appears after the initial prewarm. The
+        // observer has no separate live relay or prior bootstrap for this ID.
+        var westOwner = host.Sessions.ById[82u].PlayerId;
+        var crate = new ItemRecord
+        {
+            ItemId = host.Database.AllocateItemId(), PrefabIndex = 29,
+            Placement = ItemPlacementKind.VesselDeck, VesselId = west.VesselId,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = westOwner,
+            LocalPos = new Vector3(1f, 1f, 1f), LocalRot = Quaternion.identity,
+            Health = 100f, Amount = 2f, IsSold = true, ItemRevision = 1u,
+        };
+        host.Database.Items.Add(crate.ItemId, crate);
+        Assert(host.Sessions.ById[80u].CartProjectionItems?.Contains(crate.ItemId) != true,
+            "new deck item not previously projected");
+
         tx.Sent.Clear();
         Move(81u, east, 8000f);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == westNetId && p.Cycle.CurrentTime == 64f &&
             p.PhasesWindAndInertia.Length > 0 && p.IncomingVessels.Any(v => v.BoatIndex == west.BoatIndex)),
             "once the first source leaves, an already preloaded second source is selected and sent again");
+        Assert(ToHome().Any(p => p.IncomingVessels.Any(v => v.DeckItems.Any(d => d.ItemId == crate.ItemId))),
+            "repeated manifest materially delivers the new deck item");
+        Assert(!tx.Sent.Any(p => p.SessionId == 80u && p.Msg is ItemOwnershipMsg o && o.ItemId == crate.ItemId),
+            "wave-only repeat still omits ownership side traffic");
+
+        tx.Sent.Clear();
+        SendModWireMsg(host, 82u, new ItemStateMsg
+        {
+            InstanceId = (int)crate.ItemId, PrefabIndex = crate.PrefabIndex, Revision = 2u,
+            Frame = CoordFrame.World, Pos = dock, Rot = Quaternion.identity, CargoPort = 1,
+            InventorySlot = -1, Sold = true, Amount = crate.Amount, Health = crate.Health
+        });
+        Assert(crate.CargoCarrierOwnerPlayerId == westOwner && WorldServerHost.CargoCarrierIndex(crate) == 1,
+            "ordinary local cart deposit after the repeat manifest");
+        Assert(tx.Sent.Any(p => p.SessionId == 80u && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)crate.ItemId),
+            "other bubble's newly prewarmed crate is revoked on deposit");
+        Assert(!tx.Sent.Any(p => p.SessionId == 81u && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)crate.ItemId),
+            "unrelated bubble did not receive the new deck ID");
 
         tx.Sent.Clear();
         uint firstSpare = Join(83u, west, "West spare one");

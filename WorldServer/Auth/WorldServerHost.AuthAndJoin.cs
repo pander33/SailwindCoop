@@ -1565,7 +1565,7 @@ namespace SailwindCoop.WorldServer
         private byte[] PrepareJoinBootstrap(WorldClientSession session, long tick, PlayerRecord player,
             out int rawBytes, out uint crc32, out HashSet<uint> visible)
         {
-            visible = RequiresScopedAuthorityV1 ? new HashSet<uint>() : null;
+            visible = new HashSet<uint>();
             return Database.BuildJoinBootstrapCompressed(session.PlayerId, tick, out rawBytes, out crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0,
                 visibleItems: visible, joinPlayer: player, adminProjection: session.SupportsAdminQuarantine,
@@ -1575,7 +1575,13 @@ namespace SailwindCoop.WorldServer
         private void SendPreparedJoinBootstrap(WorldClientSession session, long baselineTick, byte[] packed,
             int rawBytes, uint crc32, HashSet<uint> visible)
         {
-            session.ScopedJoinItems = visible;
+            session.ScopedJoinItems = RequiresScopedAuthorityV1 ? visible : null;
+            // Keep the sent identities across a join refresh: the native cache
+            // may still contain rows from the earlier cut.
+            if (session.CartProjectionItems == null)
+                session.CartProjectionItems = RequiresScopedAuthorityV1 ? new HashSet<uint>(visible) : visible;
+            else foreach (uint id in visible)
+                NoteCartProjection(session, id);
             session.EvictedLiveItems = null;
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
@@ -1781,9 +1787,15 @@ namespace SailwindCoop.WorldServer
                     WorldClientSession s = peers[pi];
                     if (s == null || s.SessionId == session.SessionId) continue;
                     if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
+                    {
+                        NoteCartManifestProjection(s, restoredNotice.Manifest);
                         _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, restoredNotice);
+                    }
                     else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                    {
+                        NoteCartManifestProjection(s, restoredNotice.Manifest);
                         EnqueueCatchUp(s, PeerExt.InteractiveChannel, restoredNotice);
+                    }
                 }
                 PublishVesselLifecycleEvent("restored", rv);
             }

@@ -863,6 +863,14 @@ namespace SailwindCoop.WorldServer
                                 NoteOperationConsumed(stateBubble, session, result);
                             }
                             payload = PrepareItemOperationRelay(stateBubble, session, result, payload);
+                            foreach (var created in result.Created)
+                                if (created.State.InstanceId > 0)
+                                    NoteCartProjectionInBubble(stateBubble, session, (uint)created.State.InstanceId,
+                                        ScopedItemStreams.IsState(MsgType.ItemOperationResult));
+                            foreach (var changed in result.Changed)
+                                if (changed.InstanceId > 0)
+                                    NoteCartProjectionInBubble(stateBubble, session, (uint)changed.InstanceId,
+                                        ScopedItemStreams.IsState(MsgType.ItemOperationResult));
                         }
                         else if (type == MsgType.SpawnObject)
                         {
@@ -908,6 +916,8 @@ namespace SailwindCoop.WorldServer
                                     RelayPersonalCartBubbleUpdate(stateBubble, session, spawnedCartRoot, MsgType.SpawnObject, payload, method);
                                     return;
                                 }
+                                NoteCartProjectionInBubble(stateBubble, session, spawnedCart.ItemId,
+                                    ScopedItemStreams.IsState(MsgType.SpawnObject));
                             }
                         }
                         else if (type == MsgType.DespawnObject)
@@ -955,6 +965,9 @@ namespace SailwindCoop.WorldServer
                                     RelayPersonalCartBubbleUpdate(stateBubble, session, cartStateRoot, MsgType.ItemState, payload, method);
                                     return;
                                 }
+                                if (method == DeliveryMethod.ReliableOrdered)
+                                    NoteCartProjectionInBubble(stateBubble, session, cartStateRow.ItemId,
+                                        ScopedItemStreams.IsState(MsgType.ItemState));
                             }
                         }
                         else if (type == MsgType.ItemExtra)

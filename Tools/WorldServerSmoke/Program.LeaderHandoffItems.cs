@@ -156,6 +156,8 @@ internal static partial class Program
             Assert(Seen(leader, 4100).Length == 1 && Seen(leader, 4100)[0].IsSnapshot && Seen(leader, 4100)[0].IsBaselineItem,
                 "the new leader learns the item once, in the form a leader accepts");
             Assert(Seen(former, 4100).Length == 0, "the creator already has the item");
+            Assert(formerSession.CartProjectionItems?.Contains(4100u) == true,
+                "accepted late item records its creator as holder of a prior native projection");
             Assert(host.Database.Items.TryGetValue(4090, out var content) && content.ParentItemId == 4091 && content.Placement == ItemPlacementKind.Container,
                 "the contents wait for their crate");
             int Heard(int id) => leader.ReceivedAll.FindIndex(x => x is SpawnObjectMsg s && s.InstanceId == id);

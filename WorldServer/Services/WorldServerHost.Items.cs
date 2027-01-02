@@ -229,6 +229,33 @@ namespace SailwindCoop.WorldServer
             (peer.EvictedLiveItems ?? (peer.EvictedLiveItems = new HashSet<uint>())).Add(itemId);
         }
 
+        private void NoteCartProjection(WorldClientSession peer, uint id)
+        {
+            if (peer == null || id == 0u || !Database.Items.TryGetValue(id, out var item) ||
+                item == null || item.Placement == ItemPlacementKind.Tombstone) return;
+            var known = peer.CartProjectionItems ?? (peer.CartProjectionItems = new HashSet<uint>());
+            if (known.Contains(id)) return;
+            if (known.Count >= WorldDatabase.MaxStoredItemRecords)
+                known.RemoveWhere(k => !Database.Items.TryGetValue(k, out var row) ||
+                    row == null || row.Placement == ItemPlacementKind.Tombstone);
+            if (known.Count < WorldDatabase.MaxStoredItemRecords) known.Add(id);
+        }
+
+        // Match RelayRouter's successful, normal item delivery audience. The
+        // sender has the native copy already; all other recipients were sent
+        // that identity. Missing earlier copies do not expand the live route.
+        private void NoteCartProjectionInBubble(ActiveBubble bubble, WorldClientSession sender, uint id, bool stamped)
+        {
+            NoteCartProjection(sender, id);
+            foreach (uint netId in bubble.MemberNetIds)
+            {
+                if (netId == sender.NetId || !_sessionsByNetId.TryGetValue(netId, out var peer) ||
+                    !peer.Routing.IsPlaying || peer.Routing.BubbleId != bubble.BubbleId ||
+                    (stamped && peer.Routing.SupportsScopedItemStreams && peer.Routing.BubbleEpoch != bubble.BubbleEpoch)) continue;
+                NoteCartProjection(peer, id);
+            }
+        }
+
         // The client keeps a tombstone for every removal. If the row is still live, only an explicit
         // server restore can bring the item back to this peer.
         private void TrackEvictedLiveItem(WorldClientSession peer, INetMessage message)
@@ -237,6 +264,7 @@ namespace SailwindCoop.WorldServer
                 (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
                  peer.Stage != PeerJoinStage.LoadingBootstrap)) return;
             uint id = (uint)removal.InstanceId;
+            peer.CartProjectionItems?.Remove(id);
             peer.RestoredCartReplicas?.Remove(id);
             if (Database.Items.TryGetValue(id, out var item) && item != null && item.Placement != ItemPlacementKind.Tombstone)
                 MarkPeerEvictedLiveItem(peer, id);
@@ -257,6 +285,8 @@ namespace SailwindCoop.WorldServer
             {
                 peer.EvictedLiveItems?.Remove(itemId);
                 peer.RestoredCartReplicas?.Remove(itemId);
+                if (!Database.Items.TryGetValue(itemId, out var item) || item == null || item.Placement == ItemPlacementKind.Tombstone)
+                    peer.CartProjectionItems?.Remove(itemId);
             }
         }
 
@@ -393,8 +423,18 @@ namespace SailwindCoop.WorldServer
             {
                 if (!Database.AllowsPrefab(added.PrefabIndex) || PrefabAuthority.Hidden.Contains((uint)added.InstanceId)) return;
                 if (peer.ScopedJoinItems != null) peer.ScopedJoinItems.Add((uint)added.InstanceId);
+                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck ||
+                    peer.Stage == PeerJoinStage.LoadingBootstrap)
+                    NoteCartProjection(peer, (uint)added.InstanceId);
                 if (added.IsBaselineItem && added.IsSnapshot || PublicHandSnapshot.IsSnapshot(added))
                     ClearPeerEvictedLiveItem(peer, (uint)added.InstanceId);
+            }
+            if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck ||
+                peer.Stage == PeerJoinStage.LoadingBootstrap)
+            {
+                if (first is ItemStateMsg state && state.InstanceId > 0) NoteCartProjection(peer, (uint)state.InstanceId);
+                if (first is CarrierPlacementMsg carrier && carrier.Item != null && carrier.Item.InstanceId > 0)
+                    NoteCartProjection(peer, (uint)carrier.Item.InstanceId);
             }
             TrackEvictedLiveItem(peer, first);
             if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
@@ -1687,11 +1727,47 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A loose shore item can have been projected in a neighboring bubble or
+        // in a bootstrap cut before the cart deposit. Those copies are obsolete
+        // too. Only the owner receives cargo data; possible observers receive an
+        // id-only removal, children before parents. Keep unrelated islands out
+        // of this fanout unless the peer was actually sent the item before.
+        private void EvictPersonalCartCopies(ActiveBubble bubble, ItemRecord cartRoot)
+        {
+            if (cartRoot == null || cartRoot.CargoCarrierOwnerPlayerId == Guid.Empty) return;
+            var subtree = CargoCarrierOwnership.CollectSubtreeParentFirst(Database, cartRoot.ItemId);
+            // A catch-up queue overflow can disconnect the recipient.
+            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+            {
+                if (peer == null || CargoCarrierOwnership.IsVisibleTo(cartRoot, peer.PlayerId) ||
+                    (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
+                     peer.Stage != PeerJoinStage.LoadingBootstrap)) continue;
+                bool member = peer.Stage == PeerJoinStage.Playing && bubble.MemberNetIds.Contains(peer.NetId);
+                var known = peer.CartProjectionItems;
+                if (!member && (known == null || known.Count == 0)) continue;
+                for (int s = subtree.Count - 1; s >= 0; s--)
+                {
+                    uint id = subtree[s].ItemId;
+                    // Outside the existing live bubble route, each removed
+                    // identity needs its own delivery witness. Seeing a root
+                    // isn't proof of a later-arriving child. The immutable
+                    // join cut likewise isn't a live witness after removal.
+                    if (!member && known?.Contains(id) != true) continue;
+                    SendItemMessageToPeer(peer, new DespawnObjectMsg
+                    {
+                        Kind = (byte)NetObjKind.Item,
+                        InstanceId = unchecked((int)id),
+                    }, null);
+                    if (!_sessionsById.ContainsKey(peer.SessionId)) break;
+                }
+            }
+        }
+
         private void RelayPersonalCartBubbleUpdate(ActiveBubble bubble, WorldClientSession sender, ItemRecord cartRoot,
             MsgType msgType, ArraySegment<byte> payload, DeliveryMethod method)
         {
             byte channel = PeerExt.ChannelFor(msgType);
-            var subtree = CargoCarrierOwnership.CollectSubtreeParentFirst(Database, cartRoot.ItemId);
+            EvictPersonalCartCopies(bubble, cartRoot);
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
                 if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out var peer) ||
@@ -1710,17 +1786,6 @@ namespace SailwindCoop.WorldServer
                     {
                         var fanout = new WorldFanout(_transport, msgType, payload);
                         fanout.Send(peer.SessionId, channel, method);
-                    }
-                }
-                else
-                {
-                    for (int s = subtree.Count - 1; s >= 0; s--)
-                    {
-                        SendItemMessageToPeer(peer, new DespawnObjectMsg
-                        {
-                            Kind = (byte)NetObjKind.Item,
-                            InstanceId = unchecked((int)subtree[s].ItemId),
-                        }, null);
                     }
                 }
             }

@@ -110,6 +110,10 @@ namespace SailwindCoop.WorldServer
         internal uint ScopedCoveredRevision;
         // Only identities delivered in this join may receive detached item deltas.
         internal HashSet<uint> ScopedJoinItems;
+        // Current session's delivered projection identities; a native cache can
+        // outlive its original bubble. Only used when revoking private cart copies.
+        // No persistence, messages or event history.
+        internal HashSet<uint> CartProjectionItems;
         // Live items evicted from this peer via DespawnObjectMsg (admin move / vessel storage)
         // that require an explicit baseline restore push when they re-enter this peer's scope.
         internal HashSet<uint> EvictedLiveItems;

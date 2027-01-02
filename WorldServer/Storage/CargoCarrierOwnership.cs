@@ -39,25 +39,32 @@ namespace SailwindCoop.WorldServer
                 !db.Items.TryGetValue(rootItemId, out ItemRecord root) ||
                 root == null || root.Placement == ItemPlacementKind.Tombstone)
                 return result;
+            // Index once. A single cart can hold a container with more than 64
+            // descendants; the walk must describe the entire stored tree, not
+            // a prefix that a caller might mistake for the complete contents.
+            var byParent = new Dictionary<uint, List<ItemRecord>>();
+            foreach (var candidate in db.Items.Values)
+            {
+                if (candidate == null || candidate.ParentItemId == 0u ||
+                    candidate.Placement == ItemPlacementKind.Tombstone) continue;
+                if (!byParent.TryGetValue(candidate.ParentItemId, out var children))
+                    byParent.Add(candidate.ParentItemId, children = new List<ItemRecord>());
+                children.Add(candidate);
+            }
+
             var seen = new HashSet<uint> { root.ItemId };
             var queue = new Queue<KeyValuePair<ItemRecord, int>>();
             queue.Enqueue(new KeyValuePair<ItemRecord, int>(root, 0));
-            while (queue.Count > 0 && result.Count < 64)
+            while (queue.Count > 0)
             {
                 var cur = queue.Dequeue();
                 result.Add(cur.Key);
-                if (cur.Value >= 8) continue;
-                List<ItemRecord> children = null;
-                foreach (var candidate in db.Items.Values)
-                {
-                    if (candidate != null && candidate.ParentItemId == cur.Key.ItemId &&
-                        candidate.Placement != ItemPlacementKind.Tombstone && seen.Add(candidate.ItemId))
-                        (children ?? (children = new List<ItemRecord>())).Add(candidate);
-                }
-                if (children == null) continue;
+                // Match ResolveCartRoot's bounded ancestry and tolerate cycles.
+                if (cur.Value >= 8 || !byParent.TryGetValue(cur.Key.ItemId, out var children)) continue;
                 children.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
                 for (int i = 0; i < children.Count; i++)
-                    queue.Enqueue(new KeyValuePair<ItemRecord, int>(children[i], cur.Value + 1));
+                    if (seen.Add(children[i].ItemId))
+                        queue.Enqueue(new KeyValuePair<ItemRecord, int>(children[i], cur.Value + 1));
             }
             return result;
         }

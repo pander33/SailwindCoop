@@ -767,6 +767,15 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // A manifest delivers item identities independently of the optional
+        // mission-ownership rows and ordinary live spawn stream.
+        private void NoteCartManifestProjection(WorldClientSession sess, VesselManifestDto manifest)
+        {
+            if (sess == null || manifest?.DeckItems == null) return;
+            foreach (var item in manifest.DeckItems)
+                if (item != null) NoteCartProjection(sess, item.ItemId);
+        }
+
         private void SendManifestItemOwnerships(WorldClientSession sess, bool enqueueIfLoading, VesselManifestDto manifest,
             byte channel = PeerExt.InteractiveChannel)
         {
@@ -778,6 +787,7 @@ namespace SailwindCoop.WorldServer
                     !Database.Items.TryGetValue(dm.ItemId, out ItemRecord item) || item == null ||
                     item.Placement == ItemPlacementKind.Tombstone)
                     continue;
+                NoteCartProjection(sess, item.ItemId);
                 // Deck manifests are deliberately compact and carry no sold
                 // flag. Supply the exact baseline when that default is false.
                 if (!item.IsSold && item.Placement == ItemPlacementKind.VesselDeck &&
@@ -882,6 +892,10 @@ namespace SailwindCoop.WorldServer
                         ReviveEvictedVesselItemsForPeer(sess, chunk[c].VesselId);
                     if (includeMissionOwnership)
                         SendManifestItemOwnerships(sess, enqueueIfLoading, chunk[c]);
+                    else
+                        // A wave refresh may contain a new deck ID even when
+                        // companion ownership messages deliberately stay quiet.
+                        NoteCartManifestProjection(sess, chunk[c]);
                 }
 
                 if (enqueueIfLoading)

@@ -254,6 +254,24 @@ internal static partial class Program
             ItemRevision = 1u,
         };
         host.Database.Items[nestedChild.ItemId] = nestedChild;
+        // A wide tree (many modest-sized containers) is valid cargo. Every
+        // live child must be revoked/restored, not just the first 64 rows.
+        var nestedIds = new System.Collections.Generic.HashSet<uint> { nestedChild.ItemId, nestedParent.ItemId };
+        for (int branch = 0; branch < 8; branch++)
+        {
+            var box = MakeCrate(memberId);
+            box.Placement = ItemPlacementKind.Container;
+            box.ParentItemId = nestedParent.ItemId;
+            nestedIds.Add(box.ItemId);
+            for (int child = 0; child < 8; child++)
+            {
+                var content = nestedChild.Clone();
+                content.ItemId = host.Database.AllocateItemId();
+                content.ParentItemId = box.ItemId;
+                host.Database.Items.Add(content.ItemId, content);
+                nestedIds.Add(content.ItemId);
+            }
+        }
         transport.Sent.Clear();
         SendModWireMsg(host, leaderSid, new ItemStateMsg
         {
@@ -267,6 +285,11 @@ internal static partial class Program
             transport.Sent.Any(p => p.SessionId == observerSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedChild.ItemId) &&
             transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is DespawnObjectMsg d && d.InstanceId == (int)nestedChild.ItemId),
             "storing a crate with nested contents in personal cart evicts both crate and child on non-owners");
+        foreach (uint viewer in new[] { observerSid, leaderSid })
+            Assert(nestedIds.SetEquals(transport.Sent.Where(p => p.SessionId == viewer &&
+                p.Msg is DespawnObjectMsg d && nestedIds.Contains((uint)d.InstanceId))
+                .Select(p => (uint)((DespawnObjectMsg)p.Msg).InstanceId)),
+                "personal cart deposit revokes the complete wide tree");
         var fullExportWithNested = JoinBootstrapCodec.Decode(
             host.Database.BuildJoinBootstrapRaw(Guid.Empty, 1L, fullWorldExport: true));
         Assert(!fullExportWithNested.Items.Any(i => i.ItemId == nestedParent.ItemId || i.ItemId == nestedChild.ItemId),
@@ -296,6 +319,20 @@ internal static partial class Program
             sp.InstanceId == (int)nestedChild.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
         Assert(parentRestoreIdx >= 0 && childRestoreIdx > parentRestoreIdx,
             "owner cart withdrawal restores crate before its nested child on bubble leader");
+        AssertOrderedProjections(leaderSid, "member withdrawal restores every nested row parent first");
+        void AssertOrderedProjections(uint viewer, string description)
+        {
+            var seen = new System.Collections.Generic.HashSet<uint>();
+            foreach (var packet in transport.Sent)
+            {
+                if (packet.SessionId != viewer || !(packet.Msg is SpawnObjectMsg sp) ||
+                    !nestedIds.Contains((uint)sp.InstanceId) || !sp.IsBaselineItem || !sp.IsSnapshot) continue;
+                if (sp.CrateId != 0)
+                    Assert(seen.Contains((uint)sp.CrateId), description + ": parent missing");
+                seen.Add((uint)sp.InstanceId);
+            }
+            Assert(nestedIds.SetEquals(seen), description);
+        }
 
         // 6b2. ItemOperationRequest touching a foreign personal cart item is blocked.
         transport.Sent.Clear();
@@ -334,6 +371,7 @@ internal static partial class Program
             sp.InstanceId == (int)nestedChild.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
         Assert(lateParentIdx >= 0 && lateChildIdx > lateParentIdx,
             "late joiner receives parent crate before nested child via evicted revival when withdrawn from personal cart");
+        AssertOrderedProjections(lateSid, "late joiner revives the complete tree parent first");
 
         // 6c. TradeSaleMsg against personal cart: foreign public cart sale blocked, owner sale restores & authorizes leader despawn.
         var publicCartItem = MakeCrate(Guid.Empty, ItemAccessMode.Public);
