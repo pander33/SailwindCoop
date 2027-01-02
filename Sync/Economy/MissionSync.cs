@@ -1484,6 +1484,36 @@ namespace SailwindCoop.Sync
                     var save = shown.goodPrefab.GetComponent<SaveablePrefab>();
                     if (save != null && save.prefabIndex == accepted.GoodPrefabIndex) panel.SetActive(false);
                 }
+                if (PostalExpansionCompat.SyncEnabled)
+                {
+                    if (PostalExpansionCompat.GuestBoard)
+                    {
+                        PostalExpansionCompat.RefreshGuestBoard();
+                        return true;
+                    }
+                    if (_fPortBoardPage == null) return false;
+                    int postalPage = (int)_fPortBoardPage.GetValue(ui);
+                    bool postalWorldTab = ui.worldMissions;
+                    byte postalTab = PostalExpansionCompat.CurrentTab(postalWorldTab);
+                    if (!PostalExpansionCompat.TryBuildOwnBoardPage(port, postalWorldTab, postalPage,
+                        out var postalOffers, out int clampedPage, out int pages))
+                        return false;
+                    if (!personalReceipt)
+                    {
+                        bool StillOpenPostalBoard() => journalStillCurrent() && GameState.inPortMissionList &&
+                            ui != null && dude != null && port != null && ReferenceEquals(MissionListUI.instance, ui) &&
+                            ReferenceEquals(_fPortBoardDude.GetValue(ui), dude) && ReferenceEquals(dude.GetPort(), port) &&
+                            (bool)_fMissionUiActive.GetValue(ui) && (int)_fPortBoardPage.GetValue(ui) == postalPage &&
+                            ui.worldMissions == postalWorldTab && PostalExpansionCompat.CurrentTab(postalWorldTab) == postalTab;
+                        if (!SyncMissionButtons(ui, postalOffers, StillOpenPostalBoard)) return false;
+                        if (!StillOpenPostalBoard()) return false;
+                        PostalExpansionCompat.UpdateBoardPageMeta(ui, clampedPage, pages);
+                        postalPage = clampedPage;
+                        return StillOpenPostalBoard();
+                    }
+                    PostalExpansionCompat.ApplyOwnBoardPage(ui, postalOffers, clampedPage, pages);
+                    return true;
+                }
                 if (_fPortBoardPage == null || _mPortPageCount == null || _mPortPageText == null)
                 {
                     if (!personalReceipt) return false;

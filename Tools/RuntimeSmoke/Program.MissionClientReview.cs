@@ -58,6 +58,24 @@ internal static partial class Program
                 "a verified atomic office receipt skips the native office debit but still applies native destination demand");
             Assert(Calls(Find("MissionSync", "TryRequestCanonicalMissionAccept"), "get_SupportsAtomicMissionOffice"),
                 "only a negotiated server can receive the atomic office intent");
+            var canonicalAccept = Find("MissionSync", "TryRequestCanonicalMissionAccept");
+            var beginFreight = Find("MissionSync", "BeginFreight");
+            var canPrepare = Find("MissionSync", "CanPrepareFreightRoute");
+            Assert(Calls(canonicalAccept, "CanPrepareFreightRoute") && Calls(beginFreight, "CanPrepareFreightRoute") &&
+                Calls(canPrepare, "IsSpecialMail") &&
+                !canonicalAccept.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "PostalExpansionCompat" && mr.Name == "get_SyncEnabled") &&
+                !beginFreight.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "PostalExpansionCompat" && mr.Name == "get_SyncEnabled"),
+                "ordinary cargo and ordinary mail stay on canonical/bound freight when Postal Expansion is enabled; only special mail is excluded");
+            var guestBoard = Find("PostalExpansionCompat", "get_GuestBoard");
+            var beforeDropOff = Find("PostalExpansionCompat", "BeforeDropOff");
+            var beforeLetter = Find("PostalExpansionCompat", "BeforeLetterDelivery");
+            var isSpecialMail = Find("PostalExpansionCompat", "IsSpecialMail");
+            Assert(Calls(guestBoard, "IsLeaderInSameCrew") &&
+                Calls(beforeDropOff, "get_PostalSessionActive") && Calls(beforeLetter, "get_PostalSessionActive") &&
+                Calls(isSpecialMail, "IsUnclassifiedPostalMailPrefab"),
+                "foreign-crew bubble members keep their own Postal board while letter drop-offs still reach server refusal and broken reflection shields mail prefabs");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
             var quietBoard = Find("MissionPatches", "SyncMissionButtons");
             var repaint = Find("MarketSync", "PaintOffices");
@@ -68,6 +86,8 @@ internal static partial class Program
                 "an authoritative changed office repaints the currently open board quietly after applying its goods");
             Assert(board.ReturnType.MetadataType == MetadataType.Boolean && Calls(board, "GetPort") &&
                 Calls(board, "DisplayMissions") && Calls(board, "GetMissions") && Calls(board, quietBoard.Name) &&
+                Calls(board, "TryBuildOwnBoardPage") && Calls(board, "UpdateBoardPageMeta") &&
+                Calls(board, "ApplyOwnBoardPage") && Calls(board, "RefreshGuestBoard") &&
                 Calls(Find("MissionPatches", "SyncPersonalMissionButtons"), quietBoard.Name) &&
                 !Calls(quietBoard, "DisplayMissions") && !Calls(quietBoard, "ResetPage") &&
                 projection.Body.Instructions[Index(projection, "RefreshOpenPortBoard") - 2].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1,
@@ -81,6 +101,12 @@ internal static partial class Program
             Assert(!Changed(new[] { 1, 0, 3 }, new[] { 1, 0, 3 }) &&
                 Changed(new[] { 1, 0, 3 }, new[] { 0, 0, 3 }) && Changed(null, new[] { 1 }),
                 "repaint only refreshes when visible office contents differ, not on equal replacement arrays");
+            var unclassifiedMail = asm.GetType("SailwindCoop.Sync.PostalExpansionCompat", true)
+                .GetMethod("IsUnclassifiedPostalMailPrefab", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            bool MailPrefab(int prefab) => (bool)unclassifiedMail.Invoke(null, new object[] { prefab });
+            Assert(MailPrefab(221) && MailPrefab(238) && MailPrefab(239) &&
+                !MailPrefab(0) && !MailPrefab(26) && !MailPrefab(55),
+                "unclassified Postal Expansion fallback guards mail prefabs without blocking ordinary cargo");
         });
     }
 }

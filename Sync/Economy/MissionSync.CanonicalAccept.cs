@@ -51,7 +51,7 @@ namespace SailwindCoop.Sync
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (!SessionGateway.IsDedicatedPlaying || ded?.SupportsCanonicalMissionAcceptV1 != true) return false;
-            bool eligible = BoundFreightAvailable && !PostalExpansionCompat.SyncEnabled && CanPrepareFreightRoute(mission);
+            bool eligible = BoundFreightAvailable && CanPrepareFreightRoute(mission);
             // An uncertain canonical request must never be resubmitted through the old native path
             // merely because a route was disabled while its acknowledgement was in flight.
             if (!eligible && !_canonical.HasOpen) return false;

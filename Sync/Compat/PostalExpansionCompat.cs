@@ -29,7 +29,7 @@ namespace SailwindCoop.Sync
         private static string _version = "";
 
         private static Type _tabType, _kindType;
-        private static MethodInfo _available, _currentTab, _draw;
+        private static MethodInfo _available, _currentTab, _draw, _updateHighlights;
         private static MethodInfo _isLetter, _isExpress, _isUrgent, _markUrgent, _isGolden, _markGolden;
         private static MethodInfo _expressPrefab, _letterPrefab, _goodJoining;
         private static MethodInfo _regTryGet, _anonTryGet, _letterTryGet, _letterDelivered, _isOpen;
@@ -102,6 +102,7 @@ namespace SailwindCoop.Sync
                 _currentTab = M(ui, "GetCurrentTab", typeof(MissionListUI));
                 // Optional: 1.1.9 shields the page it draws from other mods' DisplayMissions patches.
                 _draw = AccessTools.Method(ui, "Draw", new[] { typeof(MissionListUI), typeof(Mission[]) });
+                _updateHighlights = AccessTools.Method(ui, "UpdateMissionHighlights", new[] { typeof(MissionListUI) });
                 _isLetter = M(mail, "IsRegisteredLetter", typeof(SaveablePrefab));
                 _isExpress = M(mail, "IsExpressMail", typeof(SaveablePrefab));
                 _expressPrefab = M(T(asm, "PostalExpansion.PostalExpressMail"), "get_Prefab");
@@ -146,7 +147,8 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
+            SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion) &&
+            MissionSync.Instance?.IsLeaderInSameCrew() == true;
         internal static bool PostalSessionActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedPlaying) &&
             SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
@@ -305,7 +307,9 @@ namespace SailwindCoop.Sync
         internal static void OnLeaderReplaced()
         {
             Reset();
-            RefreshGuestBoard();
+            if (GuestBoard) RefreshGuestBoard();
+            else if (SyncEnabled && GameState.inPortMissionList && MissionListUI.instance != null)
+                RefreshOwnBoard(MissionListUI.instance);
         }
 
         // A newer request replaces an unanswered one: its answer predates the change.
@@ -332,7 +336,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var mission = __instance.GetAssignedMission();
-                if (GuestBoard && mission?.destinationPort != null)
+                if (PostalSessionActive && mission?.destinationPort != null)
                     sync.RequestDeliver(__instance.GetComponent<ShipItem>(), mission.destinationPort.portIndex, postalDropOff: true);
             }
             catch (Exception error) { Report(error); }
@@ -344,7 +348,7 @@ namespace SailwindCoop.Sync
             if (MissionPatches.RefuseNativeCreditMission()) return false;
             var sync = MissionSync.Instance;
             if (sync?.IsConnectedClient != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
-            if (!GuestBoard) return false;
+            if (!PostalSessionActive) return false;
 
             try
             {
@@ -499,9 +503,18 @@ namespace SailwindCoop.Sync
         /// <summary>Mail with its own reward and deadline rules. Only a game that runs the mod can settle it.</summary>
         internal static bool IsSpecialMail(Mission mission)
         {
+            if (!IsInstalled || mission == null) return false;
+            if (!SyncEnabled)
+            {
+                var sp = mission.goodPrefab != null ? mission.goodPrefab.GetComponent<SaveablePrefab>() : null;
+                return sp != null && IsUnclassifiedPostalMailPrefab(sp.prefabIndex);
+            }
             Describe(mission, out byte kind, out _);
             return kind != KindNone;
         }
+
+        internal static bool IsUnclassifiedPostalMailPrefab(int prefabIndex) =>
+            prefabIndex == 221 || prefabIndex == 238 || prefabIndex == 239;
 
         /// <summary>Give a parcel created here the look and kind of its mission, as the mod does when the game itself
         /// registers the good. Without it a letter stays plain mail and its addressee does not accept it.</summary>
@@ -610,6 +623,66 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[PostalCompat] Could not find a crewmate's offer: " + e.Message);
                 return null;
             }
+        }
+
+        internal static bool TryBuildOwnBoardPage(Port port, bool isWorld, int requestedPage,
+            out Mission[] missions, out int page, out int pages)
+        {
+            missions = null;
+            page = 0;
+            pages = 1;
+            if (!SyncEnabled || port == null) return false;
+            try
+            {
+                var offers = OwnOffers(port, CurrentTab(isWorld));
+                pages = PageCount(offers.Count);
+                page = Math.Max(0, Math.Min(Math.Max(0, requestedPage), pages - 1));
+                missions = PageOf(offers, page);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                missions = null;
+                return false;
+            }
+        }
+
+        internal static void ApplyOwnBoardPage(MissionListUI ui, Mission[] missions, int page, int pages)
+        {
+            if (!SyncEnabled || ui == null || missions == null) return;
+            try { ShowPage(ui, missions, page, pages); }
+            catch (Exception e) { Report(e); }
+        }
+
+        internal static void UpdateBoardPageMeta(MissionListUI ui, int page, int pages)
+        {
+            if (!SyncEnabled || ui == null) return;
+            try
+            {
+                var board = Traverse.Create(ui);
+                board.Field("currentPage").SetValue(page);
+                board.Field("currentPageCount").SetValue(pages);
+                var label = board.Field("pageCountText").GetValue<TextMesh>();
+                if (label != null) label.text = (page + 1) + " / " + pages;
+                _updateHighlights?.Invoke(null, new object[] { ui });
+            }
+            catch (Exception e) { Report(e); }
+        }
+
+        private static void RefreshOwnBoard(MissionListUI ui)
+        {
+            if (!SyncEnabled || ui == null || !GameState.inPortMissionList) return;
+            try
+            {
+                var board = Traverse.Create(ui);
+                var port = board.Field("currentPortDude").GetValue<PortDude>()?.GetPort();
+                if (port == null) return;
+                int current = board.Field("currentPage").GetValue<int>();
+                if (TryBuildOwnBoardPage(port, ui.worldMissions, current, out var missions, out int page, out int pages))
+                    ApplyOwnBoardPage(ui, missions, page, pages);
+            }
+            catch (Exception e) { Report(e); }
         }
 
         /// <summary>Refresh the visible host page after a guest takes an offer.</summary>

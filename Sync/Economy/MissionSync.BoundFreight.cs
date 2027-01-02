@@ -169,7 +169,7 @@ namespace SailwindCoop.Sync
         private void BeginFreight(Mission mission)
         {
             if (_journalCrew == Guid.Empty || Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != _journalCrew ||
-                PostalExpansionCompat.SyncEnabled || mission.goodCount < 1 || mission.goodCount > 256 ||
+                mission.goodCount < 1 || mission.goodCount > 256 ||
                 FreightProjectionPending || !CanPrepareFreightRoute(mission)) return;
             _nativeFreight.Begin(mission, _journalCrew);
         }
