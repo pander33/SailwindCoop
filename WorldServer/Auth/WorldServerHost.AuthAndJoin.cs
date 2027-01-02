@@ -1786,16 +1786,7 @@ namespace SailwindCoop.WorldServer
                 {
                     WorldClientSession s = peers[pi];
                     if (s == null || s.SessionId == session.SessionId) continue;
-                    if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
-                    {
-                        NoteCartManifestProjection(s, restoredNotice.Manifest);
-                        _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, restoredNotice);
-                    }
-                    else if (s.Stage == PeerJoinStage.LoadingBootstrap)
-                    {
-                        NoteCartManifestProjection(s, restoredNotice.Manifest);
-                        EnqueueCatchUp(s, PeerExt.InteractiveChannel, restoredNotice);
-                    }
+                    DeliverVesselLifecycle(s, restoredNotice);
                 }
                 PublishVesselLifecycleEvent("restored", rv);
             }

@@ -143,7 +143,7 @@ namespace SailwindCoop.WorldServer
             foreach (var s in _sessionsById.Values)
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
-                _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                DeliverVesselLifecycle(s, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
                     RequestId = s.SessionId == session.SessionId ? req.ClientRequestId : 0u,
@@ -767,6 +767,20 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private void DeliverVesselLifecycle(WorldClientSession peer, VesselLifecycleStateMsg notice,
+            byte channel = PeerExt.InteractiveChannel)
+        {
+            // An earlier ownership delta can overflow catch-up and invalidate a captured session.
+            if (!_sessionsById.TryGetValue(peer.SessionId, out var current) || !ReferenceEquals(current, peer)) return;
+            if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, notice);
+            else if (peer.Stage != PeerJoinStage.LoadingBootstrap || !EnqueueCatchUp(peer, channel, notice))
+                return;
+
+            if (notice.Manifest?.DeckItems?.Length > 0)
+                NoteCartManifestProjection(peer, notice.Manifest);
+        }
+
         // A manifest delivers item identities independently of the optional
         // mission-ownership rows and ordinary live spawn stream.
         private void NoteCartManifestProjection(WorldClientSession sess, VesselManifestDto manifest)
@@ -787,7 +801,6 @@ namespace SailwindCoop.WorldServer
                     !Database.Items.TryGetValue(dm.ItemId, out ItemRecord item) || item == null ||
                     item.Placement == ItemPlacementKind.Tombstone)
                     continue;
-                NoteCartProjection(sess, item.ItemId);
                 // Deck manifests are deliberately compact and carry no sold
                 // flag. Supply the exact baseline when that default is false.
                 if (!item.IsSold && item.Placement == ItemPlacementKind.VesselDeck &&
@@ -799,9 +812,12 @@ namespace SailwindCoop.WorldServer
                     sess.ScopedJoinItems?.Add(item.ItemId);
                     ClearPeerEvictedLiveItem(sess, item.ItemId);
                     if (enqueueIfLoading)
-                        EnqueueCatchUp(sess, channel, snapshot);
+                    {
+                        if (!EnqueueCatchUp(sess, channel, snapshot)) return;
+                    }
                     else
                         _transport.SendToPeer(sess.SessionId, channel, DeliveryMethod.ReliableOrdered, snapshot);
+                    NoteCartProjection(sess, item.ItemId);
                 }
                 if (LegacyMissionCargoFence.ProjectSlot(Database, item) < 0)
                     continue;
@@ -892,16 +908,17 @@ namespace SailwindCoop.WorldServer
                         ReviveEvictedVesselItemsForPeer(sess, chunk[c].VesselId);
                     if (includeMissionOwnership)
                         SendManifestItemOwnerships(sess, enqueueIfLoading, chunk[c]);
-                    else
-                        // A wave refresh may contain a new deck ID even when
-                        // companion ownership messages deliberately stay quiet.
-                        NoteCartManifestProjection(sess, chunk[c]);
                 }
 
                 if (enqueueIfLoading)
-                    EnqueueCatchUp(sess, PeerExt.InteractiveChannel, msg);
+                {
+                    if (!EnqueueCatchUp(sess, PeerExt.InteractiveChannel, msg)) return false;
+                }
                 else
                     _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                // Wave refreshes can deliver new IDs even without ownership messages.
+                for (int c = 0; c < chunk.Count; c++)
+                    NoteCartManifestProjection(sess, chunk[c]);
                 anySent = true;
                 firstChunk = false;
             }
@@ -923,10 +940,7 @@ namespace SailwindCoop.WorldServer
             foreach (WorldClientSession peer in new List<WorldClientSession>(_sessionsById.Values))
             {
                 if (peer.SessionId == bootstrapSessionId) continue;
-                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
-                    _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
-                else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
-                    EnqueueCatchUp(peer, PeerExt.InteractiveChannel, notice);
+                DeliverVesselLifecycle(peer, notice);
             }
         }
 

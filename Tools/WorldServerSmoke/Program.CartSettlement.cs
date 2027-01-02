@@ -105,6 +105,106 @@ internal static partial class Program
             "one credit without a rollback");
     }
 
+    private static void TestLifecycleCartProjectionRoutes(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "cart-lifecycle", Port = 0, ShareMods = false,
+            UseRealStarterWorld = false, CatchUpMaxPendingDeltas = 64 };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        var db = host.Database;
+        var dock = new Vector3(-43635, 3, -44085);
+        WorldClientSession Join(uint sid, bool loading = false, Action waiting = null)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = db.GetOrCreatePlayer(id.PlayerId, "Observer " + sid, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = dock + new Vector3(3100, 0, 0);
+            player.HasCompletedInitialSpawn = true;
+            AuthenticateModClient(host, wire, sid, id, player.Name, null, out bool rejected,
+                beforeCatchUpAck: waiting, finishScopedBootstrap: loading ? (Action)(() => { }) : null);
+            Assert(!rejected, "lifecycle observer admitted");
+            return host.Sessions.ById[sid];
+        }
+        ItemRecord Deck(VesselRecord vessel)
+        {
+            var item = new ItemRecord { ItemId = db.AllocateItemId(), PrefabIndex = 53, ItemRevision = 1,
+                Placement = ItemPlacementKind.VesselDeck, VesselId = vessel.VesselId, LocalRot = Quaternion.identity,
+                IsSold = true, Health = 100, Amount = 1 };
+            db.Items.Add(item.ItemId, item);
+            return item;
+        }
+        bool Knows(WorldClientSession peer, ItemRecord item) => peer.CartProjectionItems?.Contains(item.ItemId) == true;
+        bool Carries(INetMessage msg, ItemRecord item) => msg is VesselLifecycleStateMsg m &&
+            m.Manifest?.DeckItems?.Any(d => d.ItemId == item.ItemId) == true;
+        VesselLifecycleStateMsg Direct(WorldClientSession peer, ItemRecord item) =>
+            (VesselLifecycleStateMsg)wire.Sent.Single(p => p.SessionId == peer.SessionId &&
+                p.Channel == PeerExt.InteractiveChannel && p.Method == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+                Carries(p.Msg, item)).Msg;
+        bool Queued(WorldClientSession peer, ItemRecord item) => peer.CatchUpQueue.Any(p =>
+            p.Key == PeerExt.InteractiveChannel && Carries(p.Value, item));
+
+        var buyer = Join(80);
+        var overflow = Join(81, loading: true);
+        var loading = Join(82, loading: true);
+        host.OnPeerConnected(83, "203.0.113.83:5000");
+        var pending = host.Sessions.ById[83];
+        Join(84, waiting: () =>
+        {
+            var waiting = host.Sessions.ById[84];
+            var vessel = db.AddStarterVessel(10, dock);
+            var restored = Deck(vessel);
+            while (overflow.CatchUpQueue.Count < 64)
+                overflow.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(PeerExt.InteractiveChannel, new ItemStateMsg()));
+            typeof(WorldServerHost).GetMethod("NotifyAdminVessel", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(host, new object[] { vessel, new List<uint> { restored.ItemId }, "restore", -1 });
+            Assert(Direct(buyer, restored).ErrorReason == "restored" && Direct(waiting, restored).ErrorReason == "restored" &&
+                Queued(loading, restored), "admin restore reaches live, pre-ACK and loading peers");
+            Assert(Knows(buyer, restored) && Knows(waiting, restored) && Knows(loading, restored),
+                "restore without ownership records all actual recipients");
+            Assert(!host.Sessions.ById.ContainsKey(overflow.SessionId) && !Knows(overflow, restored) &&
+                !Knows(pending, restored), "no projection on overflow or before bootstrap");
+
+            var starter = Deck(vessel);
+            typeof(WorldServerHost).GetMethod("BroadcastStarterVesselSpawn", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(host, new object[] { vessel, buyer.SessionId });
+            Assert(Direct(waiting, starter).ErrorReason == VesselLifecycleStateMsg.InitialStarterSpawn &&
+                Knows(waiting, starter) && Queued(loading, starter) && Knows(loading, starter) &&
+                !Knows(buyer, starter) && !wire.Sent.Any(p => p.SessionId == buyer.SessionId && Carries(p.Msg, starter)),
+                "starter skips the bootstrap recipient");
+
+            // Seed a real purchase between commit and publication. Stock clones have empty decks.
+            ItemRecord purchase = null;
+            using var seed = host.Events.Subscribe<SailwindCoop.Server.Contracts.EconomyOpCommittedEvent>(e =>
+            {
+                if (db.TryGetVesselByBoatIndex(e.TargetBoatIndex, out var clone)) purchase = Deck(clone);
+            });
+            host.Economy.ResolveActiveWallet(db.Players[buyer.PlayerId], out _)[3] = 5000;
+            SendModWireMsg(host, buyer.SessionId, new VesselPurchaseOrHouseRequestMsg
+                { SceneIndex = 20, SpawnPos = dock, SpawnRot = Quaternion.identity, ClientRequestId = 701 });
+            Assert(purchase != null && Direct(buyer, purchase).RequestId == 701 && Direct(waiting, purchase).RequestId == 0 &&
+                Knows(buyer, purchase) && Knows(waiting, purchase) && !Queued(loading, purchase) && !Knows(loading, purchase),
+                "purchase preserves the buyer request and excludes loading peers");
+
+            var dead = Deck(vessel);
+            var snapshot = host.BuildVesselManifestExternal(vessel);
+            dead.Placement = ItemPlacementKind.Tombstone;
+            host.PublishItemUpdateExternal(new VesselLifecycleStateMsg { Manifest = snapshot });
+            Assert(!Knows(buyer, dead) && !Knows(loading, dead), "obsolete manifest cannot prove a tombstone");
+        });
+
+        using var scoped = new CartWorld(root, "cart-lifecycle-scoped");
+        ScopedBegin(scoped.Host, scoped.Host.Config, scoped.Wire, 90, scoped.At);
+        var slow = scoped.Host.Sessions.ById[90];
+        slow.ScopedQueueBytes = ScopedAuthorityWire.MaxQueuedBytes;
+        var row = scoped.Add();
+        var notice = new VesselLifecycleStateMsg { Manifest = new VesselManifestDto { VesselId = Guid.NewGuid(),
+            BoatIndex = 10, PrefabIndex = 10, DeckItems = new[] { new ItemManifestDto { ItemId = row.ItemId, PrefabIndex = 29 } } } };
+        scoped.Host.PublishItemUpdateExternal(notice);
+        scoped.Host.PublishItemUpdateExternal(notice);
+        Assert(slow.ScopedResnapshotSent && !Queued(slow, row) && !Knows(slow, row),
+            "rejected queue writes before and after resnapshot do not count as delivery");
+    }
+
     private static void TestManagedDepositEvictsManifestCopies(string root)
     {
         var cfg = new ServerConfig { WorldId = "cart-paid-eviction", Port = 0, ShareMods = false,
@@ -136,12 +236,25 @@ internal static partial class Program
         var owner = Join(70, 0);
         var near = Join(71, 100);
         var former = Join(72, 0);
-        var unseen = Join(73, 3100);
-        var childOnly = Join(74, 3100);
         host.Tick(host.ClockMs + 500);
         var item = new ItemRecord { ItemId = db.AllocateItemId(), PrefabIndex = 53, LocalPos = at, LastConfirmedPos = at,
             LocalRot = Quaternion.identity, IsSold = true, Health = 100, Amount = 1, ItemRevision = 1 };
         db.Items.Add(item.ItemId, item);
+        // The linked hull's lifecycle was the former observer's only copy.
+        // By checkout time the item has been unloaded on shore.
+        var hull = db.AddStarterVessel(10, at);
+        item.Placement = ItemPlacementKind.VesselDeck;
+        item.VesselId = hull.VesselId;
+        host.PublishItemUpdateExternal(new VesselLifecycleStateMsg
+        {
+            Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone, ErrorReason = "admin-moorings",
+            BoatIndex = hull.BoatIndex, VesselId = hull.VesselId, Manifest = host.BuildVesselManifestExternal(hull)
+        });
+        Assert(former.CartProjectionItems?.Contains(item.ItemId) == true, "admin-moorings recorded before departure");
+        item.Placement = ItemPlacementKind.WorldShore;
+        item.VesselId = Guid.Empty;
+        var unseen = Join(73, 3100);
+        var childOnly = Join(74, 3100);
         var boot = Join(75, -1600);
         var loading = Join(76, 100, loading: true);
         var overflow = Join(77, 100, loading: true);
@@ -155,7 +268,6 @@ internal static partial class Program
             Assert((bool)send.Invoke(host, new object[] { peer, false, 0u, 0, 0, new List<VesselManifestDto> { manifest },
                 null, null, 1000L, false, null }) && ids.All(id => peer.CartProjectionItems.Contains(id)), "prewarm recorded");
         }
-        Manifest(former, item.ItemId);
         Assert(former.Routing.BubbleId == owner.Routing.BubbleId, "manifest peer initially in bubble");
         former.Routing.RealPos = at + new Vector3(3100, 0, 0);
         long now = host.CurrentLogicMsExternal();
@@ -211,8 +323,9 @@ internal static partial class Program
         Manifest(former, item.ItemId, child.ItemId);
         Manifest(childOnly, child.ItemId);
         wire.Sent.Clear();
-        typeof(WorldServerHost).GetMethod("PublishManagedCarrierPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
+        void PublishReceipt() => typeof(WorldServerHost).GetMethod("PublishManagedCarrierPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
             .Invoke(host, new object[] { receipt, owner, true });
+        PublishReceipt();
         Assert(Removed(72).SequenceEqual(new[] { (int)child.ItemId, (int)item.ItemId }) &&
             Removed(74).SequenceEqual(new[] { (int)child.ItemId }), "children first, independent delivery witnesses");
         db.Items.Remove(child.ItemId);
@@ -223,6 +336,7 @@ internal static partial class Program
             placement.Item.HolderNetId == owner.NetId) && !wire.Sent.Any(p => p.Msg is DespawnObjectMsg), "hand keeps radius delivery");
         wire.Sent.Clear();
         SendModWireMsg(host, 70, status);
+        PublishReceipt();
         Assert(!wire.Sent.Any(p => p.Msg is DespawnObjectMsg || p.Msg is CarrierPlacementMsg), "stale status has no projection");
     }
 }

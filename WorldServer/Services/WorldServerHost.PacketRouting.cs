@@ -1487,31 +1487,32 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void EnqueueCatchUp(WorldClientSession session, byte channel, INetMessage msg)
+        private bool EnqueueCatchUp(WorldClientSession session, byte channel, INetMessage msg)
         {
             if (RequiresScopedAuthorityV1)
             {
-                if (session.ScopedResnapshotSent) return;
+                if (session.ScopedResnapshotSent) return false;
                 int bytes = Protocol.WriteShared(msg).Length;
                 if (!ScopedAuthorityWire.WithinMailbox(session.CatchUpQueue.Count,
                     session.ScopedQueueBytes, bytes, Config.CatchUpMaxPendingDeltas))
                 {
                     RequestScopedResnapshot(session, "catchup-queue");
-                    return;
+                    return false;
                 }
                 session.ScopedQueueBytes += bytes;
             }
             else if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
             {
                 // A spawn and its ownership can enqueue back to back on the same captured session.
-                if (!_sessionsById.TryGetValue(session.SessionId, out var current) || !ReferenceEquals(current, session)) return;
+                if (!_sessionsById.TryGetValue(session.SessionId, out var current) || !ReferenceEquals(current, session)) return false;
                 DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Catch-up queue overflow.");
                 OnPeerDisconnected(session.SessionId, "catchup-overflow");
-                return;
+                return false;
             }
             session.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(channel, msg));
             if (session.CatchUpQueue.Count == 1)
                 session.CatchUpBacklogStartedTimestamp = Stopwatch.GetTimestamp();
+            return true;
         }
 
     }

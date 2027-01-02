@@ -180,6 +180,11 @@ namespace SailwindCoop.WorldServer
             // Catch-up overflow can disconnect a peer during enumeration.
             foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
             {
+                if (message is VesselLifecycleStateMsg notice)
+                {
+                    DeliverVesselLifecycle(peer, notice);
+                    continue;
+                }
                 TrackEvictedLiveItem(peer, message);
                 if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
                     _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, message);

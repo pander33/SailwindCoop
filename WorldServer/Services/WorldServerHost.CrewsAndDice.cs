@@ -275,6 +275,7 @@ namespace SailwindCoop.WorldServer
                     Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
                     PhasesWindAndInertia = Array.Empty<float>(),
                 });
+                NoteCartManifestProjection(session, cloneManifest);
             }
             // Route the incoming player into the target bubble for prewarming.
             // Keep the durable anchor untouched until an actual deck frame arrives.

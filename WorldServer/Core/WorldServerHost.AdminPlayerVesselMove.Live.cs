@@ -290,7 +290,7 @@ namespace SailwindCoop.WorldServer
                 msg.Manifest=BuildVesselManifest(manifestVessel);
             }
             SendManifestItemOwnerships(s,enqueueIfLoading:false,msg.Manifest);
-            _transport.SendToPeer(s.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,msg);
+            DeliverVesselLifecycle(s,msg);
         }
 
         // Only a participant's own physical relocation is fenced. A precommit

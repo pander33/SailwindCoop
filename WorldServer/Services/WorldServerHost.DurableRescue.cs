@@ -226,8 +226,7 @@ namespace SailwindCoop.WorldServer
                     BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId, RealPos = vessel.RealPos,
                     Rot = vessel.Rot, OwnerCrewId = vessel.OwnerCrewId, Manifest = manifest,
                 };
-                if (loading) EnqueueCatchUp(peer, channel, notice);
-                else _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, notice);
+                DeliverVesselLifecycle(peer, notice, channel);
             }
         }
     }
