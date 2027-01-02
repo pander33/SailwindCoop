@@ -181,6 +181,18 @@ namespace SailwindCoop.Sync
             _poses?.Remove(actor);
         }
 
+        internal bool WouldAccept(uint actor, uint request, bool pose)
+        {
+            if (request == 0) return true;
+            uint previous;
+            if (_actions.TryGetValue(actor, out previous))
+            {
+                int delta = unchecked((int)(request - previous));
+                if (delta < 0 || (!pose && delta == 0)) return false;
+            }
+            return true;
+        }
+
         internal bool Accept(uint actor, uint request, bool pose)
         {
             if (request == 0) return true; // manifest and older domain requests have no local prediction.

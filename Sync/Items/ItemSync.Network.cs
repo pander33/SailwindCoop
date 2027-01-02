@@ -448,7 +448,7 @@ namespace SailwindCoop.Sync
             ApplyAcceptedItemRequest(msg, fromPeer, actor);
         }
 
-        private void ApplyAcceptedItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer, uint actor, bool replayOrdered = false, ItemEntry exactEntry = null)
+        private void ApplyAcceptedItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer, uint actor, bool replayOrdered = false, ItemEntry exactEntry = null, bool drainingDeferred = false)
         {
             // Ready-ping (InstanceId == 0): a client finished loading and asks for the full item set so
             // it can match/remap its own copies to host ids. Reply with a SpawnObject for every item.
@@ -523,6 +523,25 @@ namespace SailwindCoop.Sync
                 return;
 
             bool continuous = pose || msg.Action == ItemAction.AltHeld;
+            if (!replayOrdered && !e.Requests.WouldAccept(actor, msg.RequestId, continuous))
+            {
+                if (pose) ReceiveHistoricalHeldPose(e, msg, actor);
+                return;
+            }
+            bool isCargoCompanion = !replayOrdered && _pendingCargoRequests.TryGetValue(e.InstanceId, out var waitingCargoCheck) &&
+                waitingCargoCheck.Actor == actor && (continuous || msg.Action == ItemAction.Pickup || msg.Action == ItemAction.Drop);
+            bool isCrateDropCompanion = !replayOrdered && msg.Action == ItemAction.Drop &&
+                _pendingCrateRequests.TryGetValue(e.InstanceId, out var crateWaitCheck) && crateWaitCheck.Actor == actor;
+
+            DeckDropScope validatedDropScope = default;
+            bool hasValidatedDropScope = false;
+            if (!isCargoCompanion && !isCrateDropCompanion)
+            {
+                if (!PrepareAcceptedItemRequest(e, msg, fromPeer, actor, replayOrdered, drainingDeferred,
+                        out hasValidatedDropScope, out validatedDropScope))
+                    return;
+            }
+
             if (!replayOrdered && (pose ? !e.Requests.AcceptPose(actor, msg.RequestId, msg.Tick) :
                 !e.Requests.Accept(actor, msg.RequestId, continuous)))
             {
@@ -572,8 +591,6 @@ namespace SailwindCoop.Sync
                 FindPendingDynamic(e) != null);
             if (!pose && !preservePendingRelease) CancelPendingDynamic(e.Item);
             if (!continuous && !(msg.Action == ItemAction.State && e.HolderNetId == actor)) ClearClientHeldPose(e);
-            if (!continuous && msg.Action != ItemAction.Crate && msg.RequestId != 0)
-            { e.AckRequester = actor; e.AckRequest = msg.RequestId; }
             if (consume)
             {
                 // The client ate/consumed the item. The eater's PlayerNeeds is personal and already
@@ -583,6 +600,7 @@ namespace SailwindCoop.Sync
                 if (ce != null && ce.Item != null)
                 {
                     var item = ce.Item;
+                    _deferredAcceptedRequests.RemoveForItem(ce.InstanceId);
                     WakeSupportedItems(item);
                     _localHeld.Remove(item);
                     _authoredIdentity.Remove(item);
@@ -617,11 +635,18 @@ namespace SailwindCoop.Sync
                 {
                     rrod.health = msg.Health;
                     InvokeRodUpdateHook(rrod);
+                    StageAcceptedAckCorrelation(rodEntry, actor, msg.RequestId, allowCorrelation: true, out var rodAck);
                     if (TryBuildAcceptedItemState(rodEntry, out var rodState, out _))
                     {
+                        ApplyAcceptedReplyCorrelation(rodState, in rodAck);
                         ZeroInactiveStateVelocity(rodEntry, rodState);
                         RecordHostSentPose(rodEntry, rodState, clearDeferredFar: true);
                         SessionGateway.Send(rodState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+                    else
+                    {
+                        RestoreAcceptedAckCorrelation(rodEntry, in rodAck);
+                        EnqueueDeferredAppliedReply(rodEntry, msg, actor, attachedDrop: false, memberReleased: false, atHead: drainingDeferred);
                     }
                     Remember("in rod-hook #" + rodEntry.Index + " health=" + msg.Health + " actor=" + actor);
                 }
@@ -637,9 +662,11 @@ namespace SailwindCoop.Sync
                 var ne = HostLookup(msg.InstanceId, msg.PrefabIndex);
                 if (ne != null && ne.Item != null)
                 {
+                    StageAcceptedAckCorrelation(ne, actor, msg.RequestId, allowCorrelation: true, out var nailAck);
                     ne.Item.nailed = msg.Nailed;
                     if (msg.Nailed) ne.WasActive = false;
                     var nailState = BuildState(ne, _clock.ServerTick);
+                    ApplyAcceptedReplyCorrelation(nailState, in nailAck);
                     ZeroInactiveStateVelocity(ne, nailState);
                     RecordHostSentPose(ne, nailState, clearDeferredFar: true);
                     if (!msg.Nailed)
@@ -699,10 +726,17 @@ namespace SailwindCoop.Sync
                     // frames (InsertItem coroutine sets currentCrateId); the periodic RefreshItems then
                     // broadcasts them as SpawnObject WITH their CrateId — so we deliberately don't force a
                     // refresh here, which would send them before they're marked as crate contents.
+                    StageAcceptedAckCorrelation(ce, actor, msg.RequestId, allowCorrelation: true, out var unsealAck);
                     if (ce != null && TryBuildAcceptedItemState(ce, out var unsealState, out _))
                     {
+                        ApplyAcceptedReplyCorrelation(unsealState, in unsealAck);
                         RecordHostSentPose(ce, unsealState, clearDeferredFar: true);
                         SessionGateway.Send(unsealState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+                    else if (ce != null)
+                    {
+                        RestoreAcceptedAckCorrelation(ce, in unsealAck);
+                        EnqueueDeferredAppliedReply(ce, msg, actor, attachedDrop: false, memberReleased: false, atHead: drainingDeferred);
                     }
                     Remember("in unseal crate #" + (ce != null ? ce.Index.ToString() : "?") + " actor=" + actor);
                 }
@@ -723,6 +757,7 @@ namespace SailwindCoop.Sync
                             if (other != ie && other.HolderNetId == actor && other.InventorySlot == msg.InventorySlot)
                                 return;
                     }
+                    StageAcceptedAckCorrelation(ie, actor, msg.RequestId, allowCorrelation: true, out var invAck);
                     ie.InventorySlot = msg.InventorySlot;
                     if (SessionGateway.IsDedicatedPlaying)
                         ie.Revision = Math.Max(ie.Revision, GetTrackedRevision(ie.InstanceId));
@@ -749,6 +784,7 @@ namespace SailwindCoop.Sync
                     }
 
                     var invState = BuildState(ie, _clock.ServerTick);
+                    ApplyAcceptedReplyCorrelation(invState, in invAck);
                     invState.InventorySlot = ie.InventorySlot;
                     RecordHostSentPose(ie, invState, clearDeferredFar: true);
                     ie.WasActive = false;
@@ -775,7 +811,9 @@ namespace SailwindCoop.Sync
                     PulseBroom(e.Item);
                     SessionGateway.RelayBubble(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
+                StageAcceptedAckCorrelation(e, actor, msg.RequestId, allowCorrelation: msg.Action == ItemAction.AltActivate, out var altAck);
                 var afterAction = BuildState(e, _clock.ServerTick);
+                ApplyAcceptedReplyCorrelation(afterAction, in altAck);
                 // AltActivate carries the acknowledgement of a pending request; AltHeld is a stream.
                 SessionGateway.Send(afterAction, msg.Action == ItemAction.AltActivate
                     ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
@@ -794,6 +832,10 @@ namespace SailwindCoop.Sync
                     // A replay aimed at a different hook must not move or
                     // detach the real occupant of its already-confirmed socket.
                     var unchanged = BuildState(e, _clock.ServerTick);
+                    if (ReferenceEquals(e.LastSemantic, unchanged))
+                        unchanged = AcceptedRequestAckPolicy.CloneStateForRefusal(unchanged);
+                    unchanged.Requester = actor;
+                    unchanged.RequestId = msg.RequestId;
                     unchanged.Attached = true;
                     SessionGateway.Send(unchanged, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     Remember("reject lamp-hook #" + e.Index + " already has a different native socket, actor=" + actor);
@@ -807,7 +849,12 @@ namespace SailwindCoop.Sync
                     if (exactHook && (!LegacyHookFrame(hook, out hookFrame, out hookBoat) ||
                         BlocksNativeLampLegacyItem(InstanceIdOf(hook))))
                     {
-                        SessionGateway.Send(BuildState(e, _clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        var refused = BuildState(e, _clock.ServerTick);
+                        if (ReferenceEquals(e.LastSemantic, refused))
+                            refused = AcceptedRequestAckPolicy.CloneStateForRefusal(refused);
+                        refused.Requester = actor;
+                        refused.RequestId = msg.RequestId;
+                        SessionGateway.Send(refused, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         return;
                     }
                     e.InventorySlot = -1;
@@ -850,6 +897,7 @@ namespace SailwindCoop.Sync
                     // Old peers can still request a native click for a tool
                     // that the installed HHM patch takes into its own holder.
                     if (!hung && HooksHangMoreCompat.IsAttached(e.Item)) return;
+                    StageAcceptedAckCorrelation(e, actor, msg.RequestId, allowCorrelation: true, out var lampAck);
                     if (!hung)
                     {
                         // An occupied or failed socket must not unset the real
@@ -862,6 +910,7 @@ namespace SailwindCoop.Sync
                         EnterFreeDynamic(e.Item, releaseFrame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
                         e.WasActive = false;
                         var freeState = BuildState(e, _clock.ServerTick);
+                        ApplyAcceptedReplyCorrelation(freeState, in lampAck);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
@@ -889,6 +938,7 @@ namespace SailwindCoop.Sync
                     }
                     catch { }
                     var hookState = BuildState(e, _clock.ServerTick);
+                    ApplyAcceptedReplyCorrelation(hookState, in lampAck);
                     hookState.HolderNetId = 0;
                     hookState.Attached = true;
                     RecordHostSentPose(e, hookState, clearDeferredFar: true);
@@ -900,6 +950,7 @@ namespace SailwindCoop.Sync
                 {
                     if (e.Item != null)
                     {
+                        StageAcceptedAckCorrelation(e, actor, msg.RequestId, allowCorrelation: true, out var missingHookAck);
                         e.InventorySlot = -1;
                         SetHolder(e, 0);
                         _localHeld.Remove(e.Item);
@@ -910,6 +961,7 @@ namespace SailwindCoop.Sync
                         EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook missing #" + e.Index);
                         e.WasActive = false;
                         var freeState = BuildState(e, _clock.ServerTick);
+                        ApplyAcceptedReplyCorrelation(freeState, in missingHookAck);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
@@ -1031,6 +1083,8 @@ namespace SailwindCoop.Sync
                 ItemComponents.Apply(e.Item, msg.Details);
             else if (freshHolderState)
                 TryApplyWorldContentScrollPresentation(e, msg.Details, freshHolderState);
+            bool preDropWasActive = e.WasActive;
+            bool scheduledLostRoute = false;
             if (msg.Action == ItemAction.Pickup)
                 EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
             else if (msg.Action == ItemAction.Drop)
@@ -1039,43 +1093,36 @@ namespace SailwindCoop.Sync
                     EnterAttachedStatic(e.Item, msg.Frame, "host place #" + e.Index);
                 else if (PendingDeckPlacementWitness.NeedsDelayedRelease(delayedContainerDrop, looseBoatDrop,
                     !looseBoatDrop || DropProjectionReady(e.Item, msg.Frame, msg.BoatIndex)))
-                    ScheduleFreeDynamic(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
-                        "host delayed drop #" + e.Index, preDropPlacementObservation);
+                {
+                    bool scheduled = ScheduleFreeDynamic(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
+                        "host delayed drop #" + e.Index, preDropPlacementObservation,
+                        hasValidatedDropScope ? (DeckDropScope?)validatedDropScope : null);
+                    scheduledLostRoute = !scheduled && msg.Frame == CoordFrame.Boat &&
+                        !InCrate(e.Item) && !ItemComponents.InStove(e.Item);
+                }
                 else
                     EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index, msg.BoatIndex);
                 // Keep BuildState from reading a hand-to-drop history spike; WasActive is re-armed
                 // below after RecordHostSentPose for dynamic drops.
                 e.WasActive = false;
             }
-            if (!TryBuildAcceptedItemState(e, out var state, out bool pendingRelease)) return;
+            StageAcceptedAckCorrelation(e, actor, msg.RequestId, allowCorrelation: !continuous,
+                out var finalAck, previousWasActiveOverride: preDropWasActive);
+            if (scheduledLostRoute || !TryBuildAcceptedItemState(e, out var state, out bool pendingRelease))
+            {
+                RestoreAcceptedAckCorrelation(e, in finalAck);
+                if (!scheduledLostRoute && !continuous && msg.RequestId != 0)
+                    EnqueueDeferredAppliedReply(e, msg, actor, attachedDrop, memberReleased, atHead: drainingDeferred);
+                return;
+            }
+            ApplyAcceptedReplyCorrelation(state, in finalAck);
             if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
                 state.PoseTick = msg.Tick;
             // On drop, BuildState's velocity is derived from the position history and spikes because the
             // transform just teleported to the drop point — use the client's real rigidbody velocity
             // instead, or the dropped item would be flung off the ship on every receiver.
             if (msg.Action == ItemAction.Drop && !pendingRelease)
-            {
-                Vector3 dropVel = msg.Vel;
-                if (msg.Frame == CoordFrame.Boat && state.Frame == CoordFrame.World)
-                {
-                    Transform srcBoat = BoatLocator.FindByIndex(msg.BoatIndex);
-                    if (srcBoat != null) dropVel = srcBoat.TransformDirection(dropVel);
-                }
-                else if (msg.Frame == CoordFrame.World && state.Frame == CoordFrame.Boat)
-                {
-                    Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
-                    if (dstBoat != null) dropVel = dstBoat.InverseTransformDirection(dropVel);
-                }
-                else if (msg.Frame == CoordFrame.Boat && state.Frame == CoordFrame.Boat &&
-                         msg.BoatIndex != state.BoatIndex)
-                {
-                    Transform srcBoat = BoatLocator.FindByIndex(msg.BoatIndex);
-                    Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
-                    if (srcBoat != null && dstBoat != null)
-                        dropVel = dstBoat.InverseTransformDirection(srcBoat.TransformDirection(dropVel));
-                }
-                state.Vel = dropVel;
-            }
+                state.Vel = ConvertDropWireVelocity(state, msg.Frame, msg.BoatIndex, msg.Vel);
             // A held oar can go wet/dry without a position change. A lost transition
             // would otherwise leave the observer in the wrong state after the stream settles.
             bool reliableRelay = oarWaterChanged || !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable());
@@ -1537,6 +1584,7 @@ namespace SailwindCoop.Sync
             BetterStovesCompat.ForgetActor(actorNetId);
             DiscardCargoPreparationsForActor(actorNetId);
             ForgetCargoActor(actorNetId);
+            _deferredAcceptedRequests.RemoveForActor(actorNetId);
             _crateRequestScratch.Clear();
             foreach (var pair in _pendingCrateRequests)
                 if (pair.Value.Actor == actorNetId) _crateRequestScratch.Add(pair.Key);

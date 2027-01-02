@@ -357,6 +357,7 @@ internal static partial class Program
             Assert(Match(Scope(transfer:0),Scope(transfer:0)) && !Match(Scope(transfer:0),valid), "legacy same scope vs newly negotiated lease");
         }));
         TestRetiredDropProjection();
+        TestAcceptedRequestAckLifecycle();
     }
 
     private struct RetiredDropQueueResult
@@ -723,6 +724,316 @@ internal static partial class Program
             Assert(Calls("PendingBoatDrop").Contains("IsBoatDropEntry") &&
                 Calls("BlocksPendingBoatDropPublication").Contains("IsBoatDropEntry"),
                 "PendingBoatDrop and BlocksPendingBoatDropPublication stay accurate until resolved");
+        }));
+    }
+
+    private static void TestAcceptedRequestAckLifecycle()
+    {
+        const BindingFlags stat = BindingFlags.Static | BindingFlags.NonPublic;
+        const BindingFlags ins = BindingFlags.Instance | BindingFlags.NonPublic;
+        Test("TestAcceptedRequestAckLifecycle: preparation, single execution, correlation restore, deferred queue and Cecil wiring", () => WithRuntimeAssembly(plugin =>
+        {
+            var policyType = plugin.GetType("SailwindCoop.Sync.AcceptedRequestAckPolicy", true);
+            var prepInputType = plugin.GetType("SailwindCoop.Sync.AcceptedRequestPrepInput", true);
+            var routeType = plugin.GetType("SailwindCoop.Sync.AcceptedRequestRouteKey", true);
+            var queueGeneric = plugin.GetType("SailwindCoop.Sync.DeferredAcceptedRequestQueue`3", true);
+            var queueType = queueGeneric.MakeGenericType(typeof(object), typeof(object), typeof(object));
+            var orderType = plugin.GetType("SailwindCoop.Sync.ItemRequestOrder", true);
+            var actionType = plugin.GetType("SailwindCoop.Net.ItemAction", true);
+            var frameType = plugin.GetType("SailwindCoop.Net.CoordFrame", true);
+            var reqMsgType = plugin.GetType("SailwindCoop.Net.ItemRequestMsg", true);
+            var stateMsgType = plugin.GetType("SailwindCoop.Net.ItemStateMsg", true);
+            var vec3Type = reqMsgType.GetField("Pos").FieldType;
+
+            var requiresReply = policyType.GetMethod("RequiresReply", stat);
+            var decidePrep = policyType.GetMethod("DecidePreparation", stat);
+            var shouldAdvance = policyType.GetMethod("ShouldAdvanceCorrelation", stat);
+            var stageCorr = policyType.GetMethod("StageCorrelation", stat);
+            var restoreCorr = policyType.GetMethod("RestoreCorrelation", stat);
+            var applyReplyCorr = policyType.GetMethod("ApplyReplyCorrelation", stat);
+            var cloneReq = policyType.GetMethod("CloneRequest", stat);
+            var cloneState = policyType.GetMethod("CloneStateForRefusal", stat);
+
+            var prepCtor = prepInputType.GetConstructors(ins).Single();
+            var routeCtor = routeType.GetConstructors(ins).Single();
+
+            bool NeedsReply(string actionName) =>
+                (bool)requiresReply.Invoke(null, new object[] { Enum.Parse(actionType, actionName) });
+
+            string Prep(
+                bool reqReply = true,
+                bool validRoute = true,
+                bool existingOrder = false,
+                bool preservePending = false,
+                bool blocksPub = false,
+                bool needsBoatScope = false,
+                bool validBoatScope = true,
+                bool transientBoat = false,
+                bool canConfirm = true)
+            {
+                var input = prepCtor.Invoke(new object[]
+                {
+                    reqReply, validRoute, existingOrder, preservePending, blocksPub,
+                    needsBoatScope, validBoatScope, transientBoat, canConfirm
+                });
+                return decidePrep.Invoke(null, new object[] { input }).ToString();
+            }
+
+            // 1. Action reply classification.
+            Assert(!NeedsReply("Pose") && !NeedsReply("AltHeld") && !NeedsReply("Cargo") &&
+                !NeedsReply("Crate") && !NeedsReply("Consume"),
+                "continuous, cargo/crate queues and consume stay on their dedicated paths");
+            Assert(NeedsReply("Drop") && NeedsReply("Pickup") && NeedsReply("State") &&
+                NeedsReply("RodHook") && NeedsReply("Unseal") && NeedsReply("Nail") &&
+                NeedsReply("Inventory") && NeedsReply("AltActivate") && NeedsReply("LampHook"),
+                "discrete reply-requiring actions participate in ACK preparation");
+
+            // 2. Preparation decisions before Requests.Accept and before mutation.
+            Assert(Prep(reqReply: false, validRoute: false) == "ExecuteNow",
+                "non-reply paths bypass preparation guard");
+            Assert(Prep(validRoute: false) == "DropWithoutReply",
+                "missing leader route forbids mutation, pending drop creation, and false ACK");
+            Assert(Prep(existingOrder: true) == "DeferBeforeApply",
+                "existing deferred entry for (actor, item) keeps strict per-(actor, item) FIFO order");
+            Assert(Prep(preservePending: true, blocksPub: true) == "DeferBeforeApply",
+                "State/RodHook/Unseal over blocked pending boat drop (scalar-only, pending restore, retired route) defers before Accept/mutation");
+            Assert(Prep(preservePending: true, blocksPub: false) == "ExecuteNow",
+                "State/RodHook/Unseal with publishable pending boat drop executes immediately");
+            Assert(Prep(needsBoatScope: true, validBoatScope: true) == "ExecuteNow",
+                "free boat drop with valid DeckDropScope (even if geometry missing under valid lease) executes immediately");
+            Assert(Prep(needsBoatScope: true, validBoatScope: false, transientBoat: true) == "DeferBeforeApply",
+                "free boat drop with transient route obstacle on simulated boat defers without creating lost-scope pending drop");
+            Assert(Prep(needsBoatScope: true, validBoatScope: false, transientBoat: false, canConfirm: true) == "RefuseConfirmedState",
+                "free boat drop with non-transient lost boat route sends correlated refusal when confirmed state exists");
+            Assert(Prep(needsBoatScope: true, validBoatScope: false, transientBoat: false, canConfirm: false) == "DropWithoutReply",
+                "never send stale pose just to ACK when confirmed state cannot be built");
+
+            // 3. Correlation staging, restoration on TryBuildAcceptedItemState == false, and zero background leak.
+            Assert((bool)shouldAdvance.Invoke(null, new object[] { 2u, 10u, 2u, 11u }) &&
+                (bool)shouldAdvance.Invoke(null, new object[] { 2u, 10u, 2u, 10u }) &&
+                !(bool)shouldAdvance.Invoke(null, new object[] { 2u, 10u, 2u, 9u }) &&
+                (bool)shouldAdvance.Invoke(null, new object[] { 2u, 10u, 3u, 1u }) &&
+                !(bool)shouldAdvance.Invoke(null, new object[] { 2u, 10u, 2u, 0u }),
+                "monotonic per-actor correlation advancement");
+
+            object[] stageArgs = { 2u, 10u, true, 5u, 42u, true, null };
+            stageCorr.Invoke(null, stageArgs);
+            Assert((uint)stageArgs[0] == 5u && (uint)stageArgs[1] == 42u,
+                "staging updates local correlation for build");
+            var snap = stageArgs[6];
+            // Simulate Drop setting WasActive = false then TryBuildAcceptedItemState returning false.
+            object[] restoreArgs = { stageArgs[0], stageArgs[1], false, snap };
+            restoreCorr.Invoke(null, restoreArgs);
+            Assert((uint)restoreArgs[0] == 2u && (uint)restoreArgs[1] == 10u && (bool)restoreArgs[2],
+                "failed TryBuildAcceptedItemState restores prior AckRequester, AckRequest, AND WasActive so new ACK never leaks into background stream");
+
+            var outState = Activator.CreateInstance(stateMsgType);
+            stateMsgType.GetField("Requester").SetValue(outState, 2u);
+            stateMsgType.GetField("RequestId").SetValue(outState, 10u);
+            var refusalClone = cloneState.Invoke(null, new object[] { outState });
+            stateMsgType.GetField("Requester").SetValue(refusalClone, 5u);
+            stateMsgType.GetField("RequestId").SetValue(refusalClone, 42u);
+            Assert((uint)stateMsgType.GetField("Requester").GetValue(outState) == 2u &&
+                (uint)stateMsgType.GetField("RequestId").GetValue(outState) == 10u &&
+                (uint)stateMsgType.GetField("Requester").GetValue(refusalClone) == 5u &&
+                (uint)stateMsgType.GetField("RequestId").GetValue(refusalClone) == 42u,
+                "correlated refusal clone never mutates cached LastSemantic correlation");
+
+            applyReplyCorr.Invoke(null, new object[] { outState, snap });
+            Assert((uint)stateMsgType.GetField("Requester").GetValue(outState) == 5u &&
+                (uint)stateMsgType.GetField("RequestId").GetValue(outState) == 42u,
+                "successful reply stamps exact correlation onto outgoing state");
+
+            // 4. Immutable request cloning (Details.Vittles & Extras isolated from caller mutations).
+            var origReq = Activator.CreateInstance(reqMsgType);
+            reqMsgType.GetField("Action").SetValue(origReq, Enum.Parse(actionType, "RodHook"));
+            reqMsgType.GetField("InstanceId").SetValue(origReq, 700);
+            reqMsgType.GetField("RequestId").SetValue(origReq, 19u);
+            var origDetails = reqMsgType.GetField("Details").GetValue(origReq);
+            origDetails.GetType().GetField("Vittles", ins).SetValue(origDetails, new byte[] { 1, 2, 3 });
+            reqMsgType.GetField("Extras").SetValue(origReq, new float[] { 0.5f });
+            var clonedReq = cloneReq.Invoke(null, new object[] { origReq });
+            ((byte[])origDetails.GetType().GetField("Vittles", ins).GetValue(origDetails))[0] = 99;
+            ((float[])reqMsgType.GetField("Extras").GetValue(origReq))[0] = 9.5f;
+            var clonedDetails = reqMsgType.GetField("Details").GetValue(clonedReq);
+            Assert(((byte[])clonedDetails.GetType().GetField("Vittles", ins).GetValue(clonedDetails))[0] == 1 &&
+                ((float[])reqMsgType.GetField("Extras").GetValue(clonedReq))[0] == 0.5f,
+                "deferred request stores immutable deep copy");
+
+            // 5. ItemRequestOrder.WouldAccept + companion replayOrdered behavior.
+            var order = Activator.CreateInstance(orderType);
+            var wouldAccept = orderType.GetMethod("WouldAccept", ins);
+            var accept = orderType.GetMethod("Accept", ins);
+            Assert((bool)wouldAccept.Invoke(order, new object[] { 5u, 10u, false }) &&
+                (bool)wouldAccept.Invoke(order, new object[] { 5u, 10u, false }),
+                "WouldAccept checks without advancing gate (safe for deferred retries)");
+            Assert((bool)accept.Invoke(order, new object[] { 5u, 10u, false }),
+                "first Accept advances gate once");
+            Assert(!(bool)wouldAccept.Invoke(order, new object[] { 5u, 10u, false }) &&
+                !(bool)accept.Invoke(order, new object[] { 5u, 10u, false }),
+                "duplicate request rejected unless replayOrdered companion bypasses re-advance");
+
+            // 6. DeferredAcceptedRequestQueue: dedup, FIFO, replayOrdered, AppliedReply-at-head, bounds, route/epoch/despawn/actor cleanup.
+            object Route(ulong w, uint b, uint e, uint l) => routeCtor.Invoke(new object[] { w, b, e, l });
+            var route1 = Route(1, 10, 2, 7);
+            var routeEpoch2 = Route(1, 10, 3, 8);
+            var queue = Activator.CreateInstance(queueType, ins, null, new object[] { 128, 8 }, null);
+            var enqBefore = queueType.GetMethod("TryEnqueueBeforeApply", ins);
+            var enqApplied = queueType.GetMethod("TryEnqueueAppliedReply", ins);
+            var dequeueHead = queueType.GetMethod("TryDequeueHeadForDrain", ins);
+            var requeueHead = queueType.GetMethod("RequeueAtHead", ins);
+            var removeMismatched = queueType.GetMethod("RemoveMismatchedRoutes", ins);
+            var removeItem = queueType.GetMethod("RemoveForItem", ins);
+            var removeActor = queueType.GetMethod("RemoveForActor", ins);
+            var countProp = queueType.GetProperty("Count", ins);
+
+            object MakeReq(string act, int id, uint reqId)
+            {
+                var r = Activator.CreateInstance(reqMsgType);
+                reqMsgType.GetField("Action").SetValue(r, Enum.Parse(actionType, act));
+                reqMsgType.GetField("InstanceId").SetValue(r, id);
+                reqMsgType.GetField("PrefabIndex").SetValue(r, 42);
+                reqMsgType.GetField("RequestId").SetValue(r, reqId);
+                return r;
+            }
+            var entryObj = new object();
+            var itemObj = new object();
+            var peerObj = new object();
+
+            // Enqueue crate companion Drop (replayOrdered: true) and subsequent Unseal (replayOrdered: false).
+            Assert(enqBefore.Invoke(queue, new object[] { 5u, 100, 42, MakeReq("Drop", 100, 11u), true, route1, entryObj, itemObj, peerObj, 10f }).ToString() == "Enqueued",
+                "companion drop enqueued");
+            Assert(enqBefore.Invoke(queue, new object[] { 5u, 100, 42, MakeReq("Drop", 100, 11u), true, route1, entryObj, itemObj, peerObj, 10.1f }).ToString() == "Duplicate",
+                "duplicate (actor, item, requestId) deduplicated");
+            Assert(enqBefore.Invoke(queue, new object[] { 5u, 100, 42, MakeReq("Unseal", 100, 12u), false, route1, entryObj, itemObj, peerObj, 10.2f }).ToString() == "Enqueued",
+                "second request for same (actor, item) queued behind first");
+            Assert(enqBefore.Invoke(queue, new object[] { 6u, 100, 42, MakeReq("RodHook", 100, 21u), false, route1, entryObj, itemObj, peerObj, 10.3f }).ToString() == "Enqueued",
+                "different actor queues independently");
+
+            var actorItemKeyType = plugin.GetType("SailwindCoop.Sync.AcceptedRequestActorItemKey", true);
+            var actorItemKeyCtor = actorItemKeyType.GetConstructors(ins).Single();
+            var blockedSetType = typeof(HashSet<>).MakeGenericType(actorItemKeyType);
+            var blocked = Activator.CreateInstance(blockedSetType);
+            var blockedAdd = blockedSetType.GetMethod("Add");
+            var blockedClear = blockedSetType.GetMethod("Clear");
+            object[] deqArgs = { blocked, null };
+            Assert((bool)dequeueHead.Invoke(queue, deqArgs), "dequeue head");
+            var head1 = deqArgs[1];
+            Assert((uint)head1.GetType().GetField("RequestId", ins).GetValue(head1) == 11u &&
+                (bool)head1.GetType().GetField("ReplayOrdered", ins).GetValue(head1),
+                "head preserves FIFO order and replayOrdered=true for already-accepted companion");
+
+            // Simulate head1 applied once, then TryBuildAcceptedItemState failed -> AppliedReply queued at HEAD ahead of req 12.
+            object zeroVec = Activator.CreateInstance(vec3Type);
+            object boatFrame = Enum.Parse(frameType, "Boat");
+            Assert(enqApplied.Invoke(queue, new object[] { 5u, 100, 42, 11u, Enum.Parse(actionType, "Drop"), route1, entryObj, itemObj, 1000L, boatFrame, (ushort)10001, zeroVec, false, true, 10.5f, true }).ToString() == "Enqueued",
+                "post-apply reply stored without re-execution");
+            // When actor 5 is blocked, actor 6 still drains while req 12 stays behind applied reply 11.
+            blockedAdd.Invoke(blocked, new object[] { actorItemKeyCtor.Invoke(new object[] { 5u, 100 }) });
+            deqArgs = new object[] { blocked, null };
+            Assert((bool)dequeueHead.Invoke(queue, deqArgs) &&
+                (uint)deqArgs[1].GetType().GetField("Actor", ins).GetValue(deqArgs[1]) == 6u,
+                "blocked (actor 5, item 100) does not stall independent actor 6");
+            blockedClear.Invoke(blocked, null);
+            deqArgs = new object[] { blocked, null };
+            Assert((bool)dequeueHead.Invoke(queue, deqArgs), "dequeue actor 5 head again");
+            var appliedHead = deqArgs[1];
+            Assert((uint)appliedHead.GetType().GetField("RequestId", ins).GetValue(appliedHead) == 11u &&
+                appliedHead.GetType().GetField("Kind", ins).GetValue(appliedHead).ToString() == "AppliedReply",
+                "AppliedReply stays ahead of req 12 so req 11 replies once without re-applying before req 12 runs");
+            // After appliedHead completes, req 12 drains next.
+            deqArgs = new object[] { blocked, null };
+            Assert((bool)dequeueHead.Invoke(queue, deqArgs) &&
+                (uint)deqArgs[1].GetType().GetField("RequestId", ins).GetValue(deqArgs[1]) == 12u &&
+                !(bool)deqArgs[1].GetType().GetField("ReplayOrdered", ins).GetValue(deqArgs[1]),
+                "req 12 drains next with replayOrdered=false");
+            Assert((int)countProp.GetValue(queue) == 0, "queue drained cleanly");
+
+            // Bounds test: per-(actor, item) cap = 8.
+            for (uint r = 1; r <= 8; r++)
+                Assert(enqBefore.Invoke(queue, new object[] { 5u, 200, 42, MakeReq("State", 200, r), false, route1, entryObj, itemObj, peerObj, 20f }).ToString() == "Enqueued",
+                    "within per-(actor,item) bound");
+            Assert(enqBefore.Invoke(queue, new object[] { 5u, 200, 42, MakeReq("State", 200, 9u), false, route1, entryObj, itemObj, peerObj, 20f }).ToString() == "Overflow",
+                "overflow beyond per-(actor,item) cap");
+
+            // Despawn / actor / epoch cleanup.
+            Assert(enqBefore.Invoke(queue, new object[] { 7u, 201, 42, MakeReq("Unseal", 201, 1u), false, route1, entryObj, itemObj, peerObj, 20f }).ToString() == "Enqueued", "seed item 201");
+            Assert(enqBefore.Invoke(queue, new object[] { 8u, 202, 42, MakeReq("RodHook", 202, 1u), false, route1, entryObj, itemObj, peerObj, 20f }).ToString() == "Enqueued", "seed item 202");
+            removeItem.Invoke(queue, new object[] { 200 });
+            Assert((int)countProp.GetValue(queue) == 2, "despawn removes only despawned item entries");
+            removeActor.Invoke(queue, new object[] { 7u });
+            Assert((int)countProp.GetValue(queue) == 1, "actor departure removes only that actor");
+            removeMismatched.Invoke(queue, new object[] { routeEpoch2 });
+            Assert((int)countProp.GetValue(queue) == 0, "epoch/writer change clears stale waits without false ACK from new leader");
+
+            // 7. Cecil IL verification of ItemSync wiring for #21.
+            using var dll = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.Types.Single(t => t.Name == "ItemSync");
+            List<string> Calls(string name) => sync.Methods.Single(m => m.Name == name).Body.Instructions
+                .Where(i => i.Operand is Mono.Cecil.MethodReference).Select(i => ((Mono.Cecil.MethodReference)i.Operand).Name).ToList();
+
+            var apply = Calls("ApplyAcceptedItemRequest");
+            Assert(apply.IndexOf("WouldAccept") >= 0 &&
+                apply.IndexOf("PrepareAcceptedItemRequest") > apply.IndexOf("WouldAccept") &&
+                apply.IndexOf("PrepareAcceptedItemRequest") < apply.LastIndexOf("Accept"),
+                "preparation runs before main Requests.Accept");
+            Assert(apply.Count(c => c == "StageAcceptedAckCorrelation") >= 6 &&
+                apply.Count(c => c == "RestoreAcceptedAckCorrelation") == 3 &&
+                apply.Count(c => c == "EnqueueDeferredAppliedReply") == 3,
+                "RodHook, Unseal, and Drop/State/Pickup all stage locally, restore on failure, and store reply-only deferred entries");
+            // Ensure ApplyAcceptedItemRequest no longer directly assigns AckRequester/AckRequest before execution.
+            var applyStores = sync.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest").Body.Instructions
+                .Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld && i.Operand is Mono.Cecil.FieldReference)
+                .Select(i => ((Mono.Cecil.FieldReference)i.Operand).Name).ToList();
+            Assert(!applyStores.Contains("AckRequester") && !applyStores.Contains("AckRequest"),
+                "ApplyAcceptedItemRequest never mutates AckRequester/AckRequest directly before preparation/dispatch");
+
+            var prep = Calls("EvaluateAcceptedRequestPreparation");
+            Assert(prep.Contains("RequiresReply") && prep.Contains("HasBlockingPendingBoatDrop") &&
+                prep.Contains("PreservePendingRelease") && prep.Contains("TryCaptureDropRoute") &&
+                prep.Contains("DecidePreparation"),
+                "preparation checks pending drop block, exact DeckDropScope, and pure policy");
+
+            var refuse = Calls("SendCorrelatedRefusalState");
+            Assert(refuse.IndexOf("BlocksPendingBoatDropPublication") >= 0 &&
+                refuse.IndexOf("BlocksPendingBoatDropPublication") < refuse.IndexOf("BuildState") &&
+                refuse.Contains("CloneStateForRefusal") && refuse.Contains("Send"),
+                "refusal checks BlocksPendingBoatDropPublication before building and never sends stale pose");
+
+            var dispatchApplied = Calls("TryDispatchDeferredAppliedReply");
+            Assert(dispatchApplied.Contains("StageAcceptedAckCorrelation") &&
+                dispatchApplied.Contains("TryBuildAcceptedItemState") &&
+                dispatchApplied.Contains("RestoreAcceptedAckCorrelation") &&
+                dispatchApplied.Contains("ApplyAcceptedReplyCorrelation") &&
+                dispatchApplied.Contains("RecordHostSentPose") &&
+                dispatchApplied.Contains("Send") &&
+                !dispatchApplied.Contains("InvokeRodUpdateHook") &&
+                !dispatchApplied.Contains("WithoutUiSound") &&
+                !dispatchApplied.Contains("ApplyScalarState") &&
+                !dispatchApplied.Contains("ApplyWirePose") &&
+                !dispatchApplied.Contains("ScheduleFreeDynamic") &&
+                !dispatchApplied.Contains("EnterFreeDynamic"),
+                "deferred applied reply dispatches one reliable state without ever re-executing the action");
+
+            var schedMethod = sync.Methods.Single(m => m.Name == "ScheduleFreeDynamic");
+            Assert(schedMethod.ReturnType.FullName == "System.Boolean" &&
+                schedMethod.Parameters.Any(p => p.Name == "validatedScope") &&
+                Calls("ScheduleFreeDynamic").Contains("Same"),
+                "ScheduleFreeDynamic validates passed DeckDropScope and forbids lost-scope boat pending drops");
+
+            Assert(Calls("DrainDeferredAcceptedRequests").Contains("RemoveMismatchedRoutes") &&
+                Calls("DrainDeferredAcceptedRequests").Contains("TryDispatchDeferredAppliedReply") &&
+                Calls("DrainDeferredAcceptedRequests").Contains("SendCorrelatedRefusalState") &&
+                Calls("DrainDeferredAcceptedRequests").Contains("ApplyAcceptedItemRequest"),
+                "drain handles route mismatch, applied-only reply, refusal, and before-apply replay");
+
+            Assert(Calls("Tick").Contains("DrainDeferredAcceptedRequests") &&
+                Calls("OnServerDeckFenceChanged").Contains("DrainDeferredAcceptedRequests") &&
+                Calls("OnBubbleAuthorityChanged").Contains("Clear") &&
+                Calls("OnDespawnObject").Contains("RemoveForItem") &&
+                Calls("DestroyClientEntry").Contains("RemoveForItem") &&
+                Calls("ClearRemoteActor").Contains("RemoveForActor"),
+                "all lifecycle boundaries drain or clear deferred waits cleanly");
         }));
     }
 }

@@ -677,6 +677,7 @@ namespace SailwindCoop.Sync
             {
                 // An admin move can revive the same ID before the next retry tick.
                 CancelPendingDynamicById(msg.InstanceId);
+                _deferredAcceptedRequests.RemoveForItem(msg.InstanceId);
                 _itemUses.Remove(msg.InstanceId);
                 _restoringItems.Remove(msg.InstanceId);
                 _givenItems.Remove(msg.InstanceId);
@@ -842,6 +843,7 @@ namespace SailwindCoop.Sync
             if (e.InHeldEntries) { e.InHeldEntries = false; RemoveHeldEntrySwapBack(e); }
             if (e.InInstrumentEntries) { e.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(e); }
             _byInstanceId.Remove(instanceId);
+            if (instanceId > 0) _deferredAcceptedRequests.RemoveForItem(instanceId);
             InvalidateLooseCache();
             if (instanceId > 0) ModApi.ModApiRuntime.NotifyItemDespawned((uint)instanceId);
             if (item != null)

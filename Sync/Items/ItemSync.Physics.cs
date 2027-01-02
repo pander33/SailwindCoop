@@ -1243,20 +1243,35 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void ScheduleFreeDynamic(ShipItem item, CoordFrame frame, ushort expectedBoat, Vector3 pos, Quaternion rot,
-            Vector3 vel, string reason, ulong preDropPlacementObservation)
+        private bool ScheduleFreeDynamic(ShipItem item, CoordFrame frame, ushort expectedBoat, Vector3 pos, Quaternion rot,
+            Vector3 vel, string reason, ulong preDropPlacementObservation, DeckDropScope? validatedScope = null)
         {
-            if (ItemComponents.InStove(item)) return;
-            if (EnterCrateContents(item, reason)) return;
+            if (ItemComponents.InStove(item)) return false;
+            if (EnterCrateContents(item, reason)) return false;
             LogItemTransition("before pending-free " + reason, item);
             if (item != null)
             {
                 CancelPendingDynamic(item);
                 if (frame == CoordFrame.World)
                     EnsureWorldParentState(item);
-                if (!_byItem.TryGetValue(item,out var identity) || !IsCurrentItemEntry(identity)) return;
+                if (!_byItem.TryGetValue(item,out var identity) || !IsCurrentItemEntry(identity)) return false;
                 ulong world = Runtime.CoopBehaviour.Instance?.Dedicated?.WorldEpoch ?? 0;
-                bool haveRoute=TryCaptureDropRoute(item,frame,expectedBoat,out _,out var scope);
+                DeckDropScope scope;
+                bool haveRoute;
+                if (validatedScope.HasValue)
+                {
+                    scope = validatedScope.Value;
+                    haveRoute = TryCaptureDropRoute(item, frame, expectedBoat, out _, out var liveScope) && scope.Same(liveScope);
+                }
+                else
+                {
+                    haveRoute = TryCaptureDropRoute(item, frame, expectedBoat, out _, out scope);
+                }
+                if (!haveRoute && frame == CoordFrame.Boat)
+                {
+                    // Never create a pending boat drop with an already-lost scope.
+                    return false;
+                }
                 bool haveWitness=haveRoute && DropProjectionReady(item,frame,expectedBoat);
                 var gate=new PendingDeckReleaseGate(haveWitness);
                 if(!haveRoute) gate.RetireRoute();
@@ -1297,8 +1312,11 @@ namespace SailwindCoop.Sync
                     entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.65f);
                     InvalidateLooseCache();
                 }
+                LogItemTransition("after pending-free " + reason, item);
+                return true;
             }
             LogItemTransition("after pending-free " + reason, item);
+            return false;
         }
 
         private static readonly List<Collider> RootColliders = new List<Collider>(4);

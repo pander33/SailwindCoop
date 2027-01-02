@@ -587,6 +587,7 @@ namespace SailwindCoop.Sync
             foreach (var pending in _pendingDynamic)
                 pending.Gate.RetireRoute();
             ClearPendingCrateRequests();
+            _deferredAcceptedRequests.Clear();
             ClearOrphanHandWatchdog();
             InvalidateLooseCache();
             ItemComponents.ClearSpyglassTargets();
@@ -683,6 +684,10 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ShipItem, uint> _localHeld = new Dictionary<ShipItem, uint>();
         private readonly List<ShipItem> _poseScratch = new List<ShipItem>();
         private readonly List<PendingDynamicRelease> _pendingDynamic = new List<PendingDynamicRelease>();
+        private readonly DeferredAcceptedRequestQueue<ItemEntry, ShipItem, LiteNetLib.NetPeer> _deferredAcceptedRequests =
+            new DeferredAcceptedRequestQueue<ItemEntry, ShipItem, LiteNetLib.NetPeer>();
+        private readonly HashSet<AcceptedRequestActorItemKey> _deferredAcceptedBlockedScratch =
+            new HashSet<AcceptedRequestActorItemKey>();
         private PendingDropBaselineRequestGate _pendingDropBaselineGate;
         private readonly HashSet<ShipItem> _suppressNextDrop = new HashSet<ShipItem>();
         private bool _pendingDedicatedManifest;
@@ -920,6 +925,7 @@ namespace SailwindCoop.Sync
         public void ResetLoadedWorldBaseline()
         {
             _blockedDeckSpawns.Clear();
+            _deferredAcceptedRequests.Clear();
             ClearDeferredBootstrapSpawns();
             _lastLoadedSaveIdentity.Clear();
             _lastKnownSharedIds.Clear();
@@ -2097,6 +2103,7 @@ namespace SailwindCoop.Sync
                 ProcessFollowerPendingDynamic();
                 _pendingCargoRequests.Clear();
                 ClearPendingCrateRequests();
+                _deferredAcceptedRequests.Clear();
                 return;
             }
             FlushBlockedDeckSpawns();
@@ -2105,6 +2112,7 @@ namespace SailwindCoop.Sync
             RetryCrateRequests();
             SendCancelledCrateResults();
             ProcessPendingDynamic();
+            DrainDeferredAcceptedRequests();
             SendHeldFromBelt();
             TickLegacyHooks();
             SendExtraState(dt);
@@ -3764,6 +3772,8 @@ namespace SailwindCoop.Sync
             _ownShoreDrops.Clear();
             _poseScratch.Clear();
             _pendingDynamic.Clear();
+            _deferredAcceptedRequests.Clear();
+            _deferredAcceptedBlockedScratch.Clear();
             _pendingDropBaselineGate.Reset();
             _suppressNextDrop.Clear();
             ClearOperations();

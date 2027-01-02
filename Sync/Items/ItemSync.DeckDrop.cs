@@ -1093,5 +1093,369 @@ namespace SailwindCoop.Sync
             EnsureBoatParentState(item,p.Boat);
             MoveProxyToItem(item,kinematic:true,Vector3.zero);
         }
+
+        private AcceptedRequestRouteKey CurrentAcceptedRequestRouteKey()
+        {
+            if (!SessionGateway.IsBubbleLeader()) return default;
+            var coop = CoopBehaviour.Instance;
+            var session = coop?.Dedicated;
+            var auth = coop?.Authority;
+            if (session == null || auth == null) return default;
+            return new AcceptedRequestRouteKey(
+                world: session.WorldEpoch,
+                bubble: auth.ActiveBubbleId,
+                epoch: auth.ActiveBubbleEpoch,
+                leader: auth.LeaderNetId);
+        }
+
+        private bool HasBlockingPendingBoatDrop(ItemEntry entry, out bool hasPending)
+        {
+            var pending = FindPendingDynamic(entry);
+            if (pending != null && PendingReleaseSuperseded(pending))
+            {
+                CancelPendingDynamic(entry.Item);
+                pending = null;
+            }
+            hasPending = pending != null;
+            return BlocksPendingBoatDropPublication(entry);
+        }
+
+        private AcceptedRequestPrepAction EvaluateAcceptedRequestPreparation(
+            ItemEntry e,
+            ItemRequestMsg msg,
+            uint actor,
+            bool ignoreExistingDeferredOrder,
+            out AcceptedRequestRouteKey route,
+            out bool hasValidBoatDropScope,
+            out DeckDropScope validatedDropScope,
+            out bool blocksPublication)
+        {
+            route = default;
+            hasValidBoatDropScope = false;
+            validatedDropScope = default;
+            blocksPublication = false;
+
+            bool requiresReply = AcceptedRequestAckPolicy.RequiresReply(msg.Action);
+            if (!requiresReply)
+                return AcceptedRequestPrepAction.ExecuteNow;
+
+            route = CurrentAcceptedRequestRouteKey();
+            blocksPublication = HasBlockingPendingBoatDrop(e, out bool hasPending);
+            bool preservePending = PendingDeckPlacementWitness.PreservePendingRelease(msg.Action, hasPending);
+            bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
+            bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
+            bool looseBoatDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.Boat && !attachedDrop &&
+                !msg.Nailed && !e.Item.nailed && !InCrate(e.Item) && CargoPortOf(e.Item) < 0 &&
+                !ItemComponents.InStove(e.Item) && !IsHanging(e.Item) && !HooksHangMoreCompat.IsAttached(e.Item) &&
+                !HangingHammocksCompat.IsHung(e.Item);
+            bool needsBoatDropScope = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.Boat &&
+                !attachedDrop && (looseBoatDrop || delayedContainerDrop);
+
+            bool boatDropObstacleTransient = false;
+            if (needsBoatDropScope)
+            {
+                hasValidBoatDropScope = TryCaptureDropRoute(e.Item, CoordFrame.Boat, msg.BoatIndex, out _, out validatedDropScope);
+                boatDropObstacleTransient = !hasValidBoatDropScope &&
+                    msg.BoatIndex != 0 && msg.BoatIndex != BoatLocator.NoBoat &&
+                    SessionGateway.SimulatesBoat(msg.BoatIndex);
+            }
+
+            var input = new AcceptedRequestPrepInput(
+                requiresReply: true,
+                hasValidLeaderRoute: route.IsValid,
+                hasExistingDeferredOrder: !ignoreExistingDeferredOrder && _deferredAcceptedRequests.HasPendingFor(actor, e.InstanceId),
+                preservePendingRelease: preservePending,
+                blocksPendingPublication: blocksPublication,
+                needsBoatDropScope: needsBoatDropScope,
+                hasValidBoatDropScope: hasValidBoatDropScope,
+                boatDropObstacleTransient: boatDropObstacleTransient,
+                canBuildConfirmedState: route.IsValid && !blocksPublication);
+            return AcceptedRequestAckPolicy.DecidePreparation(in input);
+        }
+
+        private bool PrepareAcceptedItemRequest(
+            ItemEntry e,
+            ItemRequestMsg msg,
+            LiteNetLib.NetPeer fromPeer,
+            uint actor,
+            bool replayOrdered,
+            bool drainingDeferred,
+            out bool hasValidBoatDropScope,
+            out DeckDropScope validatedDropScope)
+        {
+            var action = EvaluateAcceptedRequestPreparation(
+                e, msg, actor, ignoreExistingDeferredOrder: drainingDeferred,
+                out var route, out hasValidBoatDropScope, out validatedDropScope, out bool blocksPublication);
+
+            if (action == AcceptedRequestPrepAction.ExecuteNow)
+                return true;
+
+            if (action == AcceptedRequestPrepAction.DeferBeforeApply)
+            {
+                var result = _deferredAcceptedRequests.TryEnqueueBeforeApply(
+                    actor, e.InstanceId, e.PrefabIndex, msg, replayOrdered, route, e, e.Item, fromPeer, Time.unscaledTime);
+                if (result == DeferredAcceptedEnqueueResult.Overflow && !blocksPublication)
+                    SendCorrelatedRefusalState(e, actor, msg.RequestId);
+                return false;
+            }
+
+            if (action == AcceptedRequestPrepAction.RefuseConfirmedState)
+            {
+                SendCorrelatedRefusalState(e, actor, msg.RequestId);
+                return false;
+            }
+
+            return false;
+        }
+
+        private bool SendCorrelatedRefusalState(ItemEntry entry, uint actor, uint requestId)
+        {
+            if (entry == null || entry.Item == null || actor == 0 || requestId == 0 || !IsCurrentItemEntry(entry))
+                return false;
+            if (BlocksPendingBoatDropPublication(entry))
+                return false;
+            uint prevRequester = entry.AckRequester;
+            uint prevRequest = entry.AckRequest;
+            var state = BuildState(entry, _clock.ServerTick);
+            entry.AckRequester = prevRequester;
+            entry.AckRequest = prevRequest;
+            if (ReferenceEquals(entry.LastSemantic, state))
+                state = AcceptedRequestAckPolicy.CloneStateForRefusal(state);
+            state.Requester = actor;
+            state.RequestId = requestId;
+            ZeroInactiveStateVelocity(entry, state);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
+        private static void StageAcceptedAckCorrelation(
+            ItemEntry entry,
+            uint actor,
+            uint requestId,
+            bool allowCorrelation,
+            out AcceptedRequestAckSnapshot snapshot,
+            bool? previousWasActiveOverride = null)
+        {
+            AcceptedRequestAckPolicy.StageCorrelation(
+                ref entry.AckRequester,
+                ref entry.AckRequest,
+                previousWasActiveOverride ?? entry.WasActive,
+                actor,
+                requestId,
+                allowCorrelation,
+                out snapshot);
+        }
+
+        private static void RestoreAcceptedAckCorrelation(ItemEntry entry, in AcceptedRequestAckSnapshot snapshot)
+        {
+            AcceptedRequestAckPolicy.RestoreCorrelation(
+                ref entry.AckRequester,
+                ref entry.AckRequest,
+                ref entry.WasActive,
+                in snapshot);
+        }
+
+        private static void ApplyAcceptedReplyCorrelation(ItemStateMsg state, in AcceptedRequestAckSnapshot snapshot)
+            => AcceptedRequestAckPolicy.ApplyReplyCorrelation(state, in snapshot);
+
+        private void EnqueueDeferredAppliedReply(
+            ItemEntry entry,
+            ItemRequestMsg msg,
+            uint actor,
+            bool attachedDrop,
+            bool memberReleased,
+            bool atHead)
+        {
+            if (entry == null || entry.Item == null || msg == null || actor == 0 || msg.RequestId == 0)
+                return;
+            var route = CurrentAcceptedRequestRouteKey();
+            if (!route.IsValid) return;
+            _deferredAcceptedRequests.TryEnqueueAppliedReply(
+                actor,
+                entry.InstanceId,
+                entry.PrefabIndex,
+                msg.RequestId,
+                msg.Action,
+                route,
+                entry,
+                entry.Item,
+                msg.Tick,
+                msg.Frame,
+                msg.BoatIndex,
+                msg.Vel,
+                attachedDrop,
+                memberReleased,
+                Time.unscaledTime,
+                atHead);
+        }
+
+        private static Vector3 ConvertDropWireVelocity(ItemStateMsg state, CoordFrame srcFrame, ushort srcBoatIndex, Vector3 srcVel)
+        {
+            Vector3 dropVel = srcVel;
+            if (srcFrame == CoordFrame.Boat && state.Frame == CoordFrame.World)
+            {
+                Transform srcBoat = BoatLocator.FindByIndex(srcBoatIndex);
+                if (srcBoat != null) dropVel = srcBoat.TransformDirection(dropVel);
+            }
+            else if (srcFrame == CoordFrame.World && state.Frame == CoordFrame.Boat)
+            {
+                Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
+                if (dstBoat != null) dropVel = dstBoat.InverseTransformDirection(dropVel);
+            }
+            else if (srcFrame == CoordFrame.Boat && state.Frame == CoordFrame.Boat && srcBoatIndex != state.BoatIndex)
+            {
+                Transform srcBoat = BoatLocator.FindByIndex(srcBoatIndex);
+                Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
+                if (srcBoat != null && dstBoat != null)
+                    dropVel = dstBoat.InverseTransformDirection(srcBoat.TransformDirection(dropVel));
+            }
+            return dropVel;
+        }
+
+        private bool TryDispatchDeferredAppliedReply(
+            DeferredAcceptedRequest<ItemEntry, ShipItem, LiteNetLib.NetPeer> deferred,
+            ItemEntry entry)
+        {
+            bool preWasActive = entry.WasActive;
+            if (deferred.Action == ItemAction.Drop) entry.WasActive = false;
+            StageAcceptedAckCorrelation(entry, deferred.Actor, deferred.RequestId, allowCorrelation: true,
+                out var ackSnap, previousWasActiveOverride: preWasActive);
+            if (!TryBuildAcceptedItemState(entry, out var state, out bool pendingRelease))
+            {
+                RestoreAcceptedAckCorrelation(entry, in ackSnap);
+                return false;
+            }
+            ApplyAcceptedReplyCorrelation(state, in ackSnap);
+            if (deferred.Action == ItemAction.RodHook)
+            {
+                ZeroInactiveStateVelocity(entry, state);
+            }
+            else if (deferred.Action == ItemAction.Drop)
+            {
+                if (!pendingRelease)
+                    state.Vel = ConvertDropWireVelocity(state, deferred.DropFrame, deferred.DropBoatIndex, deferred.DropVel);
+            }
+            else if (deferred.Action != ItemAction.State && deferred.Action != ItemAction.Unseal &&
+                state.HolderNetId == deferred.Actor)
+            {
+                state.PoseTick = deferred.PoseTick;
+            }
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
+            if (deferred.Action == ItemAction.Drop)
+            {
+                entry.WasActive = !deferred.AttachedDrop && !InCrate(entry.Item) && !entry.Item.nailed &&
+                    !ItemComponents.InStove(entry.Item) && !IsHanging(entry.Item);
+                entry.ActiveQuietSeconds = 0f;
+                entry.ReleasedCargoRevision = deferred.MemberReleased && state.HolderNetId == 0 && state.CrateId == 0 &&
+                    state.CargoPort < 0 && state.InventorySlot < 0 && !state.Attached && !state.Nailed
+                    ? state.Revision : 0;
+                entry.ReleasedCargoUntil = Time.realtimeSinceStartup + 5f;
+            }
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
+        private bool DeferredAcceptedActorCurrent(uint actor)
+        {
+            if (actor == 0 || !SessionGateway.IsBubbleLeader()) return false;
+            if (actor == SessionGateway.LocalNetId()) return true;
+            if (!SessionGateway.IsDedicatedPlaying) return true;
+            var bubbles = CoopBehaviour.Instance?.Dedicated?.Bubbles;
+            return bubbles != null && bubbles.HasMember(actor);
+        }
+
+        private void DrainDeferredAcceptedRequests()
+        {
+            if (_deferredAcceptedRequests.Count == 0) return;
+            var currentRoute = CurrentAcceptedRequestRouteKey();
+            if (!currentRoute.IsValid)
+            {
+                _deferredAcceptedRequests.Clear();
+                return;
+            }
+            _deferredAcceptedRequests.RemoveMismatchedRoutes(currentRoute);
+            if (_deferredAcceptedRequests.Count == 0) return;
+
+            float now = Time.unscaledTime;
+            _deferredAcceptedBlockedScratch.Clear();
+            int guard = _deferredAcceptedRequests.Count * 2 + 8;
+            while (guard-- > 0 && _deferredAcceptedRequests.TryDequeueHeadForDrain(_deferredAcceptedBlockedScratch, out var head))
+            {
+                var key = new AcceptedRequestActorItemKey(head.Actor, head.InstanceId);
+                ItemEntry live = null;
+                bool liveValid = head.Route.Equals(currentRoute) &&
+                    _byInstanceId.TryGetValue(head.InstanceId, out live) &&
+                    ReferenceEquals(live, head.Entry) &&
+                    ReferenceEquals(live.Item, head.Item) &&
+                    IsCurrentItemEntry(live) &&
+                    !_tombstones.Contains(head.InstanceId) &&
+                    DeferredAcceptedActorCurrent(head.Actor);
+                if (!liveValid)
+                    continue;
+
+                if (now >= head.Deadline)
+                {
+                    if (head.Kind == DeferredAcceptedRequestKind.AppliedReply)
+                        TryDispatchDeferredAppliedReply(head, live);
+                    else if (!HasBlockingPendingBoatDrop(live, out _))
+                        SendCorrelatedRefusalState(live, head.Actor, head.RequestId);
+                    continue;
+                }
+
+                if (head.Kind == DeferredAcceptedRequestKind.AppliedReply)
+                {
+                    if (!TryDispatchDeferredAppliedReply(head, live))
+                    {
+                        _deferredAcceptedRequests.RequeueAtHead(head);
+                        _deferredAcceptedBlockedScratch.Add(key);
+                    }
+                    continue;
+                }
+
+                // Deferred BeforeApply request: re-check deck handover and custody before preparation.
+                if (DeckAuthorityHeld(live) || DeckAuthorityHeld(head.Message.BoatIndex))
+                {
+                    _deferredAcceptedRequests.RequeueAtHead(head);
+                    _deferredAcceptedBlockedScratch.Add(key);
+                    continue;
+                }
+
+                bool physicalConsume = SessionGateway.IsDedicatedPlaying && head.Message.IsPhysicalConsumption;
+                if (live.ParkedRemoteHand || (live.HolderNetId != 0 && live.HolderNetId != head.Actor) || LocalHand(live.Item) ||
+                    (physicalConsume && !MayUseUp(live, head.Actor)) ||
+                    (live.InventorySlot >= 0 && head.Message.Action != ItemAction.Inventory) ||
+                    (head.Message.Action == ItemAction.Inventory && (head.Message.InventorySlot < -1 ||
+                        head.Message.InventorySlot >= 5 || (head.Message.InventorySlot >= 0 && live.HolderNetId != head.Actor))))
+                {
+                    if (!HasBlockingPendingBoatDrop(live, out _))
+                        SendCorrelatedRefusalState(live, head.Actor, head.RequestId);
+                    continue;
+                }
+
+                var prep = EvaluateAcceptedRequestPreparation(
+                    live, head.Message, head.Actor, ignoreExistingDeferredOrder: true,
+                    out _, out _, out _, out _);
+                if (prep == AcceptedRequestPrepAction.DeferBeforeApply)
+                {
+                    _deferredAcceptedRequests.RequeueAtHead(head);
+                    _deferredAcceptedBlockedScratch.Add(key);
+                    continue;
+                }
+                if (prep == AcceptedRequestPrepAction.DropWithoutReply)
+                    continue;
+                if (prep == AcceptedRequestPrepAction.RefuseConfirmedState)
+                {
+                    SendCorrelatedRefusalState(live, head.Actor, head.RequestId);
+                    continue;
+                }
+
+                ApplyAcceptedItemRequest(head.Message, head.Peer, head.Actor,
+                    replayOrdered: head.ReplayOrdered, exactEntry: live, drainingDeferred: true);
+                // If execution fell back to an AppliedReply at head, stop draining this (actor, item) for this tick.
+                if (_deferredAcceptedRequests.HasPendingFor(head.Actor, head.InstanceId))
+                    _deferredAcceptedBlockedScratch.Add(key);
+            }
+            _deferredAcceptedBlockedScratch.Clear();
+        }
     }
 }

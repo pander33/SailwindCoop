@@ -1015,7 +1015,11 @@ namespace SailwindCoop.Sync
             if (!fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
             {
                 FlushDeferredRejectedDrops(boatIndex);
-                if (SessionGateway.IsBubbleLeader()) ProcessPendingDynamic();
+                if (SessionGateway.IsBubbleLeader())
+                {
+                    ProcessPendingDynamic();
+                    DrainDeferredAcceptedRequests();
+                }
                 else ProcessFollowerPendingDynamic();
             }
         }
