@@ -132,8 +132,17 @@ namespace SailwindCoop.Sync
                 !Wire.ValidId(rodId)||!Wire.ValidId(sourceId)||ItemSync.Instance==null)return false;
             if(PendingByRod.ContainsKey(rodId))return true; // Repeated clicks cannot issue a second replacement.
             if(PendingByRod.Count>=1||PendingByRod.Values.Any(x=>x.Request.Incoming==sourceId))return false;
+            if(rod.health>0f&&!Slots.ContainsKey(rodId)&&Queries.Remove(rodId))
+            {
+                // Prioritize the pending slot query for this equipped rod so we do not submit
+                // SlotRevision=0 before WorldServer replies with its current slot revision.
+                SendOnCut(client,Wire.QueryId,bubble,epoch,BitConverter.GetBytes(rodId));
+                return false;
+            }
+            if(!ItemSync.Instance.TryPrepareSwapLureInputs(rod,input,out uint preparedRodId,out uint rodRev,out uint preparedSourceId,out uint sourceRev)||
+                preparedRodId!=rodId||preparedSourceId!=sourceId)return false;
             Slots.TryGetValue(rodId,out var p);
-            var q=new Wire.Request(Guid.NewGuid(),Epoch,rodId,ItemSync.Instance.GetTrackedRevision((int)rodId),sourceId,ItemSync.Instance.GetTrackedRevision((int)sourceId),p.SlotRevision);
+            var q=new Wire.Request(Guid.NewGuid(),Epoch,rodId,rodRev,sourceId,sourceRev,p.SlotRevision);
             if(!q.Valid)return false;
             var pending=new Pending{Request=q,Session=client.SessionId,JoinTicket=client.JoinTicket,Bubble=bubble,BubbleEpoch=epoch,Actor=client.AssignedNetId,Player=client.PlayerId};PendingByRod.Add(rodId,pending);Send(pending);return true;
         }

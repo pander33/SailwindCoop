@@ -722,7 +722,15 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
-            if (slot >= 0) _pendingPickupReassert.Remove(item);
+            if (slot >= 0)
+            {
+                _pendingPickupReassert.Remove(item);
+                OnLocalInstrumentEnteredBelt(item);
+            }
+            else
+            {
+                OnLocalInstrumentLeftBelt(item);
+            }
 
             int id = InstanceIdOf(item);
             // SaveablePrefab.PutInInventory can complete after catch-up. Do not
@@ -774,6 +782,7 @@ namespace SailwindCoop.Sync
         /// this id (so the local belt item survives). Idempotent per id.</summary>
         private void ClaimItemToBelt(ShipItem item, int slot)
         {
+            OnLocalInstrumentEnteredBelt(item);
             if (item is ShipItemTotem totem)
             {
                 totem.amount = 0f;

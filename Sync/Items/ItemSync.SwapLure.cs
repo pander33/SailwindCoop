@@ -1,3 +1,4 @@
+using LiteNetLib;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -5,6 +6,128 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
+        private bool HasPendingDynamic(ShipItem item)
+        {
+            if (item == null || _pendingDynamic.Count == 0) return false;
+            for (int i = 0; i < _pendingDynamic.Count; i++)
+            {
+                var p = _pendingDynamic[i];
+                if (p != null && p.Item == item) return true;
+            }
+            return false;
+        }
+
+        internal bool TryPrepareSwapLureInputs(ShipItemFishingRod rod, PickupableItem input,
+            out uint rodId, out uint rodRevision, out uint sourceId, out uint sourceRevision)
+        {
+            rodId = rodRevision = sourceId = sourceRevision = 0u;
+            var source = input as ShipItem;
+            if (rod == null || source == null ||
+                !_byItem.TryGetValue(rod, out var rodEntry) || !_byItem.TryGetValue(source, out var sourceEntry) ||
+                !IsCurrentItemEntry(rodEntry) || !IsCurrentItemEntry(sourceEntry))
+                return false;
+            if (rodEntry.InstanceId <= 0 || sourceEntry.InstanceId <= 0 ||
+                !SwapLureWire.ValidId((uint)rodEntry.InstanceId) || !SwapLureWire.ValidId((uint)sourceEntry.InstanceId) ||
+                rodEntry.PrefabIndex != SwapLureWire.RodPrefab || !SwapLureWire.IsLure(sourceEntry.PrefabIndex) ||
+                _tombstones.Contains(rodEntry.InstanceId) || _tombstones.Contains(sourceEntry.InstanceId) ||
+                _localClaimed.Contains(rodEntry.InstanceId) || _localClaimed.Contains(sourceEntry.InstanceId) ||
+                _blockedDeckSpawns.ContainsKey(rodEntry.InstanceId) || _blockedDeckSpawns.ContainsKey(sourceEntry.InstanceId) ||
+                HasPendingDynamic(rod))
+                return false;
+
+            uint myNetId = SessionGateway.LocalNetId();
+            bool isLeader = IsHostSession;
+            bool isMember = IsClientSession;
+            bool rodInBelt = InPersonalInventory(rod) || rodEntry.InventorySlot >= 0 || IsBeltProjectionPending(rodEntry.InstanceId);
+            bool sourceInBelt = InPersonalInventory(source) || sourceEntry.InventorySlot >= 0 || IsBeltProjectionPending(sourceEntry.InstanceId);
+            bool rodInContainer = rodEntry.NativeContainerReplica || CrateIdOf(rodEntry) != 0 || CargoPortOf(rod) >= 0 || InStove(rodEntry);
+            bool sourceInContainer = sourceEntry.NativeContainerReplica || CrateIdOf(sourceEntry) != 0 || CargoPortOf(source) >= 0 || InStove(sourceEntry);
+
+            if (!BetterFishingLureContract.CanSubmitSwapLure(
+                isBubbleLeader: isLeader,
+                isBubbleMember: isMember,
+                rodId: (uint)rodEntry.InstanceId,
+                sourceId: (uint)sourceEntry.InstanceId,
+                rodSold: rod.sold,
+                rodNailed: rod.nailed,
+                rodHeld: rod.held != null || LocalHand(rod) || rodEntry.HolderNetId != 0u,
+                rodInBelt: rodInBelt,
+                rodInContainer: rodInContainer,
+                rodPendingDrop: rodEntry.PendingDrop,
+                sourceSold: source.sold,
+                sourceLocallyHeld: source == LocalHeldItem && LocalHand(source),
+                sourceInBelt: sourceInBelt,
+                sourceInContainer: sourceInContainer,
+                deckAuthorityHeld: DeckAuthorityHeld(rodEntry) || DeckAuthorityHeld(sourceEntry),
+                rodHostTracked: _hostIds.Contains(rodEntry.InstanceId),
+                sourceHostTracked: _hostIds.Contains(sourceEntry.InstanceId),
+                rodGatePending: rodEntry.Gate.Pending,
+                sourceGatePending: sourceEntry.Gate.Pending,
+                sourceConfirmedLocalHand: sourceEntry.ConfirmedLocalHand,
+                sourceHolderNetId: sourceEntry.HolderNetId,
+                localNetId: myNetId))
+                return false;
+
+            if (isLeader)
+            {
+                if ((!rodEntry.HasHostSentSpawn && !KnownServerItem(rodEntry.InstanceId)) ||
+                    (!sourceEntry.HasHostSentSpawn && !KnownServerItem(sourceEntry.InstanceId)))
+                    return false;
+                // Leader pickups and rod scalar deltas (e.g., DetachHook -> health=0) stream via 15 Hz poses.
+                // Flush ReliableOrdered states on Interactive ahead of SwapLureV1 so WorldServer sees
+                // PlayerHand + settled rod health/revision.
+                ushort rodBoat = rod.currentActualBoat != null ? BoatLocator.IndexOf(rod.currentActualBoat) : BoatLocator.NoBoat;
+                if (rodBoat != BoatLocator.NoBoat && DeckAuthorityHeld(rodBoat)) return false;
+
+                var rodState = BuildStateInto(rodEntry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                    includePose: true, authorRevision: false);
+                ushort rodStateBoat = rodState.Frame == CoordFrame.Boat ? rodState.BoatIndex : BoatLocator.NoBoat;
+                if (rodState.HolderNetId != 0u || rodState.InventorySlot >= 0 ||
+                    rodState.CrateId != 0 || rodState.CargoPort >= 0 ||
+                    DeckAuthorityHeld(rodStateBoat) || BlockHandoverItemMessage(rodState))
+                    return false;
+                if (rodState.Revision > rodEntry.Revision) rodEntry.Revision = rodState.Revision;
+                if (!IsBeltProjectionPending(rodEntry.InstanceId) && !DeckAuthorityHeld(rodEntry) &&
+                    !ItemSemanticState.Settled(rodEntry.LastSemantic, rodState, LampFull(rodEntry)))
+                {
+                    if (++rodEntry.Revision == 0) ++rodEntry.Revision;
+                    rodEntry.LastSemantic = rodState;
+                    rodState.Revision = rodEntry.Revision;
+                    rodEntry.InstrumentEpoch.Observe(rodState.Revision, rodState.Requester, rodState.RequestId);
+                    RecordHostSentPose(rodEntry, rodState, clearDeferredFar: true);
+                    SessionGateway.Send(rodState, DeliveryMethod.ReliableOrdered);
+                }
+
+                var held = BuildStateInto(sourceEntry, _clock.ServerTick, new ItemStateMsg(), allowReuse: false,
+                    includePose: true, authorRevision: false);
+                ushort heldBoat = held.Frame == CoordFrame.Boat ? held.BoatIndex : BoatLocator.NoBoat;
+                if (held.HolderNetId != myNetId || held.InventorySlot >= 0 ||
+                    held.CrateId != 0 || held.CargoPort >= 0 ||
+                    DeckAuthorityHeld(heldBoat) || BlockHandoverItemMessage(held))
+                    return false;
+                if (held.Revision > sourceEntry.Revision) sourceEntry.Revision = held.Revision;
+                if (!IsBeltProjectionPending(sourceEntry.InstanceId) && !DeckAuthorityHeld(sourceEntry) &&
+                    !ItemSemanticState.Settled(sourceEntry.LastSemantic, held, LampFull(sourceEntry)))
+                {
+                    if (++sourceEntry.Revision == 0) ++sourceEntry.Revision;
+                    sourceEntry.LastSemantic = held;
+                }
+                held.Revision = sourceEntry.Revision;
+                sourceEntry.InstrumentEpoch.Observe(held.Revision, held.Requester, held.RequestId);
+                RecordHostSentPose(sourceEntry, held, clearDeferredFar: true);
+                SessionGateway.Send(held, DeliveryMethod.ReliableOrdered);
+            }
+
+            uint rRev = GetTrackedRevision(rodEntry.InstanceId);
+            uint sRev = GetTrackedRevision(sourceEntry.InstanceId);
+            if (rRev == 0u || sRev == 0u) return false;
+            rodId = (uint)rodEntry.InstanceId;
+            rodRevision = rRev;
+            sourceId = (uint)sourceEntry.InstanceId;
+            sourceRevision = sRev;
+            return true;
+        }
+
         // Invoked only for an expected ID from the private server receipt and that ID's
         // subsequent reliable authoritative spawn. Never call vendor Instantiate/Destroy.
         internal bool TryApplySwapLureGrant(SpawnObjectMsg msg)

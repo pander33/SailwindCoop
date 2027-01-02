@@ -97,11 +97,51 @@ namespace SailwindCoop.Sync
                 return false;
             }
         }
+        internal static bool CanSubmitSwapLure(
+            bool isBubbleLeader,
+            bool isBubbleMember,
+            uint rodId,
+            uint sourceId,
+            bool rodSold,
+            bool rodNailed,
+            bool rodHeld,
+            bool rodInBelt,
+            bool rodInContainer,
+            bool rodPendingDrop,
+            bool sourceSold,
+            bool sourceLocallyHeld,
+            bool sourceInBelt,
+            bool sourceInContainer,
+            bool deckAuthorityHeld,
+            bool rodHostTracked,
+            bool sourceHostTracked,
+            bool rodGatePending,
+            bool sourceGatePending,
+            bool sourceConfirmedLocalHand,
+            uint sourceHolderNetId,
+            uint localNetId)
+        {
+            if ((!isBubbleLeader && !isBubbleMember) || localNetId == 0u ||
+                rodId == 0u || sourceId == 0u || rodId == sourceId)
+                return false;
+            if (!rodSold || rodNailed || rodHeld || rodInBelt || rodInContainer || rodPendingDrop)
+                return false;
+            if (!sourceSold || !sourceLocallyHeld || sourceInBelt || sourceInContainer || deckAuthorityHeld)
+                return false;
+            if (isBubbleMember)
+                return rodHostTracked && sourceHostTracked &&
+                    !rodGatePending && !sourceGatePending &&
+                    sourceConfirmedLocalHand && sourceHolderNetId == localNetId;
+            return sourceHolderNetId == 0u || sourceHolderNetId == localNetId;
+        }
+
         internal static bool SuppressOuterMutation(ref bool nativeResult, ref bool prefixResult)
         {
-            // The vendor method is itself a Harmony prefix. Its false return
-            // skips the original game's AttachHookType; true would permit it.
-            nativeResult = true;
+            // nativeResult is ShipItemFishingRod.OnItemClick's ref bool __result:
+            // returning false prevents GoPointer.LateUpdate from calling heldItem.OnDrop() + DropItem()
+            // while SwapLureV1 is in flight or refused.
+            // prefixResult is BetterFishing's Harmony prefix return: false skips vanilla OnItemClick.
+            nativeResult = false;
             prefixResult = false;
             return false;
         }

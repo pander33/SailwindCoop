@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             // The native cart hides the item at zero scale; a crate gives it inventory scale
             // and its own UI layer. Undo the belt renderer overlay only, never its cached scale.
             RestoreHiddenVisualsOnly(item, restoreScale: false);
+            SyncInstrumentHiddenState(item, hidden: true);
             SetRootCollider(item, false);
             _solidCargo.Remove(item);
             _puppetAwaitingStart.Remove(item);
@@ -77,6 +78,7 @@ namespace SailwindCoop.Sync
             bool inBelt = entry.InventorySlot >= 0 || InPersonalInventory(item);
             if (!remoteHeld && !inBelt)
             {
+                SyncInstrumentHiddenState(item, hidden: false);
                 SetRootCollider(item, true);
                 var proxy = item.GetItemRigidbody();
                 if (proxy != null && !entry.PuppetApplied && proxy.enabled && !SessionGateway.IsBubbleMember())

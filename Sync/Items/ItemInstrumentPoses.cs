@@ -39,7 +39,8 @@ namespace SailwindCoop.Sync
             internal long SettledAtTick = long.MinValue;
             internal InstrumentRequestMsg ReqA, ReqB;
             internal InstrumentStateMsg StateA, StateB;
-            internal bool Slaved, OriginalKinematic;
+            internal bool Slaved, OriginalKinematic, HiddenBobber, HasSavedInterpolation;
+            internal InstrumentMode Mode;
             internal RigidbodyInterpolation OriginalInterpolation;
             internal uint Revision;
             internal readonly ChangeStream Stream = new ChangeStream();
@@ -86,6 +87,9 @@ namespace SailwindCoop.Sync
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, Transform> RefRodSpinner = CreateFieldRef<ShipItemFishingRod, Transform>("spinner");
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodSpinnerSpeed = CreateFieldRef<ShipItemFishingRod, float>("spinnerSpeed");
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodScrollRollSpeed = CreateFieldRef<ShipItemFishingRod, float>("scrollRollSpeed");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, Vector3> RefRodInitialBobberPos = CreateFieldRef<ShipItemFishingRod, Vector3>("initialBobberPos");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodMinLength = CreateFieldRef<ShipItemFishingRod, float>("minLength");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodMaxLength = CreateFieldRef<ShipItemFishingRod, float>("maxLength");
         private static readonly Action<ShipItemFishingRod> CallRodUpdateBend = CreateAction<ShipItemFishingRod>("UpdateBend");
         private static readonly Action<ShipItemFishingRod> CallRodUpdateRope = CreateAction<ShipItemFishingRod>("UpdateRope");
 
@@ -98,6 +102,9 @@ namespace SailwindCoop.Sync
         private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogThrowing = CreateFieldRef<ShipItemChipLog, bool>("throwing");
         private static readonly AccessTools.FieldRef<ShipItemChipLog, AudioSource> RefLogReelAudio = CreateFieldRef<ShipItemChipLog, AudioSource>("reelAudio");
         private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogThrown = CreateFieldRef<ShipItemChipLog, bool>("thrown");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, Vector3> RefLogInitialBobberPos = CreateFieldRef<ShipItemChipLog, Vector3>("initialBobberPos");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, float> RefLogMinLength = CreateFieldRef<ShipItemChipLog, float>("minLength");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, float> RefLogMaxLength = CreateFieldRef<ShipItemChipLog, float>("maxLength");
         private static readonly Action<ShipItemChipLog> CallLogUpdateRope = CreateAction<ShipItemChipLog>("UpdateRope");
 
         private static readonly AccessTools.FieldRef<FishingRodFish, ShipItemFishingRod> RefFishRod = CreateFieldRef<FishingRodFish, ShipItemFishingRod>("rod");
@@ -143,9 +150,163 @@ namespace SailwindCoop.Sync
 
         private readonly Dictionary<int, Instrument> _instruments = new Dictionary<int, Instrument>();
         private readonly Dictionary<int, InstrumentStateMsg> _waitingInstruments = new Dictionary<int, InstrumentStateMsg>();
+        private readonly HashSet<ShipItem> _recentBeltWithdrawals = new HashSet<ShipItem>();
+        private static readonly List<Transform> BobberLayerScratch = new List<Transform>(16);
+        private static readonly Vector3 DefaultRodInitialBobberPos = new Vector3(0.3091888f, 1.137f, 0.71f);
         private float _instrumentTimer;
         private static bool HasInstrument(ShipItem item) => item is ShipItemChipLog || item is ShipItemFishingRod;
         private static bool LocalHand(ShipItem item) => item?.held != null && item.held.GetHeldItem() == item;
+
+        private static bool IsFiniteVector3(Vector3 v)
+            => !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
+               !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
+               !float.IsNaN(v.z) && !float.IsInfinity(v.z);
+
+        private static bool IsValidQuaternion(Quaternion q)
+        {
+            if (float.IsNaN(q.x) || float.IsInfinity(q.x) ||
+                float.IsNaN(q.y) || float.IsInfinity(q.y) ||
+                float.IsNaN(q.z) || float.IsInfinity(q.z) ||
+                float.IsNaN(q.w) || float.IsInfinity(q.w))
+                return false;
+            float sqr = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            return !float.IsNaN(sqr) && !float.IsInfinity(sqr) && sqr > 1e-6f;
+        }
+
+        private static Vector3 ReadInitialBobberPos(Instrument child)
+        {
+            if (child?.Rod != null)
+            {
+                Vector3 pos = RefRodInitialBobberPos != null
+                    ? RefRodInitialBobberPos(child.Rod)
+                    : ItemComponents.Read<Vector3>(child.Rod, "initialBobberPos");
+                if (IsFiniteVector3(pos) && pos.sqrMagnitude > 1e-8f) return pos;
+                if (child.Joint != null && IsFiniteVector3(child.Joint.connectedAnchor) && child.Joint.connectedAnchor.sqrMagnitude > 1e-8f)
+                    return child.Joint.connectedAnchor;
+                return DefaultRodInitialBobberPos;
+            }
+            if (child?.Log != null)
+            {
+                Vector3 pos = RefLogInitialBobberPos != null
+                    ? RefLogInitialBobberPos(child.Log)
+                    : ItemComponents.Read<Vector3>(child.Log, "initialBobberPos");
+                if (IsFiniteVector3(pos) && pos.sqrMagnitude > 1e-8f) return pos;
+                if (child.Joint != null && IsFiniteVector3(child.Joint.connectedAnchor))
+                    return child.Joint.connectedAnchor;
+            }
+            return Vector3.zero;
+        }
+
+        private static float ReadMinLength(Instrument child)
+        {
+            float value = child?.Rod != null
+                ? (RefRodMinLength != null ? RefRodMinLength(child.Rod) : ItemComponents.Read<float>(child.Rod, "minLength"))
+                : child?.Log != null
+                    ? (RefLogMinLength != null ? RefLogMinLength(child.Log) : ItemComponents.Read<float>(child.Log, "minLength"))
+                    : InstrumentAuthorityPolicy.DefaultMinLength;
+            return float.IsNaN(value) || float.IsInfinity(value) || value <= 0f
+                ? InstrumentAuthorityPolicy.DefaultMinLength
+                : value;
+        }
+
+        private static float ReadMaxLength(Instrument child)
+        {
+            float value = child?.Rod != null
+                ? (RefRodMaxLength != null ? RefRodMaxLength(child.Rod) : ItemComponents.Read<float>(child.Rod, "maxLength"))
+                : child?.Log != null
+                    ? (RefLogMaxLength != null ? RefLogMaxLength(child.Log) : ItemComponents.Read<float>(child.Log, "maxLength"))
+                    : InstrumentAuthorityPolicy.DefaultMaxLength;
+            return float.IsNaN(value) || float.IsInfinity(value) || value < 1f
+                ? InstrumentAuthorityPolicy.DefaultMaxLength
+                : value;
+        }
+
+        private static Vector3 ComputeBobberAnchorWorld(Instrument child)
+        {
+            Vector3 initial = ReadInitialBobberPos(child);
+            var tr = child.Item.transform;
+            // During belt withdrawal before ItemRigidbody.LateUpdate resets localScale back to Vector3.one,
+            // TransformPoint would shrink the offset by the belt UI scale (~0.04).
+            if (tr.localScale.sqrMagnitude < 0.25f)
+                return tr.position + tr.rotation * initial;
+            return tr.TransformPoint(initial);
+        }
+
+        private static void ClearRemoteFishVisuals(Instrument child)
+        {
+            if (child?.Rod == null) return;
+            var fish = ReadRodFish(child.Rod);
+            if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
+            if (fish != null)
+            {
+                fish.currentFish = null;
+                fish.fishDead = false;
+                if (RefFishEnergy != null) RefFishEnergy(fish) = 0f; else ItemComponents.Set(fish, "fishEnergy", 0f);
+                if (RefFishTension != null) RefFishTension(fish) = 0f; else ItemComponents.Set(fish, "currentTargetTension", 0f);
+                if (RefFishTimer != null) RefFishTimer(fish) = 0f; else ItemComponents.Set(fish, "fishTimer", 0f);
+                if (RefFishPullForce != null) RefFishPullForce(fish) = 0f; else ItemComponents.Set(fish, "pullForce", 0f);
+                if (RefFishSnapTimer != null) RefFishSnapTimer(fish) = 0f; else ItemComponents.Set(fish, "snapTimer", 0f);
+            }
+            child.LastAppliedFishPrefab = null;
+            child.LastAppliedFishMesh = null;
+            if (child.FishMesh != null) child.FishMesh.sharedMesh = null;
+            if (child.FishRenderer != null) child.FishRenderer.enabled = false;
+            if (RefRodBend != null) RefRodBend(child.Rod) = 0f; else ItemComponents.Set(child.Rod, "currentRodBend", 0f);
+            if (CallRodUpdateBend != null) CallRodUpdateBend(child.Rod); else InvokeInstrument(child.Rod, "UpdateBend");
+        }
+
+        private static void SetBobberLayer(Instrument child, int layer)
+        {
+            if (child?.Joint == null) return;
+            try
+            {
+                child.Joint.gameObject.GetComponentsInChildren(true, BobberLayerScratch);
+                for (int i = 0; i < BobberLayerScratch.Count; i++)
+                {
+                    var t = BobberLayerScratch[i];
+                    if (t != null && t.gameObject.layer != layer)
+                        t.gameObject.layer = layer;
+                }
+            }
+            finally { BobberLayerScratch.Clear(); }
+        }
+
+        private static void ParkBobberAtRod(Instrument child, bool resetLength)
+        {
+            if (child?.Item == null || child.Joint == null) return;
+            Vector3 anchorWorld = ComputeBobberAnchorWorld(child);
+            child.Joint.transform.SetPositionAndRotation(anchorWorld, child.Item.transform.rotation);
+            if (resetLength)
+            {
+                float minLen = ReadMinLength(child);
+                var limit = child.Joint.linearLimit;
+                limit.limit = minLen;
+                child.Joint.linearLimit = limit;
+                if (child.Rod != null)
+                {
+                    if (RefRodTargetLength != null) RefRodTargetLength(child.Rod) = minLen; else ItemComponents.Set(child.Rod, "currentTargetLength", minLen);
+                    var fish = ReadRodFish(child.Rod);
+                    if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
+                    if (fish == null || fish.currentFish == null)
+                    {
+                        if (RefRodBend != null) RefRodBend(child.Rod) = 0f; else ItemComponents.Set(child.Rod, "currentRodBend", 0f);
+                        if (CallRodUpdateBend != null) CallRodUpdateBend(child.Rod); else InvokeInstrument(child.Rod, "UpdateBend");
+                    }
+                }
+                else if (child.Log != null)
+                {
+                    if (RefLogTargetLength != null) RefLogTargetLength(child.Log) = minLen; else ItemComponents.Set(child.Log, "currentTargetLength", minLen);
+                    if (RefLogThrown != null) RefLogThrown(child.Log) = false; else ItemComponents.Set(child.Log, "thrown", false);
+                }
+            }
+            if (child.Body != null && !child.Body.isKinematic)
+            {
+                child.Body.velocity = Vector3.zero;
+                child.Body.angularVelocity = Vector3.zero;
+            }
+            InvokeUpdateRope(child);
+        }
+
         private Instrument BindInstrument(ItemEntry entry)
         {
             if (entry?.Item == null || !HasInstrument(entry.Item) || (SessionGateway.IsBubbleMember() && !_hostIds.Contains(entry.InstanceId))) return null;
@@ -172,43 +333,239 @@ namespace SailwindCoop.Sync
                 reelAudio = RefLogReelAudio != null ? RefLogReelAudio(log) : ItemComponents.Read<AudioSource>(log, "reelAudio");
             }
             if (joint == null || body == null) return null; // OnLoad has not bound the child's real-world body yet.
-            var child = new Instrument { Item = entry.Item, Rod = rod, Log = log, Joint = joint, Body = body, ReelAudio = reelAudio, StaticBobber = staticBobber };
+            var child = new Instrument
+            {
+                Item = entry.Item,
+                Rod = rod,
+                Log = log,
+                Joint = joint,
+                Body = body,
+                ReelAudio = reelAudio,
+                StaticBobber = staticBobber,
+                HiddenBobber = !body.gameObject.activeSelf &&
+                    InstrumentAuthorityPolicy.ExpectedBobberActive(rod != null, entry.Item.sold),
+                Mode = InPersonalInventory(entry.Item) || IsBeltProjectionPending(entry.InstanceId)
+                    ? InstrumentMode.LocalBelt
+                    : InstrumentMode.LocalSimulated,
+            };
             if (rod != null) CacheFishComponents(child, ReadRodFish(rod));
             child.Rotator.ToWorldPos = p => child.Item.transform.TransformPoint(p);
             child.Rotator.ToWorldRot = r => child.Item.transform.rotation * r;
             _instruments[entry.InstanceId] = child; return child;
         }
+
+        private InstrumentMode ResolveInstrumentMode(ItemEntry entry, ShipItem item)
+        {
+            if (entry == null || item == null || !HasInstrument(item)) return InstrumentMode.LocalSimulated;
+            bool inLocalBelt = InPersonalInventory(item);
+            bool pendingLocalBelt = IsBeltProjectionPending(entry.InstanceId);
+            bool inLocalHand = LocalHand(item);
+            bool inRemoteBeltOrHidden = (entry.InventorySlot >= 0 && !inLocalBelt) ||
+                entry.ParkedRemoteHand || _hiddenVisuals.ContainsKey(item);
+            bool inContainer = entry.NativeContainerReplica || CrateIdOf(entry) != 0 ||
+                CargoPortOf(item) >= 0 || InStove(entry);
+            return InstrumentAuthorityPolicy.ResolveMode(
+                connectedSession: IsConnectedSession,
+                isBubbleLeader: SessionGateway.IsBubbleLeader(),
+                isBubbleMember: SessionGateway.IsBubbleMember(),
+                isHostTrackedId: _hostIds.Contains(entry.InstanceId),
+                inLocalHand: inLocalHand,
+                inLocalBelt: inLocalBelt,
+                pendingLocalBelt: pendingLocalBelt,
+                inRemoteBeltOrHidden: inRemoteBeltOrHidden,
+                inContainer: inContainer,
+                holderNetId: entry.HolderNetId,
+                localNetId: SessionGateway.LocalNetId());
+        }
+
         internal bool RemoteInstrument(ShipItem item)
         {
-            if (!IsConnectedSession || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
-            return (SessionGateway.IsBubbleMember() && _hostIds.Contains(entry.InstanceId)) ||
-                (SessionGateway.IsBubbleLeader() && entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId());
+            if (!IsConnectedSession || !HasInstrument(item) || !_byItem.TryGetValue(item, out var entry)) return false;
+            return InstrumentAuthorityPolicy.SuppressesNativeSimulation(ResolveInstrumentMode(entry, item));
         }
+
         // Native callbacks can run between a root action and the next 15 Hz send pass.
         // Complete authority transfer before letting them simulate the child.
         internal bool SuppressInstrumentSimulation(ShipItem item)
         {
-            bool remote = RemoteInstrument(item);
-            if (IsConnectedSession && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
+            if (!IsConnectedSession || !HasInstrument(item) || !_byItem.TryGetValue(item, out var entry))
+                return false;
+            var mode = ResolveInstrumentMode(entry, item);
+            var child = BindInstrument(entry);
+            if (child == null)
+                return InstrumentAuthorityPolicy.SuppressesNativeSimulation(mode);
+
+            if (mode == InstrumentMode.LocalBelt)
             {
-                var child = BindInstrument(entry);
-                if (child != null)
-                {
-                    if (remote) SlaveInstrument(child);
-                    else if (child.Slaved) RestoreInstrument(child, child.Latest);
-                    if (child.Slaved) return true;
-                }
+                EnterLocalBeltInstrument(child);
+                return false;
             }
-            return remote;
+            if (mode == InstrumentMode.HiddenStored)
+            {
+                SetInstrumentHidden(child, hidden: true);
+                return true;
+            }
+            if (mode == InstrumentMode.RemoteSimulated)
+            {
+                if (child.HiddenBobber) SetInstrumentHidden(child, hidden: false);
+                SlaveInstrument(child);
+                child.Mode = InstrumentMode.RemoteSimulated;
+                return true;
+            }
+
+            // LocalSimulated
+            if (child.Slaved || child.HiddenBobber || child.Mode != InstrumentMode.LocalSimulated)
+            {
+                bool forceLocalReset = child.Mode == InstrumentMode.LocalBelt || child.Mode == InstrumentMode.HiddenStored || child.HiddenBobber;
+                RestoreInstrument(child, forceLocalReset ? null : child.Latest, forceLocalReset);
+            }
+            return child.Slaved;
         }
+
         private static void SlaveInstrument(Instrument child)
         {
             if (child.Slaved) return;
-            child.Slaved = true; child.OriginalKinematic = child.Body.isKinematic;
+            child.Slaved = true;
+            child.OriginalKinematic = child.Rod != null && child.Item != null && child.Item.sold ? false : child.Body.isKinematic;
             child.OriginalInterpolation = child.Body.interpolation;
-            child.Item.StopAllCoroutines(); child.Body.isKinematic = true;
+            child.HasSavedInterpolation = true;
+            child.Item.StopAllCoroutines();
+            child.Body.isKinematic = true;
             child.Body.interpolation = RigidbodyInterpolation.None;
         }
+
+        private static void SetInstrumentHidden(Instrument child, bool hidden)
+        {
+            if (child?.Item == null || child.Body == null) return;
+            if (hidden)
+            {
+                SlaveInstrument(child);
+                SilenceInstrumentEffects(child);
+                ClearRemoteFishVisuals(child);
+                ClearInstrumentSamples(child);
+                child.Pending.Clear();
+                child.Stream.Reset();
+                child.Sent = null;
+                child.Resend = false;
+                child.HiddenBobber = true;
+                child.Mode = InstrumentMode.HiddenStored;
+                if (child.Body.gameObject.activeSelf)
+                    child.Body.gameObject.SetActive(false);
+                return;
+            }
+
+            bool expectedActive = InstrumentAuthorityPolicy.ExpectedBobberActive(child.Rod != null, child.Item.sold);
+            bool wasHidden = child.HiddenBobber || (expectedActive && !child.Body.gameObject.activeSelf);
+            if (!wasHidden) return;
+            child.HiddenBobber = false;
+            if (child.Body.gameObject.activeSelf != expectedActive)
+                child.Body.gameObject.SetActive(expectedActive);
+            if (!InPersonalInventory(child.Item) && CargoPortOf(child.Item) < 0)
+            {
+                if (child.Rod != null)
+                {
+                    if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(child.Rod);
+                    if (child.StaticBobber != null) child.StaticBobber.SetActive(!child.Item.sold);
+                }
+                if (child.Item.sold)
+                    SetBobberLayer(child, InstrumentAuthorityPolicy.WorldBobberLayer);
+                ParkBobberAtRod(child, resetLength: true);
+            }
+        }
+
+        private static void EnterLocalBeltInstrument(Instrument child)
+        {
+            if (child?.Item == null) return;
+            child.HiddenBobber = false;
+            if (child.Body != null)
+            {
+                bool expectedActive = InstrumentAuthorityPolicy.ExpectedBobberActive(child.Rod != null, child.Item.sold);
+                if (child.Body.gameObject.activeSelf != expectedActive)
+                    child.Body.gameObject.SetActive(expectedActive);
+            }
+            if (child.Slaved)
+            {
+                child.Slaved = false;
+                if (child.Body != null && child.HasSavedInterpolation)
+                    child.Body.interpolation = child.OriginalInterpolation;
+            }
+            ClearInstrumentSamples(child);
+            child.Pending.Clear();
+            child.Stream.Reset();
+            child.Sent = null;
+            child.Resend = false;
+            child.Mode = InstrumentMode.LocalBelt;
+        }
+
+        internal void OnLocalInstrumentEnteredBelt(ShipItem item)
+        {
+            if (item == null || !HasInstrument(item)) return;
+            try
+            {
+                _recentBeltWithdrawals.Remove(item);
+                if (_byItem.TryGetValue(item, out var entry))
+                {
+                    _waitingInstruments.Remove(entry.InstanceId);
+                    if (_instruments.TryGetValue(entry.InstanceId, out var child) || (child = BindInstrument(entry)) != null)
+                        EnterLocalBeltInstrument(child);
+                }
+            }
+            catch { }
+        }
+
+        internal void OnLocalInstrumentLeftBelt(ShipItem item)
+        {
+            if (item == null || !HasInstrument(item)) return;
+            _recentBeltWithdrawals.Add(item);
+        }
+
+        internal void SyncInstrumentHiddenState(ShipItem item, bool hidden)
+        {
+            if (item == null || !HasInstrument(item)) return;
+            try
+            {
+                if (_byItem.TryGetValue(item, out var entry))
+                {
+                    if (!_instruments.TryGetValue(entry.InstanceId, out var child))
+                        child = BindInstrument(entry);
+                    if (child != null)
+                    {
+                        if (hidden)
+                        {
+                            if (InPersonalInventory(item)) EnterLocalBeltInstrument(child);
+                            else
+                            {
+                                _waitingInstruments.Remove(entry.InstanceId);
+                                SetInstrumentHidden(child, hidden: true);
+                            }
+                        }
+                        else
+                        {
+                            if (InPersonalInventory(item) || IsBeltProjectionPending(entry.InstanceId))
+                                EnterLocalBeltInstrument(child);
+                            else
+                                SetInstrumentHidden(child, hidden: false);
+                        }
+                        return;
+                    }
+                }
+
+                ConfigurableJoint joint = item is ShipItemFishingRod rod
+                    ? (RefRodJoint != null ? RefRodJoint(rod) : ItemComponents.Read<ConfigurableJoint>(rod, "bobberJoint"))
+                    : item is ShipItemChipLog log
+                        ? (RefLogJoint != null ? RefLogJoint(log) : ItemComponents.Read<ConfigurableJoint>(log, "bobberJoint"))
+                        : null;
+                if (joint != null)
+                {
+                    bool expectedActive = InstrumentAuthorityPolicy.ExpectedBobberActive(item is ShipItemFishingRod, item.sold);
+                    bool wantActive = !hidden && expectedActive;
+                    if (joint.gameObject.activeSelf != wantActive)
+                        joint.gameObject.SetActive(wantActive);
+                }
+            }
+            catch { }
+        }
+
         private static void SilenceInstrumentEffects(Instrument child)
         {
             if (child == null) return;
@@ -234,33 +591,135 @@ namespace SailwindCoop.Sync
                 emission.enabled = false;
             }
         }
-        private static void RestoreInstrument(Instrument child, InstrumentStateMsg handoff = null)
+
+        private static void RestoreInstrument(Instrument child, InstrumentStateMsg handoff = null, bool forceLocalReset = false)
         {
-            if (!child.Slaved) return;
-            if (handoff == null) SilenceInstrumentEffects(child);
-            if (child.Body != null)
+            if (child == null) return;
+            if (child.Item != null && (InPersonalInventory(child.Item) || CargoPortOf(child.Item) >= 0))
             {
-                if (handoff != null)
+                EnterLocalBeltInstrument(child);
+                return;
+            }
+            if (!child.Slaved && !child.HiddenBobber && !forceLocalReset) return;
+
+            bool readyBodies = child.Body != null && child.Joint != null && child.Item != null;
+            if (readyBodies)
+            {
+                bool isRod = child.Rod != null;
+                bool sold = child.Item.sold;
+                float minLen = ReadMinLength(child);
+                float maxLen = ReadMaxLength(child);
+                Vector3 anchorWorld = ComputeBobberAnchorWorld(child);
+
+                bool coordReady = CoordSpace.Ready;
+                bool handoffPosFinite = false;
+                float handoffDist = float.PositiveInfinity;
+                bool hasFishComponent = false;
+                bool handoffHasFish = false;
+                bool handoffFishPrefabValid = true;
+                if (handoff != null && !forceLocalReset)
                 {
-                    if (child.Joint == null || !CoordSpace.Ready) return;
-                    if (child.Rod != null)
+                    handoffPosFinite = IsFiniteVector3(handoff.RealPos);
+                    if (coordReady && handoffPosFinite)
+                        handoffDist = Vector3.Distance(CoordSpace.RealToLocal(handoff.RealPos), anchorWorld);
+                    if (isRod)
                     {
                         var fish = ReadRodFish(child.Rod);
                         if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
-                        if (fish == null) return;
-                        if (handoff.FishPrefab > 0)
+                        hasFishComponent = fish != null;
+                        handoffHasFish = handoff.FishPrefab > 0;
+                        if (handoffHasFish)
                         {
                             var prefabs = PrefabsDirectory.instance?.directory;
-                            if (prefabs == null || handoff.FishPrefab >= prefabs.Length || prefabs[handoff.FishPrefab] == null) return;
+                            handoffFishPrefabValid = prefabs != null && handoff.FishPrefab < prefabs.Length && prefabs[handoff.FishPrefab] != null;
                         }
                     }
+                }
+
+                float currentDist = Vector3.Distance(child.Joint.transform.position, anchorWorld);
+                float currentLimit = child.Joint.linearLimit.limit;
+                bool currentChipLogThrown = child.Log != null &&
+                    (RefLogThrown != null ? RefLogThrown(child.Log) : ItemComponents.Read<bool>(child.Log, "thrown"));
+
+                var plan = InstrumentAuthorityPolicy.EvaluateRestore(
+                    isFishingRod: isRod,
+                    sold: sold,
+                    forceLocalReset: forceLocalReset,
+                    hasHandoff: handoff != null,
+                    coordSpaceReady: coordReady,
+                    handoffPosFinite: handoffPosFinite,
+                    handoffDistFromAnchor: handoffDist,
+                    handoffBodyActive: handoff != null && handoff.BodyActive,
+                    handoffKinematic: handoff != null && handoff.Kinematic,
+                    hasFishComponent: hasFishComponent,
+                    handoffHasFish: handoffHasFish,
+                    handoffFishPrefabValid: handoffFishPrefabValid,
+                    currentDistFromAnchor: currentDist,
+                    currentLimit: currentLimit,
+                    minLength: minLen,
+                    maxLength: maxLen,
+                    currentBodyActive: child.Body.gameObject.activeSelf && !child.HiddenBobber,
+                    currentLayer: child.Joint.gameObject.layer,
+                    currentChipLogThrown: currentChipLogThrown);
+
+                if (plan.Action == InstrumentRestoreAction.DeferWaitCoordSpace) return;
+
+                child.HiddenBobber = false;
+                if (child.Body.gameObject.activeSelf != plan.TargetBodyActive)
+                    child.Body.gameObject.SetActive(plan.TargetBodyActive);
+                if (isRod)
+                {
+                    if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(child.Rod);
+                    if (child.StaticBobber != null && child.StaticBobber.activeSelf != plan.TargetStaticBobberActive)
+                        child.StaticBobber.SetActive(plan.TargetStaticBobberActive);
+                }
+
+                if (plan.Action == InstrumentRestoreAction.ApplyHandoff && handoff != null)
+                {
                     child.Pose.ApplyAt(child.Joint.transform, handoff.Tick);
                     ApplyInstrumentFields(child, handoff, handoff, 0f);
                     ResumeFishSimulation(child, handoff);
                 }
-                child.Body.isKinematic = handoff?.Kinematic ?? child.OriginalKinematic;
-                child.Body.interpolation = child.OriginalInterpolation;
-                if (handoff != null && !handoff.Kinematic) child.Body.velocity = handoff.Velocity;
+                else
+                {
+                    SilenceInstrumentEffects(child);
+                    if (plan.Action == InstrumentRestoreAction.ResetToAnchor)
+                    {
+                        if (child.Slaved) ClearRemoteFishVisuals(child);
+                        ParkBobberAtRod(child, resetLength: true);
+                    }
+                    else if (child.Slaved && child.Rod != null)
+                    {
+                        var fish = ReadRodFish(child.Rod);
+                        if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
+                        if (fish != null && fish.currentFish != null)
+                        {
+                            float safeLimit = InstrumentAuthorityPolicy.SanitizeLineLength(child.Joint.linearLimit.limit, minLen, maxLen);
+                            if (RefFishLastLineLength != null) RefFishLastLineLength(fish) = safeLimit; else ItemComponents.Set(fish, "lastLineLength", safeLimit);
+                            if (RefFishSnapTimer != null) RefFishSnapTimer(fish) = 0f; else ItemComponents.Set(fish, "snapTimer", 0f);
+                        }
+                    }
+                }
+
+                if (plan.EnsureWorldLayer12)
+                    SetBobberLayer(child, InstrumentAuthorityPolicy.WorldBobberLayer);
+                if (child.Body.gameObject.activeSelf != plan.TargetBodyActive)
+                    child.Body.gameObject.SetActive(plan.TargetBodyActive);
+                if (isRod && child.StaticBobber != null && child.StaticBobber.activeSelf != plan.TargetStaticBobberActive)
+                    child.StaticBobber.SetActive(plan.TargetStaticBobberActive);
+
+                child.Body.isKinematic = plan.TargetKinematic;
+                if (child.HasSavedInterpolation)
+                    child.Body.interpolation = child.OriginalInterpolation;
+                if (plan.ApplyHandoffVelocity && handoff != null)
+                {
+                    child.Body.velocity = IsFiniteVector3(handoff.Velocity) ? handoff.Velocity : Vector3.zero;
+                }
+                else if (!plan.TargetKinematic && plan.Action == InstrumentRestoreAction.ResetToAnchor)
+                {
+                    child.Body.velocity = Vector3.zero;
+                    child.Body.angularVelocity = Vector3.zero;
+                }
             }
             if (child.Rod != null)
             {
@@ -274,9 +733,13 @@ namespace SailwindCoop.Sync
                 if (RefLogHolding != null) RefLogHolding(child.Log) = false; else ItemComponents.Set(child.Log, "holding", false);
                 if (RefLogThrowing != null) RefLogThrowing(child.Log) = false; else ItemComponents.Set(child.Log, "throwing", false);
             }
+            child.HiddenBobber = false;
             child.Slaved = false;
+            child.Mode = InstrumentMode.LocalSimulated;
             ClearInstrumentSamples(child);
             child.Pending.Clear();
+            child.Stream.Reset();
+            child.Resend = true;
         }
         private static void ResumeFishSimulation(Instrument child, InstrumentBody state)
         {
@@ -424,7 +887,12 @@ namespace SailwindCoop.Sync
         /// <summary>Host: a client finished loading and has no instrument child state yet.</summary>
         public void ResyncInstruments()
         {
-            foreach (var child in _instruments.Values) { child.Stream.Reset(); child.Resend = true; }
+            foreach (var child in _instruments.Values)
+            {
+                child.Stream.Reset();
+                if (child.Mode == InstrumentMode.LocalSimulated || child.Mode == InstrumentMode.RemoteSimulated)
+                    child.Resend = true;
+            }
         }
         internal void OnScopedInstrumentRouteChanged(bool producerChanged)
         {
@@ -443,7 +911,8 @@ namespace SailwindCoop.Sync
                 }
                 child.Stream.Reset();
                 child.Sent = null;
-                child.Resend = true;
+                if (child.Mode == InstrumentMode.LocalSimulated || child.Mode == InstrumentMode.RemoteSimulated)
+                    child.Resend = true;
             }
         }
 
@@ -451,26 +920,179 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
+            if (ResolveInstrumentMode(entry, item) != InstrumentMode.LocalSimulated) return;
             var child = BindInstrument(entry); if (child == null) return;
             if (SessionGateway.IsBubbleMember() && !LocalHand(item)) return; // Drop uses its separate final hook below.
             SendInstrument(entry, child, true);
         }
+        internal void OnInstrumentSold(ShipItem item)
+        {
+            if (item == null || !HasInstrument(item) || !item.sold) return;
+            try
+            {
+                if (_byItem.TryGetValue(item, out var entry))
+                {
+                    var child = BindInstrument(entry);
+                    if (child != null)
+                    {
+                        var mode = ResolveInstrumentMode(entry, item);
+                        if (mode == InstrumentMode.HiddenStored || child.HiddenBobber) return;
+                        if (child.Rod != null)
+                        {
+                            if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(child.Rod);
+                            if (child.StaticBobber != null && child.StaticBobber.activeSelf) child.StaticBobber.SetActive(false);
+                            if (child.Body != null && !child.Body.gameObject.activeSelf) child.Body.gameObject.SetActive(true);
+                            Vector3 initial = ReadInitialBobberPos(child);
+                            if (child.Joint != null && IsFiniteVector3(initial) && initial.sqrMagnitude > 1e-8f)
+                                child.Joint.connectedAnchor = initial;
+                            if (mode == InstrumentMode.LocalSimulated && !child.Slaved)
+                            {
+                                SetBobberLayer(child, InstrumentAuthorityPolicy.WorldBobberLayer);
+                                ParkBobberAtRod(child, resetLength: true);
+                                if (child.Body != null) child.Body.isKinematic = false;
+                            }
+                        }
+                        return;
+                    }
+                }
+                if (item is ShipItemFishingRod rod)
+                {
+                    var joint = RefRodJoint != null ? RefRodJoint(rod) : ItemComponents.Read<ConfigurableJoint>(rod, "bobberJoint");
+                    var body = RefRodBody != null ? RefRodBody(rod) : ItemComponents.Read<Rigidbody>(rod, "bobberBody");
+                    var staticBobber = RefRodStaticBobber != null ? RefRodStaticBobber(rod) : ItemComponents.Read<GameObject>(rod, "staticBobber");
+                    if (staticBobber != null && staticBobber.activeSelf) staticBobber.SetActive(false);
+                    if (body != null && !body.gameObject.activeSelf && !_hiddenVisuals.ContainsKey(item) && CargoPortOf(item) < 0)
+                        body.gameObject.SetActive(true);
+                    if (joint != null && body != null && body.gameObject.activeSelf && !InPersonalInventory(item))
+                    {
+                        Vector3 initial = RefRodInitialBobberPos != null ? RefRodInitialBobberPos(rod) : DefaultRodInitialBobberPos;
+                        if (!IsFiniteVector3(initial) || initial.sqrMagnitude <= 1e-8f) initial = DefaultRodInitialBobberPos;
+                        joint.connectedAnchor = initial;
+                        var tr = rod.transform;
+                        Vector3 anchorWorld = tr.localScale.sqrMagnitude < 0.25f
+                            ? tr.position + tr.rotation * initial
+                            : tr.TransformPoint(initial);
+                        joint.transform.SetPositionAndRotation(anchorWorld, tr.rotation);
+                    }
+                }
+            }
+            catch { }
+        }
+
         private void InstrumentPickedUp(ShipItem item)
         {
-            if (!_byItem.TryGetValue(item, out var entry) || !HasInstrument(item)) return;
+            if (item == null || !HasInstrument(item)) return;
+            bool withdrewFromBelt = _recentBeltWithdrawals.Remove(item);
+            if (!_byItem.TryGetValue(item, out var entry))
+            {
+                if (withdrewFromBelt) ResetUnboundWithdrawnInstrument(item);
+                return;
+            }
             var child = BindInstrument(entry);
-            if (child == null) return;
+            if (child == null)
+            {
+                if (withdrewFromBelt) ResetUnboundWithdrawnInstrument(item);
+                return;
+            }
+            bool fromBeltOrHidden = withdrewFromBelt || child.Mode == InstrumentMode.LocalBelt ||
+                child.Mode == InstrumentMode.HiddenStored || child.HiddenBobber;
+            if (fromBeltOrHidden)
+            {
+                _waitingInstruments.Remove(entry.InstanceId);
+                RestoreInstrument(child, handoff: null, forceLocalReset: true);
+                return;
+            }
             ApplyPendingInstrumentSamples(entry, child);
-            RestoreInstrument(child, child.Latest);
-            child.Stream.Reset();
+            bool needsInvariantRepair = child.Slaved || child.HiddenBobber ||
+                (child.Rod != null && child.Item.sold &&
+                    (child.Body.isKinematic || !child.Body.gameObject.activeSelf ||
+                     child.Joint.gameObject.layer == InstrumentAuthorityPolicy.InventoryBobberLayer));
+            if (needsInvariantRepair)
+                RestoreInstrument(child, child.Slaved ? child.Latest : null, forceLocalReset: !child.Slaved);
+            else
+            {
+                child.Mode = InstrumentMode.LocalSimulated;
+                child.Stream.Reset();
+                child.Resend = true;
+            }
+        }
+
+        private static void ResetUnboundWithdrawnInstrument(ShipItem item)
+        {
+            try
+            {
+                var rod = item as ShipItemFishingRod;
+                var log = item as ShipItemChipLog;
+                var joint = rod != null
+                    ? (RefRodJoint != null ? RefRodJoint(rod) : ItemComponents.Read<ConfigurableJoint>(rod, "bobberJoint"))
+                    : log != null
+                        ? (RefLogJoint != null ? RefLogJoint(log) : ItemComponents.Read<ConfigurableJoint>(log, "bobberJoint"))
+                        : null;
+                var body = rod != null
+                    ? (RefRodBody != null ? RefRodBody(rod) : ItemComponents.Read<Rigidbody>(rod, "bobberBody"))
+                    : log != null
+                        ? (RefLogBody != null ? RefLogBody(log) : ItemComponents.Read<Rigidbody>(log, "bobberBody"))
+                        : null;
+                if (joint == null || body == null || !item.sold) return;
+                if (!body.gameObject.activeSelf) body.gameObject.SetActive(true);
+                if (rod != null)
+                {
+                    var staticBobber = RefRodStaticBobber != null ? RefRodStaticBobber(rod) : ItemComponents.Read<GameObject>(rod, "staticBobber");
+                    if (staticBobber != null && staticBobber.activeSelf) staticBobber.SetActive(false);
+                }
+                Vector3 initial = rod != null
+                    ? (RefRodInitialBobberPos != null ? RefRodInitialBobberPos(rod) : DefaultRodInitialBobberPos)
+                    : (RefLogInitialBobberPos != null ? RefLogInitialBobberPos(log) : joint.connectedAnchor);
+                if (!IsFiniteVector3(initial) || (rod != null && initial.sqrMagnitude <= 1e-8f))
+                    initial = rod != null ? DefaultRodInitialBobberPos : Vector3.zero;
+                var tr = item.transform;
+                Vector3 anchorWorld = tr.localScale.sqrMagnitude < 0.25f
+                    ? tr.position + tr.rotation * initial
+                    : tr.TransformPoint(initial);
+                joint.transform.SetPositionAndRotation(anchorWorld, tr.rotation);
+                try
+                {
+                    joint.gameObject.GetComponentsInChildren(true, BobberLayerScratch);
+                    for (int i = 0; i < BobberLayerScratch.Count; i++)
+                    {
+                        var t = BobberLayerScratch[i];
+                        if (t != null && t.gameObject.layer != InstrumentAuthorityPolicy.WorldBobberLayer)
+                            t.gameObject.layer = InstrumentAuthorityPolicy.WorldBobberLayer;
+                    }
+                }
+                finally { BobberLayerScratch.Clear(); }
+                body.isKinematic = rod == null;
+                if (!body.isKinematic)
+                {
+                    body.velocity = Vector3.zero;
+                    body.angularVelocity = Vector3.zero;
+                }
+            }
+            catch { }
         }
         internal void InstrumentDropped(ShipItem item)
         {
+            if (item != null) _recentBeltWithdrawals.Remove(item);
             if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
+            if (InPersonalInventory(item) || IsBeltProjectionPending(entry.InstanceId))
+            {
+                OnLocalInstrumentEnteredBelt(item);
+                return;
+            }
             var child = BindInstrument(entry); if (child == null) return;
+            if (entry.NativeContainerReplica || CrateIdOf(entry) != 0 || CargoPortOf(item) >= 0 || InStove(entry))
+            {
+                _waitingInstruments.Remove(entry.InstanceId);
+                SetInstrumentHidden(child, hidden: true);
+                return;
+            }
             SendInstrument(entry, child, true);
-            if (SessionGateway.IsBubbleMember()) SlaveInstrument(child);
+            if (SessionGateway.IsBubbleMember())
+            {
+                SlaveInstrument(child);
+                child.Mode = InstrumentMode.RemoteSimulated;
+            }
         }
         private void TickInstruments(float dt)
         {
@@ -480,6 +1102,8 @@ namespace SailwindCoop.Sync
             bool send = _instrumentTimer >= interval;
             if (send) _instrumentTimer %= interval;
             if (!send) return;
+            if (_recentBeltWithdrawals.Count > 0)
+                _recentBeltWithdrawals.RemoveWhere(IsNullShipItem);
             foreach (var pair in _instruments)
                 if (!_byInstanceId.TryGetValue(pair.Key, out var alive) || alive.Item != pair.Value.Item ||
                     pair.Value.Joint == null || pair.Value.Body == null)
@@ -495,14 +1119,31 @@ namespace SailwindCoop.Sync
             {
                 var entry = _instrumentEntries[i];
                 var child = BindInstrument(entry); if (child == null) continue;
-                if (_waitingInstruments.TryGetValue(entry.InstanceId, out var waiting)) { ReceiveInstrument(entry, child, waiting); _waitingInstruments.Remove(entry.InstanceId); }
-                bool remote = RemoteInstrument(child.Item);
-                if (remote) SlaveInstrument(child); else RestoreInstrument(child, child.Latest);
-                if (!remote && child.Slaved) continue; // A binding wait must not publish the stale local simulation.
-                if (SessionGateway.IsBubbleLeader())
+                var mode = ResolveInstrumentMode(entry, child.Item);
+                if (mode == InstrumentMode.LocalBelt)
                 {
-                    if (!remote) SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
-                    else if (child.Resend && child.Latest != null && child.SampleHolder == entry.HolderNetId)
+                    _waitingInstruments.Remove(entry.InstanceId);
+                    EnterLocalBeltInstrument(child);
+                    continue;
+                }
+                if (mode == InstrumentMode.HiddenStored)
+                {
+                    _waitingInstruments.Remove(entry.InstanceId);
+                    SetInstrumentHidden(child, hidden: true);
+                    continue;
+                }
+                if (mode == InstrumentMode.RemoteSimulated)
+                {
+                    if (child.HiddenBobber) SetInstrumentHidden(child, hidden: false);
+                    if (_waitingInstruments.TryGetValue(entry.InstanceId, out var waiting))
+                    {
+                        ReceiveInstrument(entry, child, waiting);
+                        _waitingInstruments.Remove(entry.InstanceId);
+                    }
+                    SlaveInstrument(child);
+                    child.Mode = InstrumentMode.RemoteSimulated;
+                    if (SessionGateway.IsBubbleLeader() && child.Resend && child.Latest != null &&
+                        child.SampleHolder == entry.HolderNetId && entry.InventorySlot < 0 && !child.HiddenBobber)
                     {
                         // Use the actual source snapshot for a joining peer, even if the guest stopped moving.
                         var resend = NextStateMsg(child, child.Latest.Final);
@@ -512,8 +1153,21 @@ namespace SailwindCoop.Sync
                         SessionGateway.Send(resend, DeliveryMethod.ReliableOrdered);
                         child.Resend = false;
                     }
+                    continue;
                 }
-                else if (SessionGateway.IsBubbleMember() && LocalHand(child.Item)) SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
+
+                // LocalSimulated
+                _waitingInstruments.Remove(entry.InstanceId);
+                if (child.Slaved || child.HiddenBobber || child.Mode != InstrumentMode.LocalSimulated)
+                {
+                    bool forceLocalReset = child.Mode == InstrumentMode.LocalBelt || child.Mode == InstrumentMode.HiddenStored || child.HiddenBobber;
+                    RestoreInstrument(child, forceLocalReset ? null : child.Latest, forceLocalReset);
+                }
+                if (child.Slaved) continue; // A binding wait must not publish the stale local simulation.
+                if (SessionGateway.IsBubbleLeader())
+                    SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
+                else if (SessionGateway.IsBubbleMember() && LocalHand(child.Item))
+                    SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
             }
         }
         private readonly List<int> _expiredInstruments = new List<int>();
@@ -523,7 +1177,9 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected() || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading) return;
             if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
             {
-                foreach (var pair in _instruments)
+                if (_recentBeltWithdrawals.Count > 0)
+                _recentBeltWithdrawals.RemoveWhere(IsNullShipItem);
+            foreach (var pair in _instruments)
                 {
                     if (!pair.Value.Slaved) continue;
                     SilenceInstrumentEffects(pair.Value);
@@ -534,11 +1190,14 @@ namespace SailwindCoop.Sync
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
             var players = CoopBehaviour.Instance?.Players;
+            if (_recentBeltWithdrawals.Count > 0)
+                _recentBeltWithdrawals.RemoveWhere(IsNullShipItem);
             foreach (var pair in _instruments)
             {
                 var child = pair.Value;
-                if (child.Item == null || child.Body == null || child.Joint == null || !child.Slaved || !RemoteInstrument(child.Item) ||
-                    !_byInstanceId.TryGetValue(pair.Key, out var entry)) continue;
+                if (child.Item == null || child.Body == null || child.Joint == null || !child.Slaved || child.HiddenBobber ||
+                    child.Mode != InstrumentMode.RemoteSimulated || !_byInstanceId.TryGetValue(pair.Key, out var entry) ||
+                    ResolveInstrumentMode(entry, child.Item) != InstrumentMode.RemoteSimulated) continue;
                 ApplyPendingInstrumentSamples(entry, child);
                 if (child.Visuals.Count == 0) continue;
                 double tick = child.SampleHolder != 0 && players != null &&
@@ -579,24 +1238,111 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;
             var entry = HostLookup(msg.InstanceId, msg.PrefabIndex); var child = BindInstrument(entry);
             if (child == null || !entry.Requests.Accept(actor, msg.RequestId, true)) return;
+            var mode = ResolveInstrumentMode(entry, child.Item);
+            if (mode == InstrumentMode.LocalBelt || mode == InstrumentMode.HiddenStored) return;
             uint parentRevision = BuildState(entry, _clock.ServerTick).Revision;
             // A preceding handoff's child stream cannot cross a later root action. A final
             // drop may still carry the pre-ack revision when it names that exact root request.
             if (!entry.InstrumentEpoch.Accept(msg.ParentRevision, parentRevision, actor, msg.RequestId)) return;
             if (!child.Requests.AcceptPose(actor, msg.RequestId, msg.Tick)) return;
-            bool remote = RemoteInstrument(child.Item);
-            if (remote) SlaveInstrument(child); else RestoreInstrument(child, child.Latest);
+            bool remote = mode == InstrumentMode.RemoteSimulated;
+            if (remote)
+            {
+                if (child.HiddenBobber) SetInstrumentHidden(child, hidden: false);
+                SlaveInstrument(child);
+                child.Mode = InstrumentMode.RemoteSimulated;
+            }
+            else if (child.Slaved || child.HiddenBobber)
+            {
+                RestoreInstrument(child, child.Latest);
+            }
+            if (!CoordSpace.Ready || !IsFiniteVector3(msg.RealPos)) return;
             // Keep the original capture time so the same sample can play with the owner's root pose.
             var state = new InstrumentStateMsg { Final = msg.Final, ParentRevision = parentRevision, Revision = ++child.Revision };
             CopyInstrument(msg, state);
+            bool isRod = child.Rod != null;
+            bool sold = child.Item.sold;
+            float minLen = ReadMinLength(child);
+            float maxLen = ReadMaxLength(child);
+            state.Kinematic = InstrumentAuthorityPolicy.SanitizeInboundLeaderKinematic(isRod, sold, state.Kinematic);
+            if (!IsFiniteVector3(state.Velocity)) state.Velocity = Vector3.zero;
+            if (!IsValidQuaternion(state.Rot)) state.Rot = child.Item.transform.rotation;
+            if (!IsFiniteVector3(state.RotatorPos)) state.RotatorPos = Vector3.zero;
+            if (!IsValidQuaternion(state.RotatorRot)) state.RotatorRot = Quaternion.identity;
+            state.Limit = InstrumentAuthorityPolicy.SanitizeLineLength(state.Limit, minLen, maxLen);
+            state.TargetLength = InstrumentAuthorityPolicy.SanitizeLineLength(state.TargetLength, minLen, maxLen);
+            state.ReelVolume = InstrumentAuthorityPolicy.SanitizeUnitScalar(state.ReelVolume);
+            state.Bend = InstrumentAuthorityPolicy.SanitizeUnitScalar(state.Bend);
+            state.FishEnergy = InstrumentAuthorityPolicy.SanitizeFiniteFloat(state.FishEnergy, 0f);
+            state.FishTension = InstrumentAuthorityPolicy.SanitizeFiniteFloat(state.FishTension, 0f);
+            state.FishTimer = InstrumentAuthorityPolicy.SanitizeFiniteFloat(state.FishTimer, 0f);
+            state.FishPullForce = InstrumentAuthorityPolicy.SanitizeFiniteFloat(state.FishPullForce, 0f);
+            state.FishSnapTimer = InstrumentAuthorityPolicy.SanitizeFiniteFloat(state.FishSnapTimer, 0f);
+            if (isRod && sold)
+            {
+                state.BodyActive = true;
+                state.StaticBobberActive = false;
+            }
+            else if (isRod)
+            {
+                state.BodyActive = false;
+                state.StaticBobberActive = true;
+                state.Kinematic = true;
+                state.FishPrefab = 0;
+                state.Splash = false;
+                state.TensionSound = false;
+            }
+            Vector3 anchorWorld = ComputeBobberAnchorWorld(child);
+            bool plausible = (!isRod || sold) && InstrumentAuthorityPolicy.IsHandoffPositionPlausible(
+                finite: true,
+                distFromAnchor: Vector3.Distance(CoordSpace.RealToLocal(state.RealPos), anchorWorld),
+                maxLength: maxLen);
+            if (!plausible)
+            {
+                state.RealPos = CoordSpace.LocalToReal(anchorWorld);
+                state.Rot = child.Item.transform.rotation;
+                state.Velocity = Vector3.zero;
+                state.Limit = minLen;
+                state.TargetLength = minLen;
+                state.Thrown = false;
+                state.FishPrefab = 0;
+                state.Splash = false;
+                state.TensionSound = false;
+            }
+            if (isRod && state.FishPrefab > 0)
+            {
+                var prefabs = PrefabsDirectory.instance?.directory;
+                if (prefabs == null || state.FishPrefab >= prefabs.Length || prefabs[state.FishPrefab] == null)
+                    state.FishPrefab = 0;
+            }
             BufferInstrument(child, state, entry.HolderNetId);
             if (!remote)
             {
-                child.Pose.ApplyAt(child.Joint.transform, state.Tick);
-                ApplyInstrumentFields(child, state, state, 0f);
-                ResumeFishSimulation(child, state);
-                child.Body.isKinematic = msg.Kinematic;
-                if (!msg.Kinematic) child.Body.velocity = msg.Velocity;
+                if (plausible)
+                {
+                    child.Pose.ApplyAt(child.Joint.transform, state.Tick);
+                    ApplyInstrumentFields(child, state, state, 0f);
+                    ResumeFishSimulation(child, state);
+                }
+                else
+                {
+                    SilenceInstrumentEffects(child);
+                    ClearRemoteFishVisuals(child);
+                    if (isRod && !sold)
+                    {
+                        if (child.Body.gameObject.activeSelf) child.Body.gameObject.SetActive(false);
+                        if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(child.Rod);
+                        if (child.StaticBobber != null && !child.StaticBobber.activeSelf) child.StaticBobber.SetActive(true);
+                    }
+                    ParkBobberAtRod(child, resetLength: true);
+                }
+                if (sold) SetBobberLayer(child, InstrumentAuthorityPolicy.WorldBobberLayer);
+                child.Body.isKinematic = state.Kinematic;
+                if (!state.Kinematic && plausible)
+                    child.Body.velocity = state.Velocity;
+                ClearInstrumentSamples(child);
+                child.Stream.Reset();
+                child.Resend = true;
             }
             // If the owner's stream has settled, no later pose will repair a dropped relay.
             SessionGateway.Send(state, state.Final || !SessionGateway.CanSendUnreliable()
@@ -622,9 +1368,12 @@ namespace SailwindCoop.Sync
         }
         private void ReceiveInstrument(ItemEntry entry, Instrument child, InstrumentStateMsg msg)
         {
-            if (entry.PrefabIndex != msg.PrefabIndex || LocalHand(child.Item) || unchecked((int)(msg.ParentRevision - entry.Gate.Version)) < 0) return;
+            if (entry.PrefabIndex != msg.PrefabIndex || unchecked((int)(msg.ParentRevision - entry.Gate.Version)) < 0) return;
+            if (ResolveInstrumentMode(entry, child.Item) != InstrumentMode.RemoteSimulated) return;
             if (!child.Gate.Receive(msg.Revision, msg.Tick, 0, 0, SessionGateway.LocalNetId(), out var semantic, out var pose)) return;
+            if (child.HiddenBobber) SetInstrumentHidden(child, hidden: false);
             SlaveInstrument(child);
+            child.Mode = InstrumentMode.RemoteSimulated;
             child.Pending.Enqueue(msg);
             ApplyPendingInstrumentSamples(entry, child);
         }
@@ -645,6 +1394,11 @@ namespace SailwindCoop.Sync
 
         private void BufferInstrument(Instrument child, InstrumentStateMsg msg, uint holder)
         {
+            if (msg == null || !IsFiniteVector3(msg.RealPos)) return;
+            Quaternion safeRot = IsValidQuaternion(msg.Rot) ? msg.Rot : (child.Item != null ? child.Item.transform.rotation : Quaternion.identity);
+            Vector3 safeVel = IsFiniteVector3(msg.Velocity) ? msg.Velocity : Vector3.zero;
+            Vector3 safeRotatorPos = IsFiniteVector3(msg.RotatorPos) ? msg.RotatorPos : Vector3.zero;
+            Quaternion safeRotatorRot = IsValidQuaternion(msg.RotatorRot) ? msg.RotatorRot : Quaternion.identity;
             // A new source may have captured its first pose before the old source's last pose.
             // Ordinary item revisions keep the previous samples for interpolation.
             if (child.Latest != null && child.SampleHolder != holder && msg.Tick <= child.Latest.Tick)
@@ -654,8 +1408,8 @@ namespace SailwindCoop.Sync
             child.SettledAtTick = long.MinValue;
             double localNow = _clock.LocalTimeMs;
             child.Playback.Observe(msg.Tick, localNow + _clock.OffsetMs, localNow);
-            child.Pose.Push(msg.Tick, msg.RealPos, msg.Rot, msg.Velocity);
-            child.Rotator.Push(msg.Tick, msg.RotatorPos, msg.RotatorRot);
+            child.Pose.Push(msg.Tick, msg.RealPos, safeRot, safeVel);
+            child.Rotator.Push(msg.Tick, safeRotatorPos, safeRotatorRot);
             child.Visuals.Push(msg);
         }
 
@@ -675,10 +1429,21 @@ namespace SailwindCoop.Sync
 
         private static void ApplyInstrumentFields(Instrument child, InstrumentBody msg, InstrumentBody next, float blend)
         {
-            var limit = child.Joint.linearLimit; limit.limit = Mathf.Lerp(msg.Limit, next.Limit, blend); child.Joint.linearLimit = limit;
-            if (child.Body.gameObject.activeSelf != msg.BodyActive) child.Body.gameObject.SetActive(msg.BodyActive);
-            float reelVolume = Mathf.Lerp(msg.ReelVolume, next.ReelVolume, blend);
-            float targetLength = Mathf.Lerp(msg.TargetLength, next.TargetLength, blend);
+            float minLen = ReadMinLength(child);
+            float maxLen = ReadMaxLength(child);
+            float limitFrom = InstrumentAuthorityPolicy.SanitizeLineLength(msg.Limit, minLen, maxLen);
+            float limitTo = InstrumentAuthorityPolicy.SanitizeLineLength(next.Limit, minLen, maxLen);
+            var limit = child.Joint.linearLimit; limit.limit = Mathf.Lerp(limitFrom, limitTo, blend); child.Joint.linearLimit = limit;
+            bool targetBodyActive = child.Rod != null && child.Item != null && child.Item.sold ? true : msg.BodyActive;
+            if (child.Body.gameObject.activeSelf != targetBodyActive) child.Body.gameObject.SetActive(targetBodyActive);
+            float reelVolume = Mathf.Lerp(
+                InstrumentAuthorityPolicy.SanitizeUnitScalar(msg.ReelVolume),
+                InstrumentAuthorityPolicy.SanitizeUnitScalar(next.ReelVolume),
+                blend);
+            float targetLength = Mathf.Lerp(
+                InstrumentAuthorityPolicy.SanitizeLineLength(msg.TargetLength, minLen, maxLen),
+                InstrumentAuthorityPolicy.SanitizeLineLength(next.TargetLength, minLen, maxLen),
+                blend);
             if (child.Rod != null)
             {
                 var rod = child.Rod;
@@ -711,12 +1476,16 @@ namespace SailwindCoop.Sync
                         child.ReelAudio.Play();
                 }
 
-                float bend = Mathf.Lerp(msg.Bend, next.Bend, blend);
+                float bend = Mathf.Lerp(
+                    InstrumentAuthorityPolicy.SanitizeUnitScalar(msg.Bend),
+                    InstrumentAuthorityPolicy.SanitizeUnitScalar(next.Bend),
+                    blend);
                 if (RefRodBend != null) RefRodBend(rod) = bend; else ItemComponents.Set(rod, "currentRodBend", bend);
                 if (CallRodUpdateBend != null) CallRodUpdateBend(rod); else InvokeInstrument(rod, "UpdateBend");
 
                 if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(rod);
-                if (child.StaticBobber != null && child.StaticBobber.activeSelf != msg.StaticBobberActive) child.StaticBobber.SetActive(msg.StaticBobberActive);
+                bool targetStaticBobber = rod.sold ? false : msg.StaticBobberActive;
+                if (child.StaticBobber != null && child.StaticBobber.activeSelf != targetStaticBobber) child.StaticBobber.SetActive(targetStaticBobber);
 
                 var fish = ReadRodFish(rod);
                 if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
@@ -725,8 +1494,10 @@ namespace SailwindCoop.Sync
                     var prefabs = PrefabsDirectory.instance?.directory;
                     var prefab = prefabs != null && msg.FishPrefab > 0 && msg.FishPrefab < prefabs.Length ? prefabs[msg.FishPrefab] : null;
                     fish.currentFish = prefab; fish.fishDead = msg.FishDead;
-                    if (RefFishEnergy != null) RefFishEnergy(fish) = msg.FishEnergy; else ItemComponents.Set(fish, "fishEnergy", msg.FishEnergy);
-                    if (RefFishTension != null) RefFishTension(fish) = msg.FishTension; else ItemComponents.Set(fish, "currentTargetTension", msg.FishTension);
+                    float safeFishEnergy = InstrumentAuthorityPolicy.SanitizeFiniteFloat(msg.FishEnergy, 0f);
+                    float safeFishTension = InstrumentAuthorityPolicy.SanitizeFiniteFloat(msg.FishTension, 0f);
+                    if (RefFishEnergy != null) RefFishEnergy(fish) = safeFishEnergy; else ItemComponents.Set(fish, "fishEnergy", safeFishEnergy);
+                    if (RefFishTension != null) RefFishTension(fish) = safeFishTension; else ItemComponents.Set(fish, "currentTargetTension", safeFishTension);
                     if (prefab != child.LastAppliedFishPrefab)
                     {
                         child.LastAppliedFishPrefab = prefab;
@@ -767,7 +1538,7 @@ namespace SailwindCoop.Sync
         }
         private static readonly Dictionary<Type, Dictionary<string, MethodInfo>> InstrumentCalls = new Dictionary<Type, Dictionary<string, MethodInfo>>();
         private void ClearInstruments()
-        { foreach (var child in _instruments.Values) RestoreInstrument(child); _instruments.Clear(); _waitingInstruments.Clear(); _expiredInstruments.Clear(); _instrumentTimer = 0; }
+        { foreach (var child in _instruments.Values) RestoreInstrument(child); _instruments.Clear(); _waitingInstruments.Clear(); _expiredInstruments.Clear(); _recentBeltWithdrawals.Clear(); _instrumentTimer = 0; }
     }
     internal static class InstrumentPosePatches
     {

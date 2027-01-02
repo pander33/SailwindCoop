@@ -110,6 +110,7 @@
     <Compile Include="..\..\Sync\Players\PoseSupportOrder.cs" Link="PoseSupportOrder.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />
+    <Compile Include="..\..\Sync\Items\InstrumentAuthorityPolicy.cs" Link="Sync\Items\InstrumentAuthorityPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\HingePlayback.cs" Link="HingePlayback.cs" />
     <Compile Include="..\..\Sync\Boats\FrozenBodyWatch.cs" Link="FrozenBodyWatch.cs" />
     <Compile Include="..\..\Sync\Boats\BoatPresentation.cs" Link="BoatPresentation.cs" />

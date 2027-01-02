@@ -58,6 +58,8 @@ internal static partial class Program
             Assert(!BetterFishingLureContract.MatchesRodBody(23, replacement, 23, true, body), "previous body, same id");
             Assert(!BetterFishingLureContract.MatchesRodBody(23, null, 23, true, null), "missing body");
         });
+        Test("Better Fishing SwapLureV1: readiness fence gates pending member hands and leader reliable hand flush is wired",
+            VerifyBetterFishingSwapLureReadiness);
         Test("Better Fishing shop mesh contract rewrites MakeShopItem mesh copy and rejects branch labels",
             VerifyBetterFishingShopMeshContract);
         Test("Better Fishing shared-world settings are tracked in ModCatalog",
@@ -185,9 +187,80 @@ internal static partial class Program
         Assert(!BetterFishingLureContract.BlockMutation(true, false), "Solo must pass through");
         Assert(!BetterFishingLureContract.BlockMutation(false, true), "mod-owned synchronization must not be overridden");
         Assert(!BetterFishingLureContract.AllowNativeOrFailClosed(()=>throw new InvalidOperationException(), _=>throw new InvalidOperationException()), "recognised Dedicated exception cannot restore vendor mutation");
-        bool nativeResult = false, prefixResult = true;
-        Assert(!BetterFishingLureContract.SuppressOuterMutation(ref nativeResult, ref prefixResult) && nativeResult && !prefixResult,
-            "both the mutating vendor prefix and the native game's original method must be skipped");
+        bool nativeResult = true, prefixResult = true;
+        Assert(!BetterFishingLureContract.SuppressOuterMutation(ref nativeResult, ref prefixResult) && !nativeResult && !prefixResult,
+            "both the mutating vendor prefix and vanilla OnItemClick must be skipped, and OnItemClick must return false so GoPointer does not drop the held lure");
+    }
+
+    private static void VerifyBetterFishingSwapLureReadiness()
+    {
+        // Member ready: tracked, settled gates, confirmed local hand.
+        Assert(BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: false, isBubbleMember: true, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: false, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: false,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: false,
+            sourceConfirmedLocalHand: true, sourceHolderNetId: 7, localNetId: 7),
+            "ready member hand and settled rod must be allowed to submit SwapLureV1");
+
+        // Member with pending pickup/crate gate (e.g. just withdrew hook from crate) must wait safely.
+        Assert(!BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: false, isBubbleMember: true, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: false, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: false,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: true,
+            sourceConfirmedLocalHand: true, sourceHolderNetId: 7, localNetId: 7),
+            "pending source gate on member must wait before sending SwapLureV1");
+
+        // Member without confirmed local hand custody must wait safely.
+        Assert(!BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: false, isBubbleMember: true, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: false, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: false,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: false,
+            sourceConfirmedLocalHand: false, sourceHolderNetId: 7, localNetId: 7),
+            "unconfirmed local hand on member must wait before sending SwapLureV1");
+
+        // Bubble leader with local hand (HolderNetId == 0 or localNetId) passes readiness for reliable flush.
+        Assert(BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: true, isBubbleMember: false, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: false, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: false,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: false,
+            sourceConfirmedLocalHand: false, sourceHolderNetId: 0, localNetId: 3),
+            "bubble leader with locally held lure must pass readiness for reliable hand flush");
+
+        // Deck handover freeze, nailed rod, held rod, or belted rod must be rejected cleanly.
+        Assert(!BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: true, isBubbleMember: false, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: true, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: false,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: false,
+            sourceConfirmedLocalHand: true, sourceHolderNetId: 3, localNetId: 3),
+            "nailed rod cannot enter SwapLureV1");
+        Assert(!BetterFishingLureContract.CanSubmitSwapLure(
+            isBubbleLeader: true, isBubbleMember: false, rodId: 100, sourceId: 200,
+            rodSold: true, rodNailed: false, rodHeld: false, rodInBelt: false, rodInContainer: false, rodPendingDrop: false,
+            sourceSold: true, sourceLocallyHeld: true, sourceInBelt: false, sourceInContainer: false, deckAuthorityHeld: true,
+            rodHostTracked: true, sourceHostTracked: true, rodGatePending: false, sourceGatePending: false,
+            sourceConfirmedLocalHand: true, sourceHolderNetId: 3, localNetId: 3),
+            "deck handover freeze must block SwapLureV1");
+
+        // Verify Cecil IL wiring in SailwindCoop.dll.
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var client = plugin.MainModule.GetType("SailwindCoop.Sync.BetterFishingSwapLureClient");
+        var tryReq = client.Methods.Single(m => m.Name == "TryRequest");
+        Assert(tryReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryPrepareSwapLureInputs"),
+            "BetterFishingSwapLureClient.TryRequest must route through ItemSync.TryPrepareSwapLureInputs");
+
+        var sync = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var prepare = sync.Methods.Single(m => m.Name == "TryPrepareSwapLureInputs");
+        Assert(prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CanSubmitSwapLure") &&
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasPendingDynamic") &&
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "KnownServerItem") &&
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
+            prepare.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "SessionGateway" && mr.Name == "Send"),
+            "ItemSync.TryPrepareSwapLureInputs must check pending dynamic/spawn readiness, evaluate CanSubmitSwapLure, record leader pose, and flush leader states via SessionGateway.Send");
     }
     private static void VerifySwapLureGrantFence()
     {

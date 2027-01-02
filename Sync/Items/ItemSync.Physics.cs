@@ -890,6 +890,7 @@ namespace SailwindCoop.Sync
                     var cleaner = item.GetComponentInChildren<Cleaner>(true);
                     if (cleaner != null) cleaner.enabled = !hidden;
                 }
+                Instance?.SyncInstrumentHiddenState(item, hidden);
             }
             catch { }
         }
@@ -929,6 +930,7 @@ namespace SailwindCoop.Sync
                         irb.transform.localScale = Vector3.one;
                     }
                 }
+                Instance?.SyncInstrumentHiddenState(item, hidden: false);
             }
             catch { }
         }
@@ -1448,6 +1450,7 @@ namespace SailwindCoop.Sync
                     if (inCrate || inCargo || (wasContainerReplica && !inBelt))
                         SetRootCollider(item, true);
                     RestoreHiddenVisualsOnly(item, restoreScale: !inBelt);
+                    Instance?.SyncInstrumentHiddenState(item, hidden: false);
                     _puppetAwaitingStart.Remove(item);
                     if (irb != null)
                     {

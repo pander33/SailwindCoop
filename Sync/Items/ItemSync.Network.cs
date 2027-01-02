@@ -34,14 +34,16 @@ namespace SailwindCoop.Sync
             if (item is ShipItemTotem pickupTotem) { pickupTotem.amount = 0f; ItemComponents.ApplyRemoteTotemCharge(pickupTotem, 0f); }
             CancelPendingDynamic(item);
             _droppedBeforeBind.Remove(item);
-            if (pointer != null && pointer.GetHeldItem() == item) InstrumentPickedUp(item);
+            bool pickedInLocalHand = pointer != null && pointer.GetHeldItem() == item;
             int pickedId = InstanceIdOf(item);
-            _pendingBeltProjections.Remove(pickedId);
+            if (_pendingBeltProjections.Remove(pickedId))
+                OnLocalInstrumentLeftBelt(item);
             _pendingBootstrapMemberships.Remove(pickedId);
             if (_byItem.TryGetValue(item, out var pickedEntry))
                 ReleaseNativeContainerReplica(pickedEntry);
             if (SessionGateway.IsBubbleLeader())
             {
+                if (pickedInLocalHand) InstrumentPickedUp(item);
                 WakeSupportedItems(item);
                 CancelCrateRequest(pickedId);
                 _pendingCargoRequests.Remove(pickedId);
@@ -52,6 +54,7 @@ namespace SailwindCoop.Sync
             RefreshItems(force: true);
             if (!_byItem.TryGetValue(item, out var e))
             {
+                if (pickedInLocalHand) InstrumentPickedUp(item);
                 // Not synced (no stable id / not sold): the host keeps its copy where it lay.
                 Remember("local pickup NOT tracked '" + item.name + "' id=" + InstanceIdOf(item) +
                          " prefab=" + PrefabIndexOf(item) + " sold=" + item.sold);
@@ -59,6 +62,7 @@ namespace SailwindCoop.Sync
             }
 
             PrepareLocalPickupPose(pointer, item);
+            if (pickedInLocalHand) InstrumentPickedUp(item);
             SyncHeldBoatMembership(item);
             // Taken off a hook that holds it only on the host: this copy has the host's attached flag
             // but no joint, and the game's OnPickup clears the flags only through a joint. Left set,
@@ -2199,6 +2203,7 @@ namespace SailwindCoop.Sync
             // (OnItemClick/DetachHook/OnLoad), поэтому после сетевого health зовём UpdateHook сами —
             // иначе удочка «выглядит без крючка», хотя health уже 1 (и наоборот).
             if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
+            if (soldChanged && sold && HasInstrument(item)) OnInstrumentSold(item);
             if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
             if (item is ShipItemCompass compass && compass.chronoLatitude != null && !localOwnedAmount)
                 ItemComponents.ApplyRemoteChronometer(compass, amount);

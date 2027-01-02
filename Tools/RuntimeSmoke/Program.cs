@@ -600,6 +600,12 @@ internal static partial class Program
             Console.WriteLine("Runtime Better Fishing aliases: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--instrument-authority-only"))
+        {
+            RunInstrumentAuthorityTests();
+            Console.WriteLine("Runtime instrument authority: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--mission-reward-only"))
         {
             Test("a delivery reward goes to the server and comes back as a projection", VerifyMissionRewardRoute);
@@ -2494,6 +2500,7 @@ internal static partial class Program
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
             RunNativeTitleMenuTests();
             RunBetterFishingPrefabAliasTests();
+            RunInstrumentAuthorityTests();
             RunKemyDedicatedTests();
             RunPostalKemyReleaseTests();
             Test("startup notice reports the real fault for compatible patch families", VerifyStartupTextForNativePatchFamily);
@@ -4454,8 +4461,8 @@ internal static partial class Program
         {
             { "PlayerCrouching", new[] { "crouching", "initialHeight", "currentHeadHeight" } },
             { "FootstepsAudio", new[] { "currentClips", "stepLength", "maxSpeed", "audio" } },
-            { "ShipItemFishingRod", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "currentRodBend", "staticBobber", "fish" } },
-            { "ShipItemChipLog", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "thrown" } },
+            { "ShipItemFishingRod", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "currentRodBend", "staticBobber", "fish", "initialBobberPos", "minLength", "maxLength" } },
+            { "ShipItemChipLog", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "thrown", "initialBobberPos", "minLength", "maxLength" } },
             { "FishingRodFish", new[] { "rod", "rodRotator", "tensionAudio", "fishEnergy", "currentTargetTension", "fishTimer", "pullForce", "snapTimer", "lastLineLength" } },
             { "GPButtonSteeringWheel", new[] { "locked", "rotHandle" } },
             { "GoPointer", new[] { "stickyClickedButton", "clickedButton", "bigItemLocalPos", "bigItemLocalRot", "decolLocalPos", "pointedAtButton", "hit", "heldItem", "currentThrowPower" } },
