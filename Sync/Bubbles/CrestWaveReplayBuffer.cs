@@ -100,6 +100,7 @@ namespace SailwindCoop.Sync
         internal const int MaxParamSamples = 64;
         internal const double MaxExtrapolationMs = 500.0;
         internal const double MaxInitialBackProjectMs = 1000.0;
+        internal const float LiveMergeTimeToleranceSec = 0.02f;
 
         private uint _routeBubble, _routeEpoch, _routeLeader;
         private readonly List<WaveBaseRecord> _bases = new List<WaveBaseRecord>(MaxBases);
@@ -132,7 +133,7 @@ namespace SailwindCoop.Sync
         internal static bool NeedsLiveMerge(float previousTime, float[] previousWeights, float[] previousDirections,
             double[][] previousPhases, in SampledWaveFrame next)
         {
-            if (Math.Abs(previousTime - next.WaveTime) > 0.5f) return true;
+            bool hasVisibleSet = false;
             for (int s = 0; s < next.Base.Sets.Length; s++)
             {
                 var set = next.Base.Sets[s];
@@ -140,6 +141,7 @@ namespace SailwindCoop.Sync
                     ? (s == 0 ? next.W0 : s == 1 ? next.W1 : next.W2) : 0f;
                 if (Math.Abs(previousWeights[s] - weight) >= 0.002f) return true;
                 if (Math.Max(previousWeights[s], weight) < 0.002f) continue;
+                hasVisibleSet = true;
                 if (Math.Abs(LerpAngle(previousDirections[s], set.Direction, 1f) - previousDirections[s]) > 0.5f)
                     return true;
                 double[] previous = previousPhases[s];
@@ -148,7 +150,10 @@ namespace SailwindCoop.Sync
                     if (Math.Abs(CrestPhaseMath.ShortestPhaseError((float)set.WorldPhases[i], (float)previous[i])) >= 0.005f)
                         return true;
             }
-            return false;
+            if (!hasVisibleSet) return false;
+            float lowTime = Math.Min(previousTime, next.WaveTime);
+            float highTime = Math.Max(previousTime, next.WaveTime);
+            return highTime > (float)(lowTime + LiveMergeTimeToleranceSec);
         }
 
         internal bool SetRoute(uint bubble, uint epoch, uint leader)

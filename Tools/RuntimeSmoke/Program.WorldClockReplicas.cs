@@ -190,6 +190,32 @@ internal static partial class Program
             "differences in a weight-zero inactive set are not visible");
     }
 
+    private static void TestMergeToleranceAndSpectrumSeed()
+    {
+        Assert(CrestWaveReplayBuffer.LiveMergeTimeToleranceSec == 0.02f,
+            "live merge wave-time tolerance starts at 20 ms");
+        var target = CrestMergeTestFrame();
+        float[] weights = { 1f, 0f, 0f }, dirs = { 20f, 20f, 20f };
+        var phases = target.Base.Sets.Select(s => s.WorldPhases).ToArray();
+        bool Merge(float previous) => CrestWaveReplayBuffer.NeedsLiveMerge(previous, weights, dirs, phases, target);
+        Assert(!Merge(500.01f) && Merge(500.03f) && Merge(499.51f),
+            "only visible wave clock gaps over 20 ms need a live merge");
+        target.WaveTime = 0f;
+        Assert(!Merge(0.02f) && Merge(0.020000001f), "the merge tolerance is strictly exclusive");
+        target.WaveTime = 1000f;
+        Assert(!Merge(1000f + 0.02f) && Merge(1000.021f), "round the boundary at the clock's float precision");
+        target.WaveTime = 1000f + 0.02f;
+        Assert(!Merge(1000f) && Merge(999.999f), "merge time tolerance is symmetric across clock direction");
+        target.WaveTime = 1000000f;
+        Assert(!Merge(1000000f) && Merge(1000000.0625f), "a large clock's first representable step exceeds 20 ms");
+        weights[0] = 0f;
+        target.ActiveMask = 0;
+        Assert(!Merge(0f), "inactive sets cannot expose a clock jump");
+        target.ActiveMask = 1;
+        target.W0 = weights[0] = 0.001f;
+        Assert(!Merge(0f), "sub-visible weights cannot expose a clock jump");
+    }
+
     private static void TestCrestInterruptedMerge()
     {
         var buffer = new CrestWaveReplayBuffer();
