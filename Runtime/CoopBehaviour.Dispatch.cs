@@ -368,6 +368,7 @@ namespace SailwindCoop.Runtime
                                 Missions.Resync();
                                 Interactions.SendInitialHatches();
                                 Items.SendTradeSaleBaseline();
+                                CrestWater.SendWavePhasesNow();
                                 break;
                         }
                     }

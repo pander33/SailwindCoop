@@ -43,12 +43,28 @@ internal static partial class Program
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == eastNetId) &&
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == westNetId), "three separate active bubbles");
 
-        void Cycle(uint sid, float time, long? captured = null) =>
+        uint baseSeq = 0u;
+        void Cycle(uint sid, float time, long? captured = null)
+        {
+            var s = host.Sessions.ById[sid];
             SendModWireMsg(host, sid, new EnvStateMsg { Tick = captured ?? host.CurrentLogicMsExternal(), HasCrest = true, CrestOceanTime = time,
-                HostTimeScale = 1f, CrestWindWavesWeight = 0.6f, WindRot = Quaternion.identity, WavesRot = Quaternion.identity });
+                HostTimeScale = 1f, CrestWindWavesWeight = 0.6f, WindRot = Quaternion.identity, WavesRot = Quaternion.identity,
+                CrestSourceBubble = s.Routing.BubbleId, CrestSourceEpoch = s.Routing.BubbleEpoch,
+                CrestSourceLeader = s.NetId, CrestBaseId = 1u, CrestActiveMask = 7 });
+        }
 
-        void Phases(uint sid, float value) =>
-            SendModWireMsg(host, sid, new WavePhasesMsg { Sets = new[] { new[] { value, 0.8f } } });
+        void Phases(uint sid, float value)
+        {
+            var s = host.Sessions.ById[sid];
+            SendModWireMsg(host, sid, new WavePhasesMsg
+            {
+                SourceBubble = s.Routing.BubbleId, SourceEpoch = s.Routing.BubbleEpoch, SourceLeader = s.NetId,
+                BaseId = ++baseSeq, ServerTick = host.CurrentLogicMsExternal(), OceanTime = 50f, Rate = 1f,
+                ActiveMask = 7, WavesInertia = 10f,
+                Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.5f, 0.5f, 0.5f },
+                Sets = new[] { new[] { value }, new[] { 0.8f }, new[] { 0.9f } },
+            });
+        }
 
         void Waves(uint sid, float time)
         {
@@ -119,7 +135,7 @@ internal static partial class Program
         Phases(phaseOnly, 0.23f);
         host.Tick(tick += 500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime < 0f &&
-            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.23f, 0.8f })),
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.23f, 0.8f, 0.9f })),
             "the first new leader can supply its phases before it has sent wind or a cycle");
 
         uint latest = ReplaceProducer(phaseOnly);
@@ -133,7 +149,7 @@ internal static partial class Program
         Phases(latest, 0.92f);
         host.Tick(tick += 500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 96f &&
-            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f })),
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f, 0.9f })),
             "prewarm resumes with both samples from the same current leader");
 
         // No membership change: expiry must be advertised once, and a fresh sample
@@ -141,7 +157,7 @@ internal static partial class Program
         tx.Sent.Clear();
         host.Tick(tick += 7500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime < 0f &&
-            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f })),
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f, 0.9f })),
             "the legacy cycle expires independently of the slower phase stream");
         tx.Sent.Clear();
         host.Tick(tick += 500L);
@@ -150,7 +166,7 @@ internal static partial class Program
         Cycle(latest, 112f);
         host.Tick(tick += 500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 112f &&
-            p.PhasesWindAndInertia.Length == 2), "fresh cycle reapplies to an existing prewarm view");
+            p.PhasesWindAndInertia.Length == 3), "fresh cycle reapplies to an existing prewarm view");
         tx.Sent.Clear();
         host.Tick(tick += 3100L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 112f &&
@@ -159,9 +175,16 @@ internal static partial class Program
         Phases(latest, 0.71f);
         host.Tick(tick += 500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() &&
-            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.71f, 0.8f })), "phase stream also recovers");
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.71f, 0.8f, 0.9f })), "phase stream also recovers");
         tx.Sent.Clear();
-        SendModWireMsg(host, latest, new WavePhasesMsg { Sets = new[] { new float[BubblePrewarmMsg.MaxPhases + 1] } });
+        var latestSess = host.Sessions.ById[latest];
+        SendModWireMsg(host, latest, new WavePhasesMsg
+        {
+            SourceBubble = latestSess.Routing.BubbleId, SourceEpoch = latestSess.Routing.BubbleEpoch, SourceLeader = latestSess.NetId,
+            BaseId = ++baseSeq, ServerTick = host.CurrentLogicMsExternal(), OceanTime = 112f, Rate = 1f, ActiveMask = 7, WavesInertia = 10f,
+            Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.5f, 0.5f, 0.5f },
+            Sets = new[] { new float[WavePhasesMsg.MaxPhasesPerSet], new float[WavePhasesMsg.MaxPhasesPerSet], new float[WavePhasesMsg.MaxPhasesPerSet] },
+        });
         host.Tick(tick += 500L);
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.PhasesWindAndInertia.Length == 0),
             "an oversized legacy phase layout cannot masquerade as an exact truncated match");

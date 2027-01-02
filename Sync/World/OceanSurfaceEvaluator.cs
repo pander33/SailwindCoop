@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
         private static int _waveCount;
         private static float _precomputedFixedTime = -1f;
         private static int _precomputedFrame = -1;
+        private static int _precomputedWaveVersion = -1;
         private static OceanRenderer _precomputedOcean;
 
         private static readonly Dictionary<ushort, float> _lastSimWaveY = new Dictionary<ushort, float>();
@@ -81,6 +82,7 @@ namespace SailwindCoop.Sync
             _waveCount = 0;
             _precomputedFixedTime = -1f;
             _precomputedFrame = -1;
+            _precomputedWaveVersion = -1;
             _precomputedOcean = null;
             _fadeOcean = null;
         }
@@ -139,13 +141,16 @@ namespace SailwindCoop.Sync
         internal static bool EnsurePrecomputed(OceanRenderer ocean, CrestWaterSync waterSync)
         {
             if (ocean == null || ocean._lodTransform == null || ocean.CurrentLodCount < 2) return false;
+            int waveVersion = CrestWaterSync.AppliedWaveVersion;
             if (_precomputedOcean == ocean &&
                 _precomputedFrame == Time.frameCount &&
+                _precomputedWaveVersion == waveVersion &&
                 Mathf.Approximately(_precomputedFixedTime, Time.fixedTime))
                 return _waveCount > 0;
 
             _precomputedOcean = ocean;
             _precomputedFrame = Time.frameCount;
+            _precomputedWaveVersion = waveVersion;
             _precomputedFixedTime = Time.fixedTime;
             _waveCount = 0;
 
@@ -153,7 +158,7 @@ namespace SailwindCoop.Sync
             if (sets == null || sets.Length == 0) return false;
 
             float oceanGravity = ocean.Gravity;
-            float currentTime = ocean.CurrentTime;
+            float currentTime = CrestWaterSync.ResolveWaveEvaluationTime(ocean);
             float firstBand = ocean._lodTransform.MaxWavelength(0) * 0.5f;
             if (!(firstBand > 0f)) return false;
             const float TwoPi = 2f * Mathf.PI;

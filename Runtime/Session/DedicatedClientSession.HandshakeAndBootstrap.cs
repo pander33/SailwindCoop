@@ -1266,9 +1266,9 @@ namespace SailwindCoop.Runtime
                 if (SupportsShelfReservations && ReferenceEquals(peer, _serverPeer)) ReceiveShelfGrant(result);
                 return;
             }
-            // A negotiated receiver must never use an unscoped sample
-            // delayed behind a BubbleAssign on another channel.
-            if (SupportsCrestAtomicFollowerClock && CrestWaveRouting.IsLegacyStream(type))
+            // Protocol 161: EnvState and WavePhases always arrive stamped in RelayStampedEnvelope.
+            // Never accept an unscoped sample delayed behind a BubbleAssign on another channel.
+            if (CrestWaveRouting.IsLegacyStream(type))
                 return;
             if (_authority.HasBubbleAssignment && !IsAcceptedBubblePeerMessage(msg))
                 return;

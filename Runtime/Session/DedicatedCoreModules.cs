@@ -24,31 +24,31 @@ namespace SailwindCoop.Runtime
                 if (!_session.SupportsCrestVisual || _session.State != DedicatedClientState.Playing) return;
                 var frame = (CrestPrewarmVisualMsg)msg;
                 var authority = _session.AuthorityInternal;
-                if (frame.SourceBubble == frame.ReceiverBubble)
-                {
-                    if (_session.SupportsCrestAtomicFollowerClock)
-                        _session.WaveSlewer.AddFollowerVisualTarget(frame, authority);
-                }
-                else
+                if (frame.SourceBubble != frame.ReceiverBubble)
                     _session.WaveSlewer.AddVisualTarget(frame, authority, _session.SupportsCrestAtomicFollowerClock);
             });
         }
 
         public override void OnFrameTick(float dt)
         {
-            _session.WaveSlewer.Tick(dt, _session.CrestWaterInternal);
+            // Under Protocol 161 unified replay, live bubble-merge wave transitions are handled
+            // inside CrestWaterSync.Replay without mutating leader phases or installing TimeProviderCustom.
+            if (!CrestWaveClockPatches.Installed)
+                _session.WaveSlewer.Tick(dt, _session.CrestWaterInternal);
             if (!_session.SupportsCrestVisual || _session.State != DedicatedClientState.Playing ||
                 !_session.AuthorityInternal.IsBubbleLeader || UnityEngine.Time.unscaledTime < _nextCrestSample) return;
             _nextCrestSample = UnityEngine.Time.unscaledTime + 1.5f;
             CrestPrewarmVisualMsg sample = _session.CrestWaterInternal?.CaptureVisualPrewarm(
                 _session.AuthorityInternal, _session.AssignedNetId, _session.CurrentStreamTick);
+            _session.WaveSlewer.CountCapture(sample != null);
             if (sample != null) _session.Send(sample, DeliveryMethod.ReliableUnordered);
         }
 
         public override void OnBubbleRoleChanged(uint bubbleId, bool isLeader)
         {
-            if (!_session.SupportsCrestAtomicFollowerClock) return;
             var authority = _session.AuthorityInternal;
+            _session.CrestWaterInternal?.OnBubbleRouteChanged(authority);
+            if (!_session.SupportsCrestAtomicFollowerClock || CrestWaveClockPatches.Installed) return;
             bool following = authority.HasBubbleAssignment && !authority.IsBubbleLeader;
             _session.CrestWaterInternal?.OnPrimaryWaveSource(following ? authority.ActiveBubbleId : 0u,
                 following ? authority.ActiveBubbleEpoch : 0u, following ? authority.LeaderNetId : 0u);
@@ -135,6 +135,33 @@ namespace SailwindCoop.Runtime
         private int _joinHitchMembers;
         private uint _joinHitchBubbleId;
         private uint _joinHitchEpoch;
+        private RelayStampedEnvelopeMsg _pendingFutureWaveBase;
+        private NetPeer _pendingFutureWaveBasePeer;
+        private float _pendingFutureWaveBaseAt;
+
+        private void DeliverStampedCrestSample(RelayStampedEnvelopeMsg env, NetPeer peer)
+        {
+            byte[] data = env.InnerPayload ?? System.Array.Empty<byte>();
+            var reader = new LiteNetLib.Utils.NetDataReader(data, 0, data.Length);
+            var sample = Protocol.ReadBody(env.InnerMsgType, reader);
+            if (sample != null && reader.AvailableBytes == 0)
+                _session.RaiseGameMessageInternal(env.InnerMsgType, sample, peer);
+        }
+
+        private void DrainPendingFutureWaveBase(CoopSessionContext authority)
+        {
+            var env = _pendingFutureWaveBase;
+            var peer = _pendingFutureWaveBasePeer;
+            float age = UnityEngine.Time.unscaledTime - _pendingFutureWaveBaseAt;
+            _pendingFutureWaveBase = null;
+            _pendingFutureWaveBasePeer = null;
+            _pendingFutureWaveBaseAt = 0f;
+            if (env == null || peer == null || age > 2.0f ||
+                authority == null || !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
+                !CrestWaveRouting.MatchesFollowerRoute(env, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                return;
+            DeliverStampedCrestSample(env, peer);
+        }
 
         public BubblesDedicatedModule(DedicatedClientSession session) => _session = session;
         public override string ModuleId => "core.bubbles";
@@ -255,7 +282,10 @@ namespace SailwindCoop.Runtime
                 if (authority.IsBubbleLeader && authority.HasBubbleAssignment &&
                     (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch ||
                      authority.LeaderNetId != oldLeader || memberAdded))
+                {
                     CoopBehaviour.Instance?.NpcBoats?.QueueDedicatedBaseline();
+                    CoopBehaviour.Instance?.CrestWater?.SendWavePhasesNow();
+                }
                 if (_session.SupportsScopedAuthorityV1)
                     SailwindCoop.ModApi.ModApiRuntime.PruneDedicatedScopedVesselEvents(assign.Reason);
                 else
@@ -269,6 +299,7 @@ namespace SailwindCoop.Runtime
                     _session.AssignedNetId,
                     assign.Reason.ToString());
                 _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
+                DrainPendingFutureWaveBase(authority);
             });
             router.Register(MsgType.BubblePrewarm, (msg, _) =>
             {
@@ -310,15 +341,28 @@ namespace SailwindCoop.Runtime
                 if (CrestWaveRouting.IsLegacyStream(env.InnerMsgType))
                 {
                     var authority = _session.AuthorityInternal;
-                    if (!_session.SupportsCrestAtomicFollowerClock || !_session.IsServerPeer(peer) ||
-                        _session.State != DedicatedClientState.Playing || !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
-                        !CrestWaveRouting.MatchesFollowerRoute(env, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                    if (!_session.IsServerPeer(peer) || _session.State != DedicatedClientState.Playing)
                         return;
-                    byte[] data = env.InnerPayload ?? System.Array.Empty<byte>();
-                    var reader = new LiteNetLib.Utils.NetDataReader(data, 0, data.Length);
-                    var sample = Protocol.ReadBody(env.InnerMsgType, reader);
-                    if (sample != null && reader.AvailableBytes == 0)
-                        _session.RaiseGameMessageInternal(env.InnerMsgType, sample, peer);
+                    if (!authority.HasBubbleAssignment || authority.IsBubbleLeader ||
+                        !CrestWaveRouting.MatchesFollowerRoute(env, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                    {
+                        // Channel 2 (WavePhases) can arrive slightly ahead of Channel 0 (BubbleAssign)
+                        // on a handover/merge/join. Buffer one fresh base for any other bubble or newer
+                        // epoch (BubbleEpoch is per-bubble, not global) and drain on BubbleAssign.
+                        if (env.InnerMsgType == MsgType.WavePhases &&
+                            env.BubbleId != 0u && env.BubbleEpoch != 0u &&
+                            env.TrueSenderNetId != 0u && env.TrueSenderNetId != _session.AssignedNetId &&
+                            (!authority.HasBubbleAssignment ||
+                             env.BubbleId != authority.ActiveBubbleId ||
+                             env.BubbleEpoch > authority.ActiveBubbleEpoch))
+                        {
+                            _pendingFutureWaveBase = env;
+                            _pendingFutureWaveBasePeer = peer;
+                            _pendingFutureWaveBaseAt = UnityEngine.Time.unscaledTime;
+                        }
+                        return;
+                    }
+                    DeliverStampedCrestSample(env, peer);
                     return;
                 }
                 if (env.InnerMsgType == MsgType.BoatState)
@@ -362,6 +406,9 @@ namespace SailwindCoop.Runtime
             _joinHitchWindowRemaining = 0f;
             _joinHitchMaxFrameMs = 0f;
             _joinHitchFrames = 0;
+            _pendingFutureWaveBase = null;
+            _pendingFutureWaveBasePeer = null;
+            _pendingFutureWaveBaseAt = 0f;
             _session.Bubbles.Clear();
         }
     }

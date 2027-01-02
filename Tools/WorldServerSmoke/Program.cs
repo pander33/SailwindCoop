@@ -3284,10 +3284,18 @@ internal static partial class Program
                 // Oversized Unreliable relay (> MTU) from client and direct from LiteNetLibWorldTransport must auto-upgrade cleanly
                 TestUdpClient leader = c1.AssignedNetId == c1.LeaderNetId ? c1 : c2;
                 TestUdpClient member = ReferenceEquals(leader, c1) ? c2 : c1;
-                float[] bigPhases = new float[1024];
-                for (int i = 0; i < bigPhases.Length; i++) bigPhases[i] = i * 0.5f;
-                leader.Send(new WavePhasesMsg { Sets = new[] { bigPhases } }, DeliveryMethod.Unreliable);
-                PumpUntil(() => member.ReceivedTypes.Contains(MsgType.WavePhases), 5000, host, c1, c2, c2);
+                float[] bigPhases = new float[112];
+                for (int i = 0; i < bigPhases.Length; i++) bigPhases[i] = (i * 0.5f) % 6.28f;
+                var leaderBubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.LeaderNetId == leader.AssignedNetId);
+                leader.Send(new WavePhasesMsg
+                {
+                    SourceBubble = leaderBubble.BubbleId, SourceEpoch = leaderBubble.BubbleEpoch, SourceLeader = leader.AssignedNetId,
+                    BaseId = 1u, ServerTick = host.CurrentLogicMsExternal(), OceanTime = 50f, Rate = 1f, ActiveMask = 7, WavesInertia = 10f,
+                    Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.5f, 1.5f, 0.5f },
+                    Sets = new[] { bigPhases, (float[])bigPhases.Clone(), (float[])bigPhases.Clone() },
+                }, DeliveryMethod.Unreliable);
+                PumpUntil(() => member.ReceivedAll.Any(m => m is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.WavePhases),
+                    5000, host, c1, c2, c2);
 
                 byte[] bigPayload = new byte[4096];
                 for (int i = 0; i < bigPayload.Length; i++) bigPayload[i] = (byte)(i & 0x7F);
@@ -3659,6 +3667,7 @@ internal static partial class Program
                 "Explicit valid VesselId must also update VesselDeck item");
 
             // Send EnvStateMsg + WavePhasesMsg as bubble leader 20u (distinct values), then move uncrewed approachVessel into Prewarm ring (1600m away)
+            var s20 = host.Sessions.ById[20u];
             SendMsg(20u, new EnvStateMsg
             {
                 Tick = host.CurrentLogicMsExternal(),
@@ -3676,10 +3685,18 @@ internal static partial class Program
                 CrestWindWavesWeight = 0.5f,
                 HostTimeScale = 1f,
                 CrestDistanceToLand = 250f,
+                CrestSourceBubble = s20.Routing.BubbleId,
+                CrestSourceEpoch = s20.Routing.BubbleEpoch,
+                CrestSourceLeader = s20.NetId,
+                CrestBaseId = 1u,
+                CrestActiveMask = 7,
             });
             SendMsg(20u, new WavePhasesMsg
             {
-                Sets = new[] { new[] { 9.0f } },
+                SourceBubble = s20.Routing.BubbleId, SourceEpoch = s20.Routing.BubbleEpoch, SourceLeader = s20.NetId,
+                BaseId = 1u, ServerTick = host.CurrentLogicMsExternal(), OceanTime = 55.0f, Rate = 1f, ActiveMask = 7, WavesInertia = 10f,
+                Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.5f, 0.5f, 0.5f },
+                Sets = new[] { new[] { 9.0f }, new[] { 1.0f }, new[] { 2.0f } },
             });
 
             cap.Sent.Clear();
@@ -3734,6 +3751,7 @@ internal static partial class Program
             Assert(host.PlayingCount == 2 && host.Clusterer.CurrentBubbles.Count == 2,
                 "Expected 2 Playing peers in 2 separate bubbles");
 
+            var s21 = host.Sessions.ById[21u];
             SendMsg(21u, new EnvStateMsg
             {
                 Tick = host.CurrentLogicMsExternal(),
@@ -3751,10 +3769,18 @@ internal static partial class Program
                 CrestWindWavesWeight = 0.75f,
                 HostTimeScale = 1f,
                 CrestDistanceToLand = 420f,
+                CrestSourceBubble = s21.Routing.BubbleId,
+                CrestSourceEpoch = s21.Routing.BubbleEpoch,
+                CrestSourceLeader = s21.NetId,
+                CrestBaseId = 1u,
+                CrestActiveMask = 7,
             });
             SendMsg(21u, new WavePhasesMsg
             {
-                Sets = new[] { new[] { 0.25f, 0.5f }, new[] { 1.25f } },
+                SourceBubble = s21.Routing.BubbleId, SourceEpoch = s21.Routing.BubbleEpoch, SourceLeader = s21.NetId,
+                BaseId = 1u, ServerTick = host.CurrentLogicMsExternal(), OceanTime = 123.5f, Rate = 1f, ActiveMask = 7, WavesInertia = 10f,
+                Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.75f, 0.5f, 0.5f },
+                Sets = new[] { new[] { 0.25f }, new[] { 0.5f }, new[] { 1.25f } },
             });
 
             cap.Sent.Clear();
@@ -6962,6 +6988,7 @@ internal static partial class Program
             uint netC = AuthPw(72u, idC, "RemoteLeaderC", remoteVessel, 10);
             uint netD = AuthPw(73u, idD, "RemoteFollowerD", remoteVessel, 100);
 
+            var s72 = pwHost.Sessions.ById[72u];
             SendPw(72u, new EnvStateMsg
             {
                 Tick = pwHost.CurrentLogicMsExternal(),
@@ -6979,8 +7006,19 @@ internal static partial class Program
                 CrestWindWavesWeight = 0.6f,
                 HostTimeScale = 1f,
                 CrestDistanceToLand = 300f,
+                CrestSourceBubble = s72.Routing.BubbleId,
+                CrestSourceEpoch = s72.Routing.BubbleEpoch,
+                CrestSourceLeader = s72.NetId,
+                CrestBaseId = 1u,
+                CrestActiveMask = 7,
             });
-            SendPw(72u, new WavePhasesMsg { Sets = new[] { new[] { 0.4f, 0.8f } } });
+            SendPw(72u, new WavePhasesMsg
+            {
+                SourceBubble = s72.Routing.BubbleId, SourceEpoch = s72.Routing.BubbleEpoch, SourceLeader = s72.NetId,
+                BaseId = 1u, ServerTick = pwHost.CurrentLogicMsExternal(), OceanTime = 77.5f, Rate = 1f, ActiveMask = 7, WavesInertia = 10f,
+                Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, 0f, 0f }, Weights = new float[] { 0.6f, 0.5f, 0.5f },
+                Sets = new[] { new[] { 0.4f }, new[] { 0.8f }, new[] { 0.9f } },
+            });
 
             long pwTick = 2000L;
             prewarmCap.Sent.Clear();

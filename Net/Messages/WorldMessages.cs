@@ -49,6 +49,18 @@ namespace SailwindCoop.Net
         // sea is the one the host's boat floats on (Protocol 95).
         public float CrestDistanceToLand;
         public bool CrestEyesClosed;
+        // Protocol 161: producer route, wave base correlation, active set mask, and all 3 sets'
+        // actual weights and directions so followers replay waves at shared presentation tick R.
+        public uint CrestSourceBubble;
+        public uint CrestSourceEpoch;
+        public uint CrestSourceLeader;
+        public uint CrestBaseId;
+        public byte CrestActiveMask;
+        public float CrestInertia0Weight;
+        public float CrestInertia1Weight;
+        public float CrestWindDirection;
+        public float CrestInertia0Direction;
+        public float CrestInertia1Direction;
 
         public MsgType Type => MsgType.EnvState;
 
@@ -77,6 +89,19 @@ namespace SailwindCoop.Net
             w.Put(PauseRevision);
             w.Put(CrestDistanceToLand);
             w.Put(CrestEyesClosed);
+            if (HasCrest)
+            {
+                w.Put(CrestSourceBubble);
+                w.Put(CrestSourceEpoch);
+                w.Put(CrestSourceLeader);
+                w.Put(CrestBaseId);
+                w.Put(CrestActiveMask);
+                w.Put(CrestInertia0Weight);
+                w.Put(CrestInertia1Weight);
+                w.Put(CrestWindDirection);
+                w.Put(CrestInertia0Direction);
+                w.Put(CrestInertia1Direction);
+            }
             w.Put(HasSun);
             if (HasSun) w.Put(InitialTimescale);
         }
@@ -106,6 +131,26 @@ namespace SailwindCoop.Net
             PauseRevision = r.GetUInt();
             CrestDistanceToLand = r.GetFloat();
             CrestEyesClosed = r.GetBool();
+            if (HasCrest)
+            {
+                CrestSourceBubble = r.GetUInt();
+                CrestSourceEpoch = r.GetUInt();
+                CrestSourceLeader = r.GetUInt();
+                CrestBaseId = r.GetUInt();
+                CrestActiveMask = r.GetByte();
+                CrestInertia0Weight = r.GetFloat();
+                CrestInertia1Weight = r.GetFloat();
+                CrestWindDirection = r.GetFloat();
+                CrestInertia0Direction = r.GetFloat();
+                CrestInertia1Direction = r.GetFloat();
+            }
+            else
+            {
+                CrestSourceBubble = CrestSourceEpoch = CrestSourceLeader = CrestBaseId = 0u;
+                CrestActiveMask = 0;
+                CrestInertia0Weight = CrestInertia1Weight = 0f;
+                CrestWindDirection = CrestInertia0Direction = CrestInertia1Direction = 0f;
+            }
             HasSun = r.GetBool();
             InitialTimescale = HasSun ? r.GetFloat() : 0f;
             if (!IsFinite(GlobalTime) || !IsFinite(LocalTime) || !IsFinite(Timescale) || Timescale < 0f ||
@@ -125,11 +170,22 @@ namespace SailwindCoop.Net
             CrestWindWavesWeight = CrestDistanceToLand = 0f;
             CrestWavesUp = 0;
             CrestEyesClosed = false;
+            CrestSourceBubble = CrestSourceEpoch = CrestSourceLeader = CrestBaseId = 0u;
+            CrestActiveMask = 0;
+            CrestInertia0Weight = CrestInertia1Weight = 0f;
+            CrestWindDirection = CrestInertia0Direction = CrestInertia1Direction = 0f;
         }
 
-        internal bool CrestInputsFinite() => IsFinite(CrestOceanTime) && IsFinite(CrestCurrentMult) &&
-            IsFinite(CrestTargetInertiaAngle) && IsFinite(CrestWindWavesWeight) && IsFinite(CrestDistanceToLand);
+        internal bool CrestInputsFinite() =>
+            IsFinite(CrestOceanTime) && CrestOceanTime >= 0f && CrestOceanTime <= WavePhasesMsg.MaxOceanTime &&
+            IsFinite(CrestCurrentMult) && CrestWavesUp <= 1 &&
+            IsFinite(CrestTargetInertiaAngle) && IsFinite(CrestDistanceToLand) &&
+            CrestActiveMask <= 7 &&
+            ValidWeight(CrestWindWavesWeight) && ValidWeight(CrestInertia0Weight) && ValidWeight(CrestInertia1Weight) &&
+            ValidDirection(CrestWindDirection) && ValidDirection(CrestInertia0Direction) && ValidDirection(CrestInertia1Direction);
 
+        private static bool ValidWeight(float w) => IsFinite(w) && w >= 0f && w <= WavePhasesMsg.MaxWaveWeight;
+        private static bool ValidDirection(float d) => IsFinite(d) && System.Math.Abs(d) <= 720f;
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }
 
@@ -449,17 +505,60 @@ namespace SailwindCoop.Net
     /// </summary>
     public sealed class WavePhasesMsg : INetMessage
     {
-        /// <summary>One array per Gerstner set, in the order the sender enumerated them.</summary>
-        public float[][] Sets = new float[0][];
+        public const int SetCount = 3;
+        public const int MaxPhasesPerSet = 192;
+        public const float MaxWaveWeight = 100f;
+        public const float MaxOceanTime = 100000000f;
+        public const float MaxRate = 2000f;
+        public const float MaxOriginAbs = 10000000f;
+
+        /// <summary>Producer route and monotonic wave base identifier.</summary>
+        public uint SourceBubble, SourceEpoch, SourceLeader, BaseId;
+        public long ServerTick;
+        public float OceanTime, Rate;
+        public uint PauseRevision;
+        public float OriginX, OriginZ;
+        public byte WavesUp, ActiveMask;
+        public float CurrentMult, TargetInertiaAngle, WavesInertia, DistanceToLand;
+        public bool EyesClosed;
+
+        /// <summary>Per-set layout fingerprint, wind direction angle, weight, and phase arrays in fixed order: wind, inertia0, inertia1.</summary>
+        public uint[] Layouts = new uint[SetCount];
+        public float[] Directions = new float[SetCount];
+        public float[] Weights = new float[SetCount];
+        public float[][] Sets = new float[SetCount][];
 
         public MsgType Type => MsgType.WavePhases;
 
         public void Serialize(LiteNetLib.Utils.NetDataWriter w)
         {
-            w.Put((byte)Sets.Length);
-            for (int s = 0; s < Sets.Length; s++)
+            if (!ValidHeader())
+                throw new System.IO.InvalidDataException("Invalid WavePhases header");
+            w.Put(SourceBubble);
+            w.Put(SourceEpoch);
+            w.Put(SourceLeader);
+            w.Put(BaseId);
+            w.Put(ServerTick);
+            w.Put(OceanTime);
+            w.Put(Rate);
+            w.Put(PauseRevision);
+            w.Put(OriginX);
+            w.Put(OriginZ);
+            w.Put(WavesUp);
+            w.Put(ActiveMask);
+            w.Put(CurrentMult);
+            w.Put(TargetInertiaAngle);
+            w.Put(WavesInertia);
+            w.Put(DistanceToLand);
+            w.Put(EyesClosed);
+            for (int s = 0; s < SetCount; s++)
             {
-                float[] a = Sets[s] ?? new float[0];
+                if (!ValidSet(s))
+                    throw new System.IO.InvalidDataException("Invalid WavePhases set " + s);
+                w.Put(Layouts[s]);
+                w.Put(Directions[s]);
+                w.Put(Weights[s]);
+                float[] a = Sets[s];
                 w.Put((ushort)a.Length);
                 for (int i = 0; i < a.Length; i++) w.Put(a[i]);
             }
@@ -467,16 +566,74 @@ namespace SailwindCoop.Net
 
         public void Deserialize(LiteNetLib.Utils.NetDataReader r)
         {
-            int n = r.GetByte();
-            Sets = new float[n][];
-            for (int s = 0; s < n; s++)
+            SourceBubble = r.GetUInt();
+            SourceEpoch = r.GetUInt();
+            SourceLeader = r.GetUInt();
+            BaseId = r.GetUInt();
+            ServerTick = r.GetLong();
+            OceanTime = r.GetFloat();
+            Rate = r.GetFloat();
+            PauseRevision = r.GetUInt();
+            OriginX = r.GetFloat();
+            OriginZ = r.GetFloat();
+            WavesUp = r.GetByte();
+            ActiveMask = r.GetByte();
+            CurrentMult = r.GetFloat();
+            TargetInertiaAngle = r.GetFloat();
+            WavesInertia = r.GetFloat();
+            DistanceToLand = r.GetFloat();
+            EyesClosed = r.GetBool();
+            Layouts = new uint[SetCount];
+            Directions = new float[SetCount];
+            Weights = new float[SetCount];
+            Sets = new float[SetCount][];
+            if (!ValidHeader())
+                throw new System.IO.InvalidDataException("Invalid WavePhases header");
+            for (int s = 0; s < SetCount; s++)
             {
+                Layouts[s] = r.GetUInt();
+                Directions[s] = r.GetFloat();
+                Weights[s] = r.GetFloat();
                 int len = r.GetUShort();
-                if (len > r.AvailableBytes / 4) throw new System.FormatException("Truncated wave phases");
+                if (len <= 0 || len > MaxPhasesPerSet || len > r.AvailableBytes / 4)
+                    throw new System.IO.InvalidDataException("Invalid WavePhases phase count");
                 var a = new float[len];
                 for (int i = 0; i < len; i++) a[i] = r.GetFloat();
                 Sets[s] = a;
+                if (!ValidSet(s))
+                    throw new System.IO.InvalidDataException("Invalid WavePhases set " + s);
             }
         }
+
+        internal bool ValidHeader() =>
+            SourceBubble != 0u && SourceEpoch != 0u && SourceLeader != 0u && BaseId != 0u &&
+            ServerTick > 0L &&
+            Finite(OceanTime) && OceanTime >= 0f && OceanTime <= MaxOceanTime &&
+            Finite(Rate) && Rate >= 0f && Rate <= MaxRate &&
+            Finite(OriginX) && System.Math.Abs(OriginX) < MaxOriginAbs &&
+            Finite(OriginZ) && System.Math.Abs(OriginZ) < MaxOriginAbs &&
+            WavesUp <= 1 && ActiveMask <= 7 &&
+            Finite(CurrentMult) && Finite(TargetInertiaAngle) &&
+            Finite(WavesInertia) && WavesInertia >= 0f && WavesInertia <= 500f &&
+            Finite(DistanceToLand) &&
+            Layouts != null && Layouts.Length == SetCount &&
+            Directions != null && Directions.Length == SetCount &&
+            Weights != null && Weights.Length == SetCount &&
+            Sets != null && Sets.Length == SetCount;
+
+        internal bool ValidSet(int s)
+        {
+            if (s < 0 || s >= SetCount) return false;
+            float[] phases = Sets[s];
+            if (Layouts[s] == 0u || !Finite(Directions[s]) || System.Math.Abs(Directions[s]) > 720f ||
+                !Finite(Weights[s]) || Weights[s] < 0f || Weights[s] > MaxWaveWeight ||
+                phases == null || phases.Length == 0 || phases.Length > MaxPhasesPerSet)
+                return false;
+            for (int i = 0; i < phases.Length; i++)
+                if (!Finite(phases[i]) || System.Math.Abs(phases[i]) > MaxOceanTime) return false;
+            return true;
+        }
+
+        private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }
 }

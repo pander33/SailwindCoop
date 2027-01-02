@@ -79,6 +79,79 @@ namespace ProtocolSmoke
                 "duplicate crate, unknown version, inconsistent funds or surplus bytes accepted");
         }
 
+        private static WavePhasesMsg NewWavePhasesFixture(int phasesPerSet = 2)
+        {
+            float[] Make(float start) => Enumerable.Range(0, phasesPerSet).Select(i => (start + i * 0.1f) % 6.283f).ToArray();
+            return new WavePhasesMsg
+            {
+                SourceBubble = 1u, SourceEpoch = 2u, SourceLeader = 3u, BaseId = 4u,
+                ServerTick = 8000L, OceanTime = 500f, Rate = 1f, PauseRevision = 0u,
+                OriginX = 512f, OriginZ = -512f, WavesUp = 1, ActiveMask = 7,
+                CurrentMult = 0.25f, TargetInertiaAngle = 120f, WavesInertia = 15f,
+                DistanceToLand = 600f, EyesClosed = false,
+                Layouts = new uint[] { 10u, 11u, 12u },
+                Directions = new float[] { 0f, -120f, -125f },
+                Weights = new float[] { 0.5f, 1.5f, 3.200464f },
+                Sets = new[] { Make(0.1f), Make(0.2f), Make(0.3f) },
+            };
+        }
+
+        private static void TestProtocol161CrestWaveWire(List<string> failures)
+        {
+            INetMessage Decode(byte[] frame) =>
+                Protocol.ReadBody((MsgType)frame[0], new NetDataReader(frame, 1, frame.Length));
+
+            // Full vanilla size (3 x 112) and maximum wire limit (3 x 192) with native weights > 1.0
+            foreach (int n in new[] { 112, WavePhasesMsg.MaxPhasesPerSet })
+            {
+                var src = NewWavePhasesFixture(n);
+                byte[] bytes = Protocol.Write(src).CopyData();
+                var dst = Decode(bytes) as WavePhasesMsg;
+                if (dst == null || dst.BaseId != 4u || dst.SourceBubble != 1u || dst.SourceEpoch != 2u ||
+                    dst.SourceLeader != 3u || dst.OceanTime != 500f || dst.OriginX != 512f || dst.OriginZ != -512f ||
+                    dst.Weights[1] != 1.5f || dst.Weights[2] != 3.200464f || dst.Directions[1] != -120f ||
+                    dst.Directions[2] != -125f || dst.Sets[0].Length != n || dst.Sets[1].Length != n || dst.Sets[2].Length != n ||
+                    !bytes.SequenceEqual(Protocol.Write(dst).CopyData()))
+                    failures.Add("Protocol 161 WavePhasesMsg failed round-trip at count=" + n);
+
+                // Truncation rejection
+                for (int cut = 1; cut <= 40; cut += 7)
+                {
+                    int len = bytes.Length - cut;
+                    if (len > 1 && Protocol.ReadBody(MsgType.WavePhases, new NetDataReader(bytes, 1, len)) != null)
+                        failures.Add("Protocol 161 WavePhasesMsg accepted truncated payload -" + cut);
+                }
+            }
+
+            // Invalid fields must fail serialization/deserialization
+            void ExpectInvalidWrite(string label, Action<WavePhasesMsg> mutate)
+            {
+                var m = NewWavePhasesFixture(2);
+                mutate(m);
+                bool failed = false;
+                try { Protocol.Write(m); } catch { failed = true; }
+                if (!failed) failures.Add("Protocol 161 WavePhasesMsg allowed " + label);
+            }
+            ExpectInvalidWrite("NaN weight", m => m.Weights[1] = float.NaN);
+            ExpectInvalidWrite("Inf weight", m => m.Weights[1] = float.PositiveInfinity);
+            ExpectInvalidWrite("negative weight", m => m.Weights[1] = -0.01f);
+            ExpectInvalidWrite("huge weight", m => m.Weights[1] = WavePhasesMsg.MaxWaveWeight + 1f);
+            ExpectInvalidWrite("NaN phase", m => m.Sets[2][0] = float.NaN);
+            ExpectInvalidWrite("BaseId=0", m => m.BaseId = 0u);
+            ExpectInvalidWrite("WavesUp=2", m => m.WavesUp = 2);
+            ExpectInvalidWrite("ActiveMask=8", m => m.ActiveMask = 8);
+            ExpectInvalidWrite("empty set", m => m.Sets[0] = Array.Empty<float>());
+            ExpectInvalidWrite("oversized set", m => m.Sets[0] = new float[WavePhasesMsg.MaxPhasesPerSet + 1]);
+
+            // CrestPrewarmVisualMsg also preserves native inertia weights > 1.0
+            var prewarm = NewCrestFixture();
+            prewarm.Sets[1].Weight = 1.5f;
+            prewarm.Sets[2].Weight = 3.200464f;
+            var decPrewarm = Decode(Protocol.Write(prewarm).CopyData()) as CrestPrewarmVisualMsg;
+            if (decPrewarm == null || decPrewarm.Sets[1].Weight != 1.5f || decPrewarm.Sets[2].Weight != 3.200464f)
+                failures.Add("Protocol 161 CrestPrewarmVisualMsg rejected valid native weights > 1.0");
+        }
+
         private static CrestPrewarmVisualMsg NewCrestFixture() => new CrestPrewarmVisualMsg
         {
             SourceBubble = 2, SourceEpoch = 5, SourceLeader = 7, ReceiverBubble = 4,
@@ -820,7 +893,8 @@ namespace ProtocolSmoke
             TestCargoUnitQuoteWire(failures);
             TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 160) failures.Add("the WorldServer protocol is 160");
+            if (wireVersion != 161) failures.Add("the WorldServer protocol is 161");
+            TestProtocol161CrestWaveWire(failures);
             TestDeckFenceAndAnchorWire(failures);
             TestLegacyCharacterWire(failures);
             TestFastSleep157Wire(failures);
@@ -883,7 +957,10 @@ namespace ProtocolSmoke
                 try
                 {
                     var msg = type == typeof(CrestPrewarmVisualMsg)
-                        ? NewCrestFixture() : (INetMessage)Activator.CreateInstance(type);
+                        ? NewCrestFixture()
+                        : type == typeof(WavePhasesMsg)
+                            ? NewWavePhasesFixture()
+                            : (INetMessage)Activator.CreateInstance(type);
                     var writer = Protocol.Write(msg);
                     var reader = new NetDataReader(writer.Data, 0, writer.Length);
                     var wireType = (MsgType)reader.GetByte();
@@ -2280,7 +2357,10 @@ namespace ProtocolSmoke
             if (Protocol.ReadBody(MsgType.ControlState, new NetDataReader(control.Data, 0, control.Length)) != null)
                 failures.Add("ControlStateMsg: oversized wheel count accepted");
             var waves = new NetDataWriter();
-            waves.Put((byte)1); waves.Put(ushort.MaxValue);
+            waves.Put(1u); waves.Put(2u); waves.Put(3u); waves.Put(1u); waves.Put(8000L);
+            waves.Put(500f); waves.Put(1f); waves.Put(0u); waves.Put(0f); waves.Put(0f);
+            waves.Put((byte)0); waves.Put((byte)7); waves.Put(0.1f); waves.Put(0f); waves.Put(10f); waves.Put(500f); waves.Put(false);
+            waves.Put(10u); waves.Put(0f); waves.Put(0.5f); waves.Put((ushort)(WavePhasesMsg.MaxPhasesPerSet + 1));
             if (Protocol.ReadBody(MsgType.WavePhases, new NetDataReader(waves.Data, 0, waves.Length)) != null)
                 failures.Add("WavePhasesMsg: oversized phase count accepted");
             var mods = new NetDataWriter();
@@ -2535,13 +2615,25 @@ namespace ProtocolSmoke
                 bp2.NetId != 11 || bp2.BoatIndex != 2 || bp2.Tick != 2000 || bp2.RealPos != boat2.RealPos || bp2.RealVel != boat2.RealVel)
                 failures.Add("BoatStateMsg: ReadBodyPooled reuse/overwrite mismatch");
 
-            // EnvStateMsg: optional InitialTimescale resets cleanly when HasSun flips true -> false
-            var env1 = new EnvStateMsg { Tick = 500, HasSun = true, InitialTimescale = 2.5f, HasWaves = true, HasCrest = true, CrestOceanTime = 42f, HostTimeScale = 1f, Day = 7 };
+            // EnvStateMsg: optional InitialTimescale and Protocol 161 Crest fields reset cleanly
+            var env1 = new EnvStateMsg
+            {
+                Tick = 500, HasSun = true, InitialTimescale = 2.5f, HasWaves = true, HasCrest = true,
+                CrestOceanTime = 42f, HostTimeScale = 1f, Day = 7,
+                CrestSourceBubble = 4u, CrestSourceEpoch = 9u, CrestSourceLeader = 2u, CrestBaseId = 5u,
+                CrestActiveMask = 7, CrestWindWavesWeight = 0.98f, CrestInertia0Weight = 1.5f, CrestInertia1Weight = 3.200464f,
+                CrestWindDirection = 0f, CrestInertia0Direction = -124.2f, CrestInertia1Direction = -128.8f,
+            };
             var env2 = new EnvStateMsg { Tick = 600, HasSun = false, InitialTimescale = 9f, HasWaves = false, HasCrest = false, HostTimeScale = 0f, Day = 8 };
             var ep1 = RoundTripPooled(env1) as EnvStateMsg;
+            if (ep1 == null || ep1.CrestBaseId != 5u || ep1.CrestInertia0Weight != 1.5f || ep1.CrestInertia1Weight != 3.200464f ||
+                ep1.CrestInertia0Direction != -124.2f || ep1.CrestInertia1Direction != -128.8f)
+                failures.Add("EnvStateMsg: Protocol 161 Crest weights/directions did not round-trip");
             var ep2 = RoundTripPooled(env2) as EnvStateMsg;
             if (!ReferenceEquals(ep1, ep2) || !Protocol.IsPooledScratch(ep2) || ep2.HasSun || ep2.InitialTimescale != 0f ||
-                ep2.HasWaves || ep2.HasCrest || ep2.Day != 8 || ep2.Tick != 600)
+                ep2.HasWaves || ep2.HasCrest || ep2.Day != 8 || ep2.Tick != 600 ||
+                ep2.CrestBaseId != 0u || ep2.CrestInertia0Weight != 0f || ep2.CrestInertia1Weight != 0f ||
+                ep2.CrestInertia0Direction != 0f || ep2.CrestInertia1Direction != 0f || ep2.CrestActiveMask != 0)
                 failures.Add("EnvStateMsg: ReadBodyPooled reuse or optional field reset failed");
 
             env1.Tick++;

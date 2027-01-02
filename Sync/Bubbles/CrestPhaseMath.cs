@@ -10,8 +10,57 @@ namespace SailwindCoop.Sync
     public static class CrestPhaseMath
     {
         public const float TwoPi = 6.2831853f;
+        public const double TwoPiD = 2.0 * Math.PI;
         public const float Deg2Rad = 0.0174532924f;
+        public const double Deg2RadD = Math.PI / 180.0;
         public const float DefaultMaxSlewRadPerSec = 0.35f;
+
+        internal static double RepeatPositiveD(double value, double length)
+        {
+            if (!(length > 0.0) || double.IsNaN(value) || double.IsInfinity(value)) return 0.0;
+            double r = value - Math.Floor(value / length) * length;
+            if (r < 0.0 || r >= length) r = 0.0;
+            return r;
+        }
+
+        // x_local = x_real + origin, so k·x_local + phi_local = k·x_real + (phi_local + k·origin).
+        // World-space phase is therefore origin-invariant across floating-origin shifts.
+        internal static double ComputeWorldPhase(float sourcePhase, float wavelength,
+            float windDirAngleDeg, float componentAngleDeg, float sourceOriginX, float sourceOriginZ)
+        {
+            if (!(wavelength > 1e-4f)) return RepeatPositiveD(sourcePhase, TwoPiD);
+            double rad = ((double)windDirAngleDeg + componentAngleDeg) * Deg2RadD;
+            double k = TwoPiD / wavelength;
+            double kx = Math.Cos(rad) * k;
+            double kz = Math.Sin(rad) * k;
+            return RepeatPositiveD(sourcePhase + kx * sourceOriginX + kz * sourceOriginZ, TwoPiD);
+        }
+
+        internal static float ProjectWorldPhaseToLocal(double worldPhase, float wavelength,
+            float windDirAngleDeg, float componentAngleDeg, float localOriginX, float localOriginZ)
+        {
+            if (!(wavelength > 1e-4f)) return (float)RepeatPositiveD(worldPhase, TwoPiD);
+            double rad = ((double)windDirAngleDeg + componentAngleDeg) * Deg2RadD;
+            double k = TwoPiD / wavelength;
+            double kx = Math.Cos(rad) * k;
+            double kz = Math.Sin(rad) * k;
+            return (float)RepeatPositiveD(worldPhase - kx * localOriginX - kz * localOriginZ, TwoPiD);
+        }
+
+        internal static double ComputeGpuTemporalFrequency(float wavelength, float oceanGravity,
+            float spectrumGravity, float octaveGravity)
+        {
+            if (!(wavelength > 1e-4f && oceanGravity > 0f && spectrumGravity > 0f && octaveGravity > 0f))
+                return 0.0;
+            double k = TwoPiD / wavelength;
+            return k * Math.Sqrt(wavelength * ((double)oceanGravity * spectrumGravity) * octaveGravity / TwoPiD);
+        }
+
+        internal static double ComputeMergeContinuityWorldPhase(double prevWorldPhase,
+            double gpuOmega, double prevWaveTime, double newWaveTime)
+        {
+            return RepeatPositiveD(prevWorldPhase + gpuOmega * (prevWaveTime - newWaveTime), TwoPiD);
+        }
 
         internal static bool HasCompletePrewarmPhaseLayout(int received, int expected, bool missingBoundary)
             => !missingBoundary && expected > 0 && received == expected;

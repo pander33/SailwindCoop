@@ -11,13 +11,19 @@ namespace SailwindCoop.WorldServer
         private sealed class CrestSample
         {
             public long Arrived;
-            internal long LastFollowerRelay;
             public CrestPrewarmVisualMsg Frame;
         }
 
         private readonly Dictionary<uint, CrestSample> _crestVisualSamples = new Dictionary<uint, CrestSample>();
         private readonly List<uint> _staleCrestSampleKeys = new List<uint>();
         private const long CrestSampleAgeMs = 3500, CrestCaptureMaxLeadMs = 500;
+
+        // Logic-thread lifetime totals. No per-packet logging or player data.
+        internal struct CrestRelayCounters
+        {
+            public long BadSource, BadFrame, Expired, OutOfOrder, Throttled, Accepted;
+        }
+        internal CrestRelayCounters CrestRelays;
 
         private static bool FreshCrestSample(CrestSample sample, long nowMs) =>
             nowMs >= sample.Arrived && nowMs - sample.Arrived <= CrestSampleAgeMs &&
@@ -28,41 +34,31 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.Playing || !session.SupportsCrestVisual ||
                 !session.Routing.IsBubbleLeader || payload.Array == null ||
                 !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble bubble) ||
-                bubble.LeaderNetId != session.NetId || session.Routing.BubbleEpoch != bubble.BubbleEpoch) return;
+                bubble.LeaderNetId != session.NetId || session.Routing.BubbleEpoch != bubble.BubbleEpoch)
+            { CrestRelays.BadSource++; return; }
             var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
             if (!(Protocol.ReadBody(MsgType.CrestPrewarmVisual, reader) is CrestPrewarmVisualMsg frame) ||
+                !reader.EndOfData ||
                 frame.ReceiverBubble != 0u || frame.SourceBubble != bubble.BubbleId ||
-                frame.SourceEpoch != bubble.BubbleEpoch || frame.SourceLeader != session.NetId) return;
+                frame.SourceEpoch != bubble.BubbleEpoch || frame.SourceLeader != session.NetId)
+            { CrestRelays.BadFrame++; return; }
             long nowMs = CurrentLogicMs();
             // The producer watermark and throttle are shared by prewarm and
             // follower playback. A rejected capture must not update either.
-            if (!NpcBoatRouting.IsRecentCaptureTick(frame.ServerTick, nowMs, CrestSampleAgeMs, CrestCaptureMaxLeadMs)) return;
+            if (!NpcBoatRouting.IsRecentCaptureTick(frame.ServerTick, nowMs, CrestSampleAgeMs, CrestCaptureMaxLeadMs))
+            { CrestRelays.Expired++; return; }
             bool sameProducer = _crestVisualSamples.TryGetValue(bubble.BubbleId, out CrestSample prior) &&
                 prior.Frame.SourceEpoch == frame.SourceEpoch && prior.Frame.SourceLeader == frame.SourceLeader;
-            if (sameProducer && (prior.Frame.ServerTick >= frame.ServerTick || nowMs - prior.Arrived < 500)) return;
+            if (sameProducer && prior.Frame.ServerTick >= frame.ServerTick) { CrestRelays.OutOfOrder++; return; }
+            if (sameProducer && nowMs - prior.Arrived < 500) { CrestRelays.Throttled++; return; }
+            CrestRelays.Accepted++;
             var accepted = new CrestSample
             {
-                Arrived = nowMs, Frame = frame, LastFollowerRelay = sameProducer ? prior.LastFollowerRelay : 0L,
+                Arrived = nowMs, Frame = frame,
             };
             _crestVisualSamples[bubble.BubbleId] = accepted;
-            RelayCrestFollowerSample(bubble, accepted, nowMs);
-        }
-
-        private bool UsesScopedCrestFallback(PeerEndpointInfo member) =>
-            _sessionsByNetId.TryGetValue(member.NetId, out WorldClientSession peer) && peer.SupportsCrestAtomicFollowerClock;
-
-        private void RelayCrestFollowerSample(ActiveBubble bubble, CrestSample sample, long nowMs)
-        {
-            if (bubble.MemberNetIds.Count < 2 || !AllMembersSupportCrest(bubble, atomicClock: true) ||
-                (sample.LastFollowerRelay != 0L && nowMs - sample.LastFollowerRelay < 1000L)) return;
-            sample.LastFollowerRelay = nowMs;
-            var broadcast = new WorldFanout(_transport, sample.Frame.ForReceiver(bubble.BubbleId, bubble.BubbleEpoch));
-            foreach (uint netId in bubble.MemberNetIds)
-            {
-                if (netId == bubble.LeaderNetId || !_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) ||
-                    peer.Routing.BubbleId != bubble.BubbleId || peer.Routing.BubbleEpoch != bubble.BubbleEpoch) continue;
-                broadcast.Send(peer.SessionId, PeerExt.ChannelFor(MsgType.CrestPrewarmVisual), DeliveryMethod.ReliableUnordered);
-            }
+            // Same-bubble follower wave sync uses stamped WavePhases + EnvState (Protocol 161).
+            // CrestPrewarmVisual (253) stays strictly for inter-bubble neighbor horizon prewarm.
         }
 
         private void PruneCrestVisual(long nowMs)

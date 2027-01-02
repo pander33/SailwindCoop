@@ -29,114 +29,138 @@ internal static partial class Program
         }
 
         uint a = Join(80u, true, true);
-        uint b = Join(81u, true, true);
-        uint old = Join(82u, false, true);
-        uint disabled = Join(83u, true, false);
-        long step = host.ClockMs + 10000L;
+        uint b = Join(81u, false, false);
+        uint c = Join(82u, false, true);
+        long step = host.ClockMs + 30000L;
         host.Tick(step);
         var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a));
-        Assert(bubble.MemberNetIds.Contains(b) && bubble.MemberNetIds.Contains(old) &&
-            bubble.MemberNetIds.Contains(disabled) && (bubble.LeaderNetId == a || bubble.LeaderNetId == b),
-            "modern producer with both kinds of legacy members");
+        Assert(bubble.MemberNetIds.Contains(b) && bubble.MemberNetIds.Contains(c),
+            "all three clients share one bubble regardless of CrestExtendedPrewarm setting");
 
-        void Sample(uint sid, ActiveBubble group, uint epoch, long? captured = null)
+        WavePhasesMsg MakeBase(ActiveBubble group, uint epoch, uint baseId, long? tick = null) => new WavePhasesMsg
         {
-            var frame = new CrestPrewarmVisualMsg
-            {
-                SourceBubble = group.BubbleId, SourceEpoch = epoch, SourceLeader = group.LeaderNetId,
-                ServerTick = captured ?? host.CurrentLogicMsExternal(), OceanTime = 5000f, Rate = 1f,
-                Sets = Enumerable.Range(1, CrestPrewarmVisualMsg.SetCount)
-                    .Select(n => new CrestPrewarmVisualMsg.Set { Layout = (uint)n, Active = true,
-                        Phases = new[] { 0.1f, 0.2f }, Weight = 0.5f }).ToArray(),
-            };
-            SendModWireMsg(host, sid, frame);
-        }
+            SourceBubble = group.BubbleId, SourceEpoch = epoch, SourceLeader = group.LeaderNetId,
+            BaseId = baseId, ServerTick = tick ?? host.CurrentLogicMsExternal(), OceanTime = 5000f, Rate = 1f,
+            OriginX = 48640f, OriginZ = 45568f, WavesUp = 1, ActiveMask = 7, CurrentMult = 0.25f,
+            TargetInertiaAngle = 128f, WavesInertia = 24f, DistanceToLand = 900f,
+            Layouts = new uint[] { 10u, 11u, 12u }, Directions = new float[] { 0f, -124.2f, -128.8f },
+            Weights = new float[] { 0.98f, 1.8f, 3.200464f },
+            Sets = new[] { new[] { 0.1f, 0.2f }, new[] { 0.3f, 0.4f }, new[] { 0.5f, 0.6f } },
+        };
 
-        tx.Sent.Clear();
-        Sample(host.Sessions.ByNetId[bubble.LeaderNetId].SessionId, bubble, bubble.BubbleEpoch);
-        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg), "mixed groups keep their ordinary phase stream");
-
-        uint leaderSession = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
-        uint scopedFollower = leaderSession == 80u ? 81u : 80u;
-        foreach (var fallback in new INetMessage[]
-        {
-            new WavePhasesMsg { Sets = new[] { new[] { .1f, .2f } } },
-            new EnvStateMsg { Tick = host.CurrentLogicMsExternal(), HasCrest = true, CrestOceanTime = 5000f, HostTimeScale = 1f },
-        })
-        {
-            tx.Sent.Clear();
-            SendModWireMsg(host, scopedFollower, fallback);
-            Assert(!tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg || p.Msg.Type == fallback.Type),
-                "followers cannot impersonate the current legacy phase or time producer");
-
-            SendModWireMsg(host, leaderSession, fallback);
-            var stamped = tx.Sent.Single(p => p.Msg is RelayStampedEnvelopeMsg);
-            var scoped = (RelayStampedEnvelopeMsg)stamped.Msg;
-            Assert(stamped.SessionId == scopedFollower && stamped.Channel == PeerExt.ChannelFor(fallback.Type) &&
-                scoped.InnerMsgType == fallback.Type &&
-                CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId) &&
-                !CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch + 1u, bubble.LeaderNetId) &&
-                !CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch, host.Sessions.ById[scopedFollower].NetId),
-                "mixed groups stamp only for the opted-in client, with exact epoch and leader");
-            Assert(tx.Sent.Where(p => p.Msg.Type == fallback.Type).Select(p => p.SessionId).OrderBy(n => n).SequenceEqual(new[] { 82u, 83u }),
-                "old and opted-out clients still receive the original fallback type with no envelope");
-        }
-
-        uint oldEpoch = bubble.BubbleEpoch;
-        host.OnPeerDisconnected(82u, "fixture legacy departure");
-        host.OnPeerDisconnected(83u, "fixture opt-out departure");
-        host.Tick(step + 1500L);
-        bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a) && x.MemberNetIds.Contains(b));
-        Assert(oldEpoch == bubble.BubbleEpoch, "departing followers keep the authority epoch");
-        uint prevPublisher = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
-        host.Sessions.ById[prevPublisher].AwaitingPanelLanding = true;
-        host.StepClustering(host.CurrentLogicMsExternal() + 250L, forceRun: true);
-        host.Sessions.ById[prevPublisher].AwaitingPanelLanding = false;
-        bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a) && x.MemberNetIds.Contains(b));
-        uint publisher = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
-        uint watcher = publisher == 80u ? 81u : 80u;
-        uint watcherNetId = host.Sessions.ById[watcher].NetId;
-        tx.Sent.Clear();
-        Sample(publisher, bubble, oldEpoch);
-        Sample(watcher, bubble, bubble.BubbleEpoch);
-        Assert(oldEpoch != bubble.BubbleEpoch && !tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg),
-            "old epoch and follower samples cannot change the active time basis");
-
-        // A bad frame must not advance the producer's ordering watermark or
-        // consume its relay budget: a valid sample can arrive immediately after it.
-        Sample(publisher, bubble, bubble.BubbleEpoch, long.MaxValue);
-        Sample(publisher, bubble, bubble.BubbleEpoch, host.CurrentLogicMsExternal() - 4000L);
-        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg), "future and expired visual frames are not relayed");
-        Sample(publisher, bubble, bubble.BubbleEpoch);
-        Assert(tx.Sent.Count(p => p.Msg is CrestPrewarmVisualMsg) == 1,
-            "a stale or future Crest capture cannot block the next valid current producer sample");
-        var received = tx.Sent.Single(p => p.Msg is CrestPrewarmVisualMsg);
-        var atomic = (CrestPrewarmVisualMsg)received.Msg;
-        Assert(received.SessionId == watcher && received.Method == LiteNetLib.DeliveryMethod.ReliableUnordered &&
-            atomic.MatchesFollowerSource(bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId) &&
-            !atomic.MatchesFollowerSource(bubble.BubbleId, oldEpoch, bubble.LeaderNetId) &&
-            !atomic.MatchesFollowerSource(bubble.BubbleId, bubble.BubbleEpoch, watcherNetId) &&
-            atomic.OceanTime == 5000f && atomic.Sets[0].Phases[0] == 0.1f,
-            "only the eligible follower sees a fully stamped, atomic phase and time sample");
-
-        tx.Sent.Clear();
-        long current = host.CurrentLogicMsExternal();
-        void Environment(long tick) => SendModWireMsg(host, publisher, new EnvStateMsg
+        EnvStateMsg MakeEnv(ActiveBubble group, uint epoch, uint baseId, long tick) => new EnvStateMsg
         {
             Tick = tick, HasCrest = true, CrestOceanTime = 5000f, HostTimeScale = 1f,
             WindRot = Quaternion.identity, WavesRot = Quaternion.identity,
+            CrestSourceBubble = group.BubbleId, CrestSourceEpoch = epoch,
+            CrestSourceLeader = group.LeaderNetId, CrestBaseId = baseId, CrestActiveMask = 7,
+            CrestWindWavesWeight = 0.98f, CrestInertia0Weight = 1.8f, CrestInertia1Weight = 3.200464f,
+            CrestInertia0Direction = -124.2f, CrestInertia1Direction = -128.8f,
+        };
+
+        uint leaderSession = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
+        uint[] followerSessions = new[] { 80u, 81u, 82u }.Where(s => s != leaderSession).OrderBy(s => s).ToArray();
+
+        // Protocol 161: CrestPrewarmVisual (253) stays strictly for inter-bubble neighbor prewarm
+        // and is never relayed to same-bubble followers.
+        tx.Sent.Clear();
+        SendModWireMsg(host, leaderSession, new CrestPrewarmVisualMsg
+        {
+            SourceBubble = bubble.BubbleId, SourceEpoch = bubble.BubbleEpoch, SourceLeader = bubble.LeaderNetId,
+            ServerTick = host.CurrentLogicMsExternal(), OceanTime = 5000f, Rate = 1f,
+            Sets = Enumerable.Range(1, CrestPrewarmVisualMsg.SetCount)
+                .Select(n => new CrestPrewarmVisualMsg.Set { Layout = (uint)n, Active = true,
+                    Phases = new[] { 0.1f, 0.2f }, Weight = 1.5f }).ToArray(),
         });
-        Environment(long.MaxValue);
-        Environment(current - 6000L);
-        Environment(current);
-        Environment(current - 1L);
-        Environment(current);
-        Environment(current + 1L);
+        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg),
+            "same-bubble CrestPrewarmVisual must not relay to active followers");
+
+        // Every follower (with or without CrestExtendedPrewarm) receives stamped WavePhases and EnvState.
+        foreach (var msg in new INetMessage[] { MakeBase(bubble, bubble.BubbleEpoch, 1u), MakeEnv(bubble, bubble.BubbleEpoch, 1u, host.CurrentLogicMsExternal()) })
+        {
+            tx.Sent.Clear();
+            SendModWireMsg(host, followerSessions[0], msg);
+            Assert(!tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg || p.Msg.Type == msg.Type),
+                "followers cannot impersonate the current wave producer");
+
+            SendModWireMsg(host, leaderSession, msg);
+            var envelopes = tx.Sent.Where(p => p.Msg is RelayStampedEnvelopeMsg).ToArray();
+            Assert(envelopes.Select(p => p.SessionId).OrderBy(s => s).SequenceEqual(followerSessions),
+                "all followers receive stamped " + msg.Type + " regardless of prewarm opt-in");
+            Assert(!tx.Sent.Any(p => p.Msg.Type == msg.Type),
+                "no follower receives an unstamped " + msg.Type);
+            foreach (var env in envelopes)
+            {
+                var stamped = (RelayStampedEnvelopeMsg)env.Msg;
+                Assert(env.Channel == PeerExt.ChannelFor(msg.Type) && stamped.InnerMsgType == msg.Type &&
+                    CrestWaveRouting.MatchesFollowerRoute(stamped, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId),
+                    "stamped wave stream carries exact route, epoch and channel");
+            }
+        }
+
+        // Joining fourth follower immediately receives the cached fresh WavePhases base stamped for the bubble.
+        tx.Sent.Clear();
+        uint d = Join(83u, false, false);
+        host.Tick(step + 500L);
+        var cachedToJoiner = tx.Sent.Where(p => p.SessionId == 83u && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.WavePhases).ToArray();
+        Assert(cachedToJoiner.Length >= 1, "joining follower immediately receives cached WavePhases base");
+
+        // Rotate leadership so epoch increments; old epoch and out-of-order base/tick frames are rejected.
+        uint oldEpoch = bubble.BubbleEpoch;
+        host.Sessions.ById[leaderSession].AwaitingPanelLanding = true;
+        host.StepClustering(host.CurrentLogicMsExternal() + 250L, forceRun: true);
+        host.Sessions.ById[leaderSession].AwaitingPanelLanding = false;
+        bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a));
+        Assert(bubble.BubbleEpoch != oldEpoch, "leadership handover advances epoch");
+        uint publisher = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
+        uint watcher = bubble.MemberNetIds.Where(n => n != bubble.LeaderNetId).Select(n => host.Sessions.ByNetId[n].SessionId).First();
+
+        tx.Sent.Clear();
+        long current = host.CurrentLogicMsExternal();
+        SendModWireMsg(host, publisher, MakeBase(bubble, oldEpoch, 1u, current));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, oldEpoch, 1u, current));
+        SendModWireMsg(host, publisher, MakeBase(bubble, bubble.BubbleEpoch, 2u, current - 20000L));
+        Assert(!tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg),
+            "stale-epoch and expired wave bases/params are rejected");
+
+        SendModWireMsg(host, publisher, MakeBase(bubble, bubble.BubbleEpoch, 2u, current));
+        SendModWireMsg(host, publisher, MakeBase(bubble, bubble.BubbleEpoch, 1u, current + 10L)); // older BaseId rejected
+        var relayedBases = tx.Sent.Where(p => p.SessionId == watcher && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.WavePhases).ToArray();
+        Assert(relayedBases.Length == 1, "out-of-order BaseId cannot overwrite newer wave base");
+
+        // Follower World resync request immediately re-emits the server's cached fresh WavePhases base.
+        tx.Sent.Clear();
+        SendModWireMsg(host, watcher, new ResyncRequestMsg { Domain = ResyncDomain.World });
+        var resyncBases = tx.Sent.Where(p => p.SessionId == watcher && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.WavePhases).ToArray();
+        Assert(resyncBases.Length == 1, "follower ResyncDomain.World immediately re-emits cached WavePhases base");
+
+        tx.Sent.Clear();
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, long.MaxValue));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, current - 6000L));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, current));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, current - 1L));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, current));
+        SendModWireMsg(host, publisher, MakeEnv(bubble, bubble.BubbleEpoch, 2u, current + 1L));
         var forwarded = tx.Sent.Where(p => p.SessionId == watcher).Select(p => p.Msg)
             .OfType<RelayStampedEnvelopeMsg>().Where(e => e.InnerMsgType == MsgType.EnvState)
             .Select(e => ((EnvStateMsg)Protocol.ReadBody(MsgType.EnvState,
                 new LiteNetLib.Utils.NetDataReader(e.InnerPayload))).Tick);
         Assert(forwarded.SequenceEqual(new[] { current, current + 1L }),
-            "delayed, duplicate, expired or future fallback frames cannot retarget the follower clock");
+            "delayed, duplicate, expired or future EnvState frames cannot retarget the follower clock");
+
+        // Advance logic clock past WavePhasesMaxAgeMs (11s): cached RawWaveBasePayload must expire
+        // so neither ResyncDomain.World nor a newly joining follower receives a stale wave base.
+        long expiredNow = current + 12000L;
+        host.Tick(expiredNow);
+        tx.Sent.Clear();
+        SendModWireMsg(host, watcher, new ResyncRequestMsg { Domain = ResyncDomain.World });
+        Assert(!tx.Sent.Any(p => p.SessionId == watcher && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.WavePhases),
+            "ResyncDomain.World must not re-emit an expired cached WavePhases base");
+
+        tx.Sent.Clear();
+        uint eJoin = Join(84u, false, false);
+        host.Tick(expiredNow + 500L);
+        Assert(eJoin != 0u && !tx.Sent.Any(p => p.SessionId == 84u && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.WavePhases),
+            "newly joining follower must not receive an expired cached WavePhases base");
     }
 }

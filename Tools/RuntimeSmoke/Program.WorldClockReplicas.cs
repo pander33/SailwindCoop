@@ -213,4 +213,316 @@ internal static partial class Program
         Assert(CrestPhaseMath.SlewLegacySet(stable, new[] { 1f, 2f }, null, null, 0f, 0f, 0f, .04f, out _),
             "no-shift fallback does not require the atomic projection's wavelength or spectrum metadata");
     }
+
+    private static void TestUnifiedCrestWaveReplay()
+    {
+        // 1. Cecil IL audit of real Crest.dll ShapeGerstnerBatched + compiled SailwindCoop.dll
+        string pluginDir = System.IO.Path.GetDirectoryName(ItemReliabilityTests.PluginPath());
+        string crestDll = System.IO.Path.GetFullPath(System.IO.Path.Combine(pluginDir, "..", "..", "..", "Sailwind_Data", "Managed", "Crest.dll"));
+        if (System.IO.File.Exists(crestDll))
+        {
+            using var crest = AssemblyDefinition.ReadAssembly(crestDll);
+            var gerstner = crest.MainModule.Types.Single(t => t.FullName == "Crest.ShapeGerstnerBatched");
+            int CountCurrentTime(MethodDefinition m) => m.Body.Instructions.Count(ins =>
+                ins.Operand is MethodReference mr && mr.DeclaringType.Name == "OceanRenderer" && mr.Name == "get_CurrentTime");
+
+            var updateData = gerstner.Methods.Single(m => m.Name == "UpdateData" && m.Parameters.Count == 0);
+            Assert(CountCurrentTime(updateData) == 2, "ShapeGerstnerBatched.UpdateData must preserve its 2 monotonic guard reads");
+
+            var updateBatch4 = gerstner.Methods.Single(m => m.Name == "UpdateBatch" && m.Parameters.Count == 4);
+            var getVel = gerstner.Methods.Single(m => m.Name == "GetSurfaceVelocity" && m.Parameters.Count == 3);
+            var sampleNorm = gerstner.Methods.Single(m => m.Name == "SampleNormal" && m.Parameters.Count == 3);
+            var sampleDisp = gerstner.Methods.Single(m => m.Name == "SampleDisplacement" && m.Parameters.Count == 3);
+            foreach (var target in new[] { updateBatch4, getVel, sampleNorm, sampleDisp })
+                Assert(CountCurrentTime(target) == 1, target.Name + " must have exactly 1 OceanRenderer.get_CurrentTime call");
+        }
+
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var eval = plugin.MainModule.Types.Single(t => t.Name == "OceanSurfaceEvaluator");
+            var precompute = eval.Methods.Single(m => m.Name == "EnsurePrecomputed");
+            Assert(precompute.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveWaveEvaluationTime"),
+                "OceanSurfaceEvaluator.EnsurePrecomputed must read separated wave evaluation time");
+            var patches = plugin.MainModule.Types.Single(t => t.Name == "CrestWaveClockPatches");
+            Assert(patches.Methods.Any(m => m.Name == "ReplaceCurrentTimeTranspiler"),
+                "CrestWaveClockPatches must exist in compiled plugin");
+        }
+
+        // 2. Real Sailwind gravity profile (wind=0.5, inertia=1.0) and weights > 1.0:
+        //    negative test of old TrySharedTimeFrequency + exact verification of separated wave clock.
+        float[] wavelengths = { 8.7f, 19.42f, 44.6f };
+        float[] angles = { -35f, 14f, 67f };
+        float[] leaderPhases = { 0.25f, 2.8f, 5.9f };
+        foreach (double offset in new[] { 0.1, -0.1, 3.0, -3.0, 60.0, -60.0, 240.0, -240.0, 3600.0, -3600.0 })
+        {
+            // Old shared-frequency projection rejects Sailwind's wind spectrum (gravityScale=0.5) even at 0.1s.
+            Assert(!CrestPhaseMath.TrySharedTimeFrequency(wavelengths[0], 9.81f, 0.5f, 1f, offset, out _),
+                "old shared-frequency projection must reject gravityScale=0.5 at offset " + offset);
+
+            // World-phase origin projection matches GPU-vs-GPU and CPU-vs-CPU exactly across origin shifts.
+            float leaderOriginX = 48640f, leaderOriginZ = 45568f;
+            float followerOriginX = leaderOriginX + 512f, followerOriginZ = leaderOriginZ - 1024f;
+            float dirDeg = -128.2f;
+            float realX = -48815f, realZ = -45210f;
+            double leaderT = 686.88;
+            foreach (float gravScale in new[] { 0.5f, 1.0f })
+            {
+                for (int i = 0; i < wavelengths.Length; i++)
+                {
+                    double wp = CrestPhaseMath.ComputeWorldPhase(leaderPhases[i], wavelengths[i], dirDeg, angles[i], leaderOriginX, leaderOriginZ);
+                    float localPhi = CrestPhaseMath.ProjectWorldPhaseToLocal(wp, wavelengths[i], dirDeg, angles[i], followerOriginX, followerOriginZ);
+
+                    double rad = (dirDeg + angles[i]) * CrestPhaseMath.Deg2RadD;
+                    double k = CrestPhaseMath.TwoPiD / wavelengths[i];
+                    double kx = System.Math.Cos(rad) * k;
+                    double kz = System.Math.Sin(rad) * k;
+                    double omegaGpu = CrestPhaseMath.ComputeGpuTemporalFrequency(wavelengths[i], 9.81f, gravScale, 1f);
+                    double omegaCpu = k * System.Math.Sqrt(9.81 / k);
+
+                    double lxLeader = realX + leaderOriginX, lzLeader = realZ + leaderOriginZ;
+                    double lxFollower = realX + followerOriginX, lzFollower = realZ + followerOriginZ;
+
+                    double argLeaderGpu = CrestPhaseMath.RepeatPositiveD(kx * lxLeader + kz * lzLeader + leaderPhases[i] + omegaGpu * leaderT, CrestPhaseMath.TwoPiD);
+                    double argFollowerGpu = CrestPhaseMath.RepeatPositiveD(kx * lxFollower + kz * lzFollower + localPhi + omegaGpu * leaderT, CrestPhaseMath.TwoPiD);
+                    Assert(System.Math.Abs(CrestPhaseMath.ShortestPhaseError((float)argLeaderGpu, (float)argFollowerGpu)) < 0.002f,
+                        "GPU phase argument mismatch for gravScale=" + gravScale);
+
+                    double argLeaderCpu = CrestPhaseMath.RepeatPositiveD(kx * lxLeader + kz * lzLeader + leaderPhases[i] + omegaCpu * leaderT, CrestPhaseMath.TwoPiD);
+                    double argFollowerCpu = CrestPhaseMath.RepeatPositiveD(kx * lxFollower + kz * lzFollower + localPhi + omegaCpu * leaderT, CrestPhaseMath.TwoPiD);
+                    Assert(System.Math.Abs(CrestPhaseMath.ShortestPhaseError((float)argLeaderCpu, (float)argFollowerCpu)) < 0.002f,
+                        "CPU phase argument mismatch for gravScale=" + gravScale);
+
+                    // Merge continuity: jumping from prevTime = leaderT + offset to leaderT preserves frame-0 GPU wave.
+                    double prevTime = leaderT + offset;
+                    double contWp = CrestPhaseMath.ComputeMergeContinuityWorldPhase(wp, omegaGpu, prevTime, leaderT);
+                    double beforeArg = CrestPhaseMath.RepeatPositiveD(wp + omegaGpu * prevTime, CrestPhaseMath.TwoPiD);
+                    double afterArg = CrestPhaseMath.RepeatPositiveD(contWp + omegaGpu * leaderT, CrestPhaseMath.TwoPiD);
+                    Assert(System.Math.Abs(CrestPhaseMath.ShortestPhaseError((float)beforeArg, (float)afterArg)) < 0.001f,
+                        "merge continuity phase must preserve frame-0 GPU argument at offset=" + offset);
+                }
+            }
+        }
+
+        // 3. CrestWaveReplayBuffer: interpolation, base isolation, pause freeze, stale 1x, route scoping.
+        var buf = new CrestWaveReplayBuffer();
+        Assert(buf.SetRoute(1u, 2u, 10u), "initial route accepted");
+        Assert(!buf.SetRoute(1u, 2u, 10u), "identical route is a no-op");
+
+        WaveBaseRecord MakeBase(uint baseId, long tick, float oceanT, float w1, float d1, byte up = 1) => new WaveBaseRecord
+        {
+            BaseId = baseId, ServerTick = tick, OceanTime = oceanT, Rate = 1f, PauseRevision = 0u,
+            OriginX = 48640f, OriginZ = 45568f, WavesUp = up, ActiveMask = 7, CurrentMult = 0.2f,
+            TargetInertiaAngle = 128f, WavesInertia = 24f, DistanceToLand = 900f, EyesClosed = false,
+            Sets = new[]
+            {
+                new WaveBaseSetRecord { Layout = 10u, Direction = 0f, Weight = 0.9f, Active = true, WorldPhases = new[] { 0.1, 0.2 } },
+                new WaveBaseSetRecord { Layout = 11u, Direction = d1, Weight = w1, Active = true, WorldPhases = new[] { 0.3, 0.4 } },
+                new WaveBaseSetRecord { Layout = 12u, Direction = -128.8f, Weight = 0.3f, Active = true, WorldPhases = new[] { 0.5, 0.6 } },
+            }
+        };
+
+        // EnvState arrives before base -> waiting, never fabricates a wave
+        buf.AddParamSample(new WaveParamRecord { BaseId = 1u, ServerTick = 10000L, OceanTime = 500f, Rate = 1f, ActiveMask = 7, W0 = 0.9f, W1 = 2.0f, W2 = 0.3f });
+        Assert(!buf.Sample(10000.0, 0.016f, out var waiting) && waiting.Status == WaveReplayStatus.WaitingBase,
+            "params without base must wait");
+        Assert(buf.NeedsBaseRefresh(11000L), "missing base past 1s requests refresh");
+
+        Assert(buf.AddBase(MakeBase(1u, 10000L, 500.0f, 1.8f, -124.2f)), "base 1 added");
+        buf.AddParamSample(new WaveParamRecord
+        {
+            BaseId = 1u, ServerTick = 10250L, OceanTime = 500.25f, Rate = 1f, PauseRevision = 0u,
+            WavesUp = 1, ActiveMask = 7, CurrentMult = 0.25f, TargetInertiaAngle = 130f, WavesInertia = 24.5f,
+            DistanceToLand = 900f, W0 = 0.95f, W1 = 2.2f, W2 = 0.1f, D0 = 0f, D1 = -124.2f, D2 = -128.8f,
+        });
+
+        Assert(buf.Sample(10125.0, 0.016f, out var mid) && mid.Status == WaveReplayStatus.Interpolated &&
+            System.Math.Abs(mid.WaveTime - 500.125f) < 0.0005f && System.Math.Abs(mid.W1 - 2.0f) < 0.001f,
+            "midpoint interpolation computes exact T(R) and weights > 1.0");
+
+        // Extrapolation up to 500ms, then StaleAutonomous advancing at 1x
+        Assert(buf.Sample(10650.0, 0.016f, out var ext) && ext.Status == WaveReplayStatus.Extrapolated &&
+            System.Math.Abs(ext.WaveTime - 500.65f) < 0.001f, "bounded extrapolation up to 500ms");
+        Assert(buf.Sample(12000.0, 0.05f, out var stale) && stale.Status == WaveReplayStatus.StaleAutonomous &&
+            System.Math.Abs(stale.WaveTime - (ext.WaveTime + 0.05f)) < 0.001f,
+            "stale stream advances locally at 1x without unbounded fast-forward");
+
+        // Future base 2 param arrives before base 2 -> never mixed with base 1
+        buf.AddParamSample(new WaveParamRecord
+        {
+            BaseId = 2u, ServerTick = 10500L, OceanTime = 500.5f, Rate = 1f, WavesUp = 0, ActiveMask = 7,
+            W0 = 0.9f, W1 = 0.0f, W2 = 2.5f, D1 = -140f,
+        });
+        Assert(buf.MissingBaseId == 2u, "future base id tracked as missing");
+        Assert(buf.AddBase(MakeBase(2u, 10500L, 500.5f, 0.0f, -140f, up: 0)) && buf.MissingBaseId == 0u,
+            "base 2 clears missing marker");
+        // At R=10400 (between base 1 @10250 and base 2 @10500), never interpolates across incompatible bases
+        Assert(buf.Sample(10400.0, 0.016f, out var preSwitch) && preSwitch.BaseId == 1u && preSwitch.D1 == -124.2f,
+            "before base 2 boundary keeps base 1");
+        Assert(buf.Sample(10500.0, 0.016f, out var postSwitch) && postSwitch.BaseId == 2u && postSwitch.D1 == -140f,
+            "crossing boundary activates base 2 cleanly");
+
+        // Missing base 3 cleared when a newer base 4 arrives directly
+        buf.AddParamSample(new WaveParamRecord
+        {
+            BaseId = 3u, ServerTick = 10750L, OceanTime = 500.75f, Rate = 1f, WavesUp = 0, ActiveMask = 7,
+            W0 = 0.9f, W1 = 0.0f, W2 = 2.5f, D1 = -140f,
+        });
+        Assert(buf.MissingBaseId == 3u, "missing base 3 recorded");
+        Assert(buf.AddBase(MakeBase(4u, 11000L, 501.0f, 0.0f, -145f, up: 0)) && buf.MissingBaseId == 0u,
+            "newer base 4 clears older missing base 3 marker");
+
+        // Route change drops old queue but keeps LastSampled for follower->follower continuity;
+        // fallback frames must report IsCurrentRoute=false so live merge check is not burned early,
+        // and new route's BaseId=1 must be a distinct WaveBaseRecord with IsCurrentRoute=true.
+        Assert(buf.SetRoute(1u, 3u, 11u) && buf.BaseCount == 0 && buf.HasLastSampled,
+            "route change drops old route queue while keeping last visible state");
+        Assert(buf.Sample(11500.0, 0.016f, out var oldRouteFallback) &&
+            !oldRouteFallback.IsCurrentRoute && oldRouteFallback.Status == WaveReplayStatus.StaleAutonomous,
+            "fallback LastSampled frame must report IsCurrentRoute=false");
+        var newRouteBase1 = MakeBase(1u, 20000L, 900.0f, 1.5f, -110f);
+        Assert(buf.AddBase(newRouteBase1), "new route base 1 added");
+        Assert(buf.Sample(22000.0, 0.05f, out var stalledNewRoute) &&
+            stalledNewRoute.IsCurrentRoute &&
+            ReferenceEquals(stalledNewRoute.Base, newRouteBase1) &&
+            !ReferenceEquals(stalledNewRoute.Base, oldRouteFallback.Base) &&
+            stalledNewRoute.Status == WaveReplayStatus.StaleAutonomous &&
+            stalledNewRoute.WaveTime > 900.0f && stalledNewRoute.WaveTime < 901.0f,
+            "stalled BaseId=1 on a new route must report IsCurrentRoute=true and never reuse previous route's WaveTime or Base");
+
+        // InitialHold back-projection: leadMs <= 1000ms back-projects, >1000ms holds OceanTime, never negative.
+        var initBuf = new CrestWaveReplayBuffer();
+        initBuf.SetRoute(2u, 1u, 20u);
+        Assert(initBuf.AddBase(MakeBase(1u, 10000L, 0.3f, 1.0f, -90f)), "init base added");
+        Assert(initBuf.Sample(9800.0, 0.016f, out var backProj) && backProj.Status == WaveReplayStatus.InitialHold &&
+            System.Math.Abs(backProj.WaveTime - 0.1f) < 0.001f,
+            "InitialHold back-projects within 1000ms");
+        Assert(initBuf.Sample(9400.0, 0.016f, out var floorZero) && floorZero.Status == WaveReplayStatus.InitialHold &&
+            System.Math.Abs(floorZero.WaveTime - 0.3f) < 0.001f,
+            "InitialHold never back-projects below 0");
+        Assert(initBuf.Sample(8500.0, 0.016f, out var tooFarLead) && tooFarLead.Status == WaveReplayStatus.InitialHold &&
+            System.Math.Abs(tooFarLead.WaveTime - 0.3f) < 0.001f,
+            "InitialHold beyond 1000ms holds OceanTime");
+
+        // PauseRevision and Rate boundary isolation + frozen localDt == 0f holds StaleAutonomous and AdvanceAutonomous steady.
+        var pauseBuf = new CrestWaveReplayBuffer();
+        pauseBuf.SetRoute(3u, 1u, 30u);
+        Assert(pauseBuf.AddBase(MakeBase(1u, 10000L, 50.0f, 1.0f, -90f)), "pause test base added");
+        pauseBuf.AddParamSample(new WaveParamRecord
+        {
+            BaseId = 1u, ServerTick = 10400L, OceanTime = 50.1f, Rate = 1f, PauseRevision = 1u,
+            WavesUp = 1, ActiveMask = 7, W0 = 0.9f, W1 = 2.0f, W2 = 0.3f,
+        });
+        // R=10200 sits between PauseRevision 0 (@10000) and PauseRevision 1 (@10400): must NOT interpolate across pause boundary
+        Assert(pauseBuf.Sample(10200.0, 0.016f, out var acrossPause) &&
+            acrossPause.Status == WaveReplayStatus.Extrapolated && acrossPause.PauseRevision == 0u &&
+            System.Math.Abs(acrossPause.W1 - 1.0f) < 0.001f,
+            "must not interpolate across PauseRevision boundary");
+        // Stalled past 500ms with frozen localDt == 0f must hold WaveTime steady
+        Assert(pauseBuf.Sample(12000.0, 0f, out var staleFrozen1) && staleFrozen1.Status == WaveReplayStatus.StaleAutonomous,
+            "stale autonomous entered");
+        Assert(pauseBuf.Sample(12500.0, 0f, out var staleFrozen2) && staleFrozen2.Status == WaveReplayStatus.StaleAutonomous &&
+            System.Math.Abs(staleFrozen2.WaveTime - staleFrozen1.WaveTime) < 1e-6f,
+            "frozen localDt == 0f holds StaleAutonomous WaveTime steady");
+        // Route change while paused (localDt == 0f) holds old-route AdvanceAutonomous WaveTime steady
+        Assert(pauseBuf.SetRoute(3u, 2u, 31u), "route change while paused");
+        Assert(pauseBuf.Sample(12600.0, 0f, out var routeFrozen) && !routeFrozen.IsCurrentRoute &&
+            System.Math.Abs(routeFrozen.WaveTime - staleFrozen2.WaveTime) < 1e-6f,
+            "frozen localDt == 0f holds old-route AdvanceAutonomous WaveTime steady");
+
+        // ClearAll (used on leader promotion / unassigned) clears LastSampled completely
+        buf.ClearAll();
+        Assert(!buf.HasLastSampled && buf.BaseCount == 0 && !buf.Sample(22000.0, 0.016f, out _),
+            "ClearAll drops LastSampled so Leader->Follower demotion never replays pre-leader waves");
+    }
+
+    private static void TestNearGroupPlaybackClock()
+    {
+        var group = new NearGroupPlaybackClock();
+        var boatA = new PlayerPlaybackClock();
+        var boatB = new PlayerPlaybackClock();
+        var list = new System.Collections.Generic.List<NearGroupPlaybackClock.StreamSample>(2);
+
+        // Two 30 Hz streams: local boat A at 40ms age, remote boat B at 180ms age
+        double localNow = 1000.0;
+        double serverNow = 10000.0;
+        for (int i = 0; i < 60; i++)
+        {
+            localNow += 33.333;
+            serverNow += 33.333;
+            boatA.Observe((long)(serverNow - 40.0), serverNow, localNow);
+            boatB.Observe((long)(serverNow - 180.0), serverNow, localNow);
+            list.Clear();
+            list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = true, IsFresh = true, IsIdle = false, DelayMs = boatA.EffectiveDelayMs(100f) });
+            list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = false, IsFresh = true, IsIdle = false, DelayMs = boatB.EffectiveDelayMs(100f) });
+            group.Advance(serverNow, localNow, 100f, list);
+        }
+        double delayWithBoth = group.TargetDelayMs;
+        // Boat B (age 180 -> delay ~238ms) is capped at localDelay + 100ms (~215ms) so it cannot drag local controls arbitrarily
+        Assert(delayWithBoth >= 115.0 && delayWithBoth <= 260.0 && group.ActiveStreamCount == 2,
+            "shared delay covers active near boats within non-local cap: got " + delayWithBoth);
+
+        // Boat B stalls (>1000ms silent) -> excluded; boat A keeps advancing smoothly
+        double beforeStallR = group.RenderTick;
+        for (int i = 0; i < 40; i++)
+        {
+            localNow += 33.333;
+            serverNow += 33.333;
+            boatA.Observe((long)(serverNow - 40.0), serverNow, localNow);
+            list.Clear();
+            list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = true, IsFresh = true, IsIdle = false, DelayMs = boatA.EffectiveDelayMs(100f) });
+            list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = false, IsFresh = (localNow - boatB.LastArrivalMs) < 1000.0, IsIdle = false, DelayMs = boatB.EffectiveDelayMs(100f) });
+            group.Advance(serverNow, localNow, 100f, list);
+        }
+        Assert(group.ExcludedStreamCount == 1 && group.ActiveStreamCount == 1 && group.RenderTick > beforeStallR + 1000.0,
+            "stalled second stream is excluded while local boat continues advancing");
+
+        // Boarding change (switching IsLocal) preserves continuous R with no jump
+        double preBoardR = group.RenderTick;
+        localNow += 33.333; serverNow += 33.333;
+        list.Clear();
+        list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = false, IsFresh = true, IsIdle = false, DelayMs = 115.0 });
+        list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = true, IsFresh = true, IsIdle = false, DelayMs = 115.0 });
+        double postBoardR = group.Advance(serverNow, localNow, 100f, list);
+        Assert(System.Math.Abs((postBoardR - preBoardR) - 33.333) < 10.0, "boarding change keeps R continuous");
+
+        // Pause and resume after 5000ms must re-anchor R to fresh serverNow - delay immediately
+        // so boats and Crest waves never lag behind post-pause poses.
+        double pausedR = group.RenderTick;
+        localNow += 5000.0;
+        serverNow += 5000.0;
+        group.OnPauseResume(localNow);
+        localNow += 16.0;
+        serverNow += 16.0;
+        double resumedR = group.Advance(serverNow, localNow, 100f, list);
+        double expectedPostPause = serverNow - group.TargetDelayMs;
+        Assert(System.Math.Abs(resumedR - expectedPostPause) < 1.0 && resumedR > pausedR + 4500.0,
+            "pause resume must re-anchor R to fresh post-pause server time: got=" + resumedR + " expected=" + expectedPostPause);
+
+        // Unannounced 3000ms stall (e.g. Alt+Tab hitch) also re-anchors R instead of slewing for minutes
+        localNow += 3000.0;
+        serverNow += 3000.0;
+        double afterHitchR = group.Advance(serverNow, localNow, 100f, list);
+        Assert(System.Math.Abs(afterHitchR - (serverNow - group.TargetDelayMs)) < 1.0,
+            "large drift past MaxSlewDriftMs must re-anchor R immediately");
+
+        // Zero near boats (empty stream list) falls back to floor delay and advances cleanly
+        list.Clear();
+        localNow += 33.333;
+        serverNow += 33.333;
+        group.Advance(serverNow, localNow, 100f, list);
+        Assert(group.ActiveStreamCount == 0 && System.Math.Abs(group.TargetDelayMs - 100.0) < 0.01,
+            "empty near stream list uses floor delay");
+
+        // Idle-only local boat uses localIdleDelay while ActiveStreamCount stays 0
+        list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = true, IsFresh = true, IsIdle = true, DelayMs = 145.0 });
+        list.Add(new NearGroupPlaybackClock.StreamSample { IsLocal = false, IsFresh = true, IsIdle = true, DelayMs = 260.0 });
+        double idleDelay = group.ComputeTargetDelayMs(100f, list, out int idleActive, out int idleExcluded);
+        Assert(idleActive == 0 && idleExcluded == 0 && System.Math.Abs(idleDelay - 145.0) < 0.01,
+            "idle-only local boat uses local idle delay without being dragged by remote idle boat");
+
+        // Reset(preservePosition: false) clears HasRenderTick (used on Follower->Leader promotion)
+        group.Reset(preservePosition: false);
+        Assert(!group.HasRenderTick && group.ActiveStreamCount == 0,
+            "Reset clears HasRenderTick so future demotion while paused cannot reuse stale RenderTick");
+    }
 }

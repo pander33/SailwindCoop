@@ -103,6 +103,8 @@
     <Compile Include="..\..\Sync\Compat\VirtualCrewProfileFile.cs" Link="VirtualCrewProfileFile.cs" />
     <Compile Include="..\..\Net\NetClock.cs" Link="Net\NetClock.cs" />
     <Compile Include="..\..\Sync\Players\PlayerPlaybackClock.cs" Link="PlayerPlaybackClock.cs" />
+    <Compile Include="..\..\Sync\Boats\NearGroupPlaybackClock.cs" Link="NearGroupPlaybackClock.cs" />
+    <Compile Include="..\..\Sync\Bubbles\CrestWaveReplayBuffer.cs" Link="CrestWaveReplayBuffer.cs" />
     <Compile Include="..\..\Sync\Players\PoseSupportOrder.cs" Link="PoseSupportOrder.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />

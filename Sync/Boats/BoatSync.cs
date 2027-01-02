@@ -153,6 +153,10 @@ namespace SailwindCoop.Sync
         private readonly NetRegistry _registry;
         private readonly Dictionary<ushort, HostBoat> _hostBoats = new Dictionary<ushort, HostBoat>();
         private readonly Dictionary<ushort, ClientBoat> _clientBoats = new Dictionary<ushort, ClientBoat>();
+        private readonly NearGroupPlaybackClock _groupPlayback = new NearGroupPlaybackClock();
+        private readonly List<NearGroupPlaybackClock.StreamSample> _groupSamples = new List<NearGroupPlaybackClock.StreamSample>(8);
+        private bool _groupWasPaused;
+        private int _groupAdvancedFrame = -1;
         private readonly HashSet<ushort> _refreshSeen = new HashSet<ushort>();
         private readonly List<ushort> _refreshRemove = new List<ushort>();
 
@@ -505,19 +509,29 @@ namespace SailwindCoop.Sync
             cb.Waves.Push(msg.Tick, BoatStateMsg.DecodeSimWaveY(msg.SimWaveYmm));
         }
 
+        internal static bool IsWorldPauseFrozen(HostPauseSync hostPause) =>
+            hostPause?.Frozen == true &&
+            (!hostPause.HasState || (hostPause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None);
+
+        internal static bool IsPlaybackFrozen(HostPauseSync hostPause) =>
+            IsWorldPauseFrozen(hostPause) || Time.timeScale <= 0.0001f;
+
         public void ApplyRemote()
         {
             if (!SessionConnected) return;
             if (!CoordSpace.Ready) return;
+            var hostPause = Runtime.CoopBehaviour.Instance?.HostPause;
+            bool worldFrozen = IsWorldPauseFrozen(hostPause);
+            bool localPaused = Time.timeScale <= 0.0001f && !worldFrozen;
+            if (worldFrozen || localPaused)
+                _groupWasPaused = true;
             if (_clientBoats.Count == 0) return;
             Transform localBoat = ResolveLocalBoatProvider != null ? ResolveLocalBoatProvider() : LocalBoatProvider?.Invoke();
             // The player can board while playback is paused or a takeover is pinned.
             if (localBoat != null)
                 foreach (var cb in _clientBoats.Values)
                     if (cb.VisualYOffset != 0f && IsLocalBody(cb, localBoat)) RestoreLogicalY(cb);
-            var hostPause = Runtime.CoopBehaviour.Instance?.HostPause;
-            if (hostPause?.Frozen == true &&
-                (!hostPause.HasState || (hostPause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None))
+            if (worldFrozen)
             {
                 foreach (var cb in _clientBoats.Values)
                 {
@@ -530,10 +544,37 @@ namespace SailwindCoop.Sync
                 }
                 return;
             }
-            if (Time.timeScale <= 0.0001f && hostPause?.Frozen != true) return;
+            if (localPaused)
+                return;
 
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
+            if (_groupWasPaused)
+            {
+                _groupPlayback.OnPauseResume(localNow);
+                _groupWasPaused = false;
+            }
+
+            // Choose one shared presentation tick R for all active near slaved boats in this bubble
+            // so hulls, deck attachments and the Crest ocean surface render at the same simulation instant.
+            _groupSamples.Clear();
+            foreach (var cb in _clientBoats.Values)
+            {
+                if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index) ||
+                    HoldsScopedNearBoat(cb.Index) || !cb.Net.HasData || !cb.Playback.HasSample)
+                    continue;
+                bool isFresh = (localNow - cb.Playback.LastArrivalMs) < NearGroupPlaybackClock.StreamFreshnessLimitMs;
+                _groupSamples.Add(new NearGroupPlaybackClock.StreamSample
+                {
+                    IsLocal = localBoat != null && IsLocalBody(cb, localBoat),
+                    IsFresh = isFresh,
+                    IsIdle = cb.Playback.IsIdle,
+                    DelayMs = cb.Playback.EffectiveDelayMs(InterpDelayMs),
+                });
+            }
+            double sharedRenderTick = _groupPlayback.Advance(serverNow, localNow, InterpDelayMs, _groupSamples);
+            _groupAdvancedFrame = Time.frameCount;
+
             foreach (var cb in _clientBoats.Values)
             {
                 if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
@@ -543,7 +584,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (!cb.Net.HasData) continue;
-                cb.RenderTick = cb.Playback.AdvanceExact(serverNow, localNow, InterpDelayMs);
+                cb.RenderTick = sharedRenderTick;
 
                 // Not slaved yet: keep buffering under vanilla physics until the stream is trustworthy,
                 // then take over in one controlled step (see EngageSlave).
@@ -558,6 +599,47 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal double SharedRenderDelayMs => _groupPlayback.TargetDelayMs;
+        internal int SharedRenderActiveStreams => _groupPlayback.ActiveStreamCount;
+        internal int SharedRenderExcludedStreams => _groupPlayback.ExcludedStreamCount;
+
+        internal void ResetGroupPlayback()
+        {
+            _groupPlayback.Reset(preservePosition: false);
+            _groupWasPaused = false;
+            _groupAdvancedFrame = -1;
+        }
+
+        internal bool TryGetFollowerRenderTick(double serverNow, double localNow, bool frozen, out double renderTick)
+        {
+            bool paused = frozen || Time.timeScale <= 0.0001f;
+            if (paused)
+            {
+                _groupWasPaused = true;
+                if (_groupPlayback.HasRenderTick)
+                {
+                    renderTick = _groupPlayback.RenderTick;
+                    return true;
+                }
+                renderTick = serverNow - InterpDelayMs;
+                return false;
+            }
+            if (_groupPlayback.HasRenderTick && _groupAdvancedFrame == Time.frameCount)
+            {
+                renderTick = _groupPlayback.RenderTick;
+                return true;
+            }
+            if (_groupWasPaused)
+            {
+                _groupPlayback.OnPauseResume(localNow);
+                _groupWasPaused = false;
+            }
+            _groupSamples.Clear();
+            renderTick = _groupPlayback.Advance(serverNow, localNow, InterpDelayMs, _groupSamples);
+            _groupAdvancedFrame = Time.frameCount;
+            return true;
+        }
+
         private static void PinScopedNearBody(ClientBoat cb)
         {
             // No transform or interpolation-buffer writes: preserve the body
@@ -568,6 +650,51 @@ namespace SailwindCoop.Sync
             if (body.interpolation != RigidbodyInterpolation.None) body.interpolation = RigidbodyInterpolation.None;
             if (cb.PhysSwitcher is Behaviour switcher && switcher != null && switcher.enabled)
                 switcher.enabled = false;
+        }
+
+        internal struct WaterMarker
+        {
+            public ushort Boat;
+            public bool Local;
+            public double RenderTick, LatestTick;
+            public Vector3 Real;
+            public float Offset, SimWave, Roll, VelocityY, WaterLevel;
+        }
+
+        internal bool TryWaterMarker(ushort index, Transform local, double serverNow, out WaterMarker marker)
+        {
+            marker = default;
+            Transform hull;
+            Rigidbody body;
+            if (CanSimulateBoat(index) && _hostBoats.TryGetValue(index, out var host))
+            {
+                hull = host.Boat;
+                body = host.Rb;
+                marker.RenderTick = serverNow;
+                marker.LatestTick = double.NaN;
+                marker.SimWave = OceanSurfaceEvaluator.GetLastSimWaveY(index);
+            }
+            else if (ShouldSlaveBoat(index) && !HoldsScopedNearBoat(index) &&
+                     _clientBoats.TryGetValue(index, out var remote) && remote.Engaged &&
+                     remote.HaveRecvPose && remote.RemotePose.Ready)
+            {
+                hull = remote.Boat;
+                body = remote.Rb;
+                marker.RenderTick = remote.RenderTick;
+                marker.LatestTick = remote.LastRecvTick;
+                marker.SimWave = remote.Waves.Sample(remote.RenderTick);
+            }
+            else return false;
+            if (hull == null || ShipyardSync.Suspended(index)) return false;
+            marker.Boat = index;
+            marker.Local = local != null && (local == hull || (body != null && local.IsChildOf(body.transform)));
+            marker.Real = CoordSpace.LocalToReal(hull.position);
+            marker.Offset = marker.Real.y - LogicalRealPosition(hull, body).y;
+            marker.Roll = Mathf.DeltaAngle(0f, hull.eulerAngles.z);
+            marker.VelocityY = body != null ? body.velocity.y : float.NaN;
+            var damage = hull.GetComponentInParent<BoatDamage>();
+            marker.WaterLevel = damage != null ? damage.waterLevel : float.NaN;
+            return true;
         }
 
         internal bool TryGetRenderTick(ushort boat, out double tick)
@@ -1740,6 +1867,10 @@ namespace SailwindCoop.Sync
             foreach (var cb in _clientBoats.Values)
                 RestoreClientBoat(cb);
             _clientBoats.Clear();
+            _groupPlayback.Reset(preservePosition: false);
+            _groupSamples.Clear();
+            _groupWasPaused = false;
+            _groupAdvancedFrame = -1;
             VesselBodyHoldTable.Instance.Clear();
             OceanSurfaceEvaluator.Clear();
             _hostBoats.Clear();

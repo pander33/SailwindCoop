@@ -443,11 +443,16 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
                         return;
-                    if (type == MsgType.ResyncRequest && (session.ModFeatures & ModFeatures.EconomicEvents) != 0)
+                    if (type == MsgType.ResyncRequest)
                     {
                         var resyncReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (Protocol.ReadBody(type, resyncReader) is ResyncRequestMsg resync && resync.Domain == ResyncDomain.World)
-                            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, ModFeatures.EconomicEvents);
+                        {
+                            if ((session.ModFeatures & ModFeatures.EconomicEvents) != 0)
+                                ModCompat?.SendBaselineSidecars(_transport, session.SessionId, ModFeatures.EconomicEvents);
+                            if (!session.Routing.IsBubbleLeader)
+                                SendCachedWaveBaseToFollower(session, CurrentLogicMs());
+                        }
                     }
                     if (type == MsgType.RefitRequest)
                     {
@@ -961,7 +966,7 @@ namespace SailwindCoop.WorldServer
                     }
                     if (CrestWaveRouting.IsLegacyStream(type))
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
-                            method, excludeNetId: 0u, stampFor: UsesScopedCrestFallback);
+                            method, excludeNetId: 0u, stampFor: static _ => true);
                     else if (type == MsgType.BoatState)
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: static peer => peer.SupportsStampedBoatState);
@@ -1110,6 +1115,8 @@ namespace SailwindCoop.WorldServer
                 ", Online=" + PlayingCount + "/" + Config.EmbeddedCapacity + ")");
             History?.Append("joined", Guid.Empty, 0, session.PlayerId, session.PlayerName, "");
             SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+            if (!session.Routing.IsBubbleLeader)
+                SendCachedWaveBaseToFollower(session, logicNowMs);
             SendNpcReadyBaseline(session, logicNowMs);
             if ((session.ModFeatures & ModFeatures.HooksHangMore) != 0)
                 ModCompat?.SendHookBaseline(_transport, session.SessionId);

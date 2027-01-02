@@ -2383,6 +2383,7 @@ namespace SailwindCoop.Runtime
             Storms?.Clear();
             HostPause?.Clear();
             Authority?.Reset();
+            WaterDump.StopTrace();
             CrestWater?.Clear();
             NpcBoats?.Clear();
             Teleport?.Clear();

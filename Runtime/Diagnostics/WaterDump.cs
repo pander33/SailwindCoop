@@ -23,7 +23,7 @@ namespace SailwindCoop.Runtime
     /// дампов сразу показывал расходящиеся строки. Числа не округляются сверх нужного: разница в
     /// третьем знаке — это уже сантиметры волны.
     /// </summary>
-    public static class WaterDump
+    public static partial class WaterDump
     {
         /// <summary>Куда лёг последний дамп — показывается в меню.</summary>
         public static string LastPath = "";
@@ -62,6 +62,7 @@ namespace SailwindCoop.Runtime
                     Kv(sb, "water.timeProvider.installed", coop.CrestWater.Installed ? "1" : "0");
                     Kv(sb, "water.clock.slewError", F(coop.CrestWater.SlewError));
                     Kv(sb, "water.phases.adopted", coop.CrestWater.PhasesApplied ? "1" : "0");
+                    coop.CrestWater.AppendDiagnostics(sb, coop);
                 }
 
                 // начало координат
@@ -157,6 +158,7 @@ namespace SailwindCoop.Runtime
                 string dir = Path.Combine(BepInEx.Paths.GameRootPath, "debug");
                 string path = WriteWaterReport(dir, role, sb.ToString(), DateTime.Now);
                 LastPath = path;
+                if (_trace != null) _trace.Export(Path.ChangeExtension(path, ".csv"));
                 Plugin.Logger.LogInfo("[WaterDump] " + path);
                 return "Water dump: debug/" + Path.GetFileName(path);
             }

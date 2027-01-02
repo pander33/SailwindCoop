@@ -43,6 +43,8 @@ namespace SailwindCoop.Sync
 
         /// <summary>Host simulation rate from the last snapshot, including capped frames during shared sleep.</summary>
         public float HostTimeScale { get; private set; } = 1f;
+        /// <summary>Leader's last captured effective simulation rate (including capped frames during sea sleep).</summary>
+        internal float LastCapturedHostTimeScale { get; private set; } = 1f;
         /// <summary>Пришёл ли хоть один снапшот среды — до него <see cref="HostTimeScale"/> вымышлен.</summary>
         public bool HasHostState { get; private set; }
         public bool DedicatedWarpActive { get; private set; }
@@ -245,6 +247,7 @@ namespace SailwindCoop.Sync
             _rateSimulatedStamp = Time.time;
             msg.HostTimeScale = hostPaused ? 0f : SleepPhysics.Active
                 ? SharedSleepTiming.EffectiveScale(Time.timeScale, simulated, real) : Time.timeScale;
+            LastCapturedHostTimeScale = msg.HostTimeScale;
 
             if (Crest != null) Crest.Capture(msg);
             else msg.ResetCrestSample();
@@ -538,6 +541,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             RestoreLocalSun();
+            LastCapturedHostTimeScale = 1f;
             // Hand the wind back to the local simulation for single-player.
             if (_windDisabled)
             {

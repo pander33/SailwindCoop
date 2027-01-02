@@ -51,6 +51,9 @@ namespace SailwindCoop.WorldServer
             public bool HasWind;
             public Vector3 LiveWind;
             public uint ProducerNetId;
+            public uint LastBaseEpoch, LastBaseId;
+            public long LastBaseServerTick;
+            public byte[] RawWaveBasePayload;
             public long LastWindLogicMs, LastEnvironmentTick, LastPhasesLogicMs;
             public uint AdminEnvEpoch, AdminEnvLink, AdminStormEpoch, AdminStormLink;
             public bool AdminHasWaves, AdminHasCrest, AdminHasStorm;

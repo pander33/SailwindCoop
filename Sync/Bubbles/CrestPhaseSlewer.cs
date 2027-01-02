@@ -40,6 +40,33 @@ namespace SailwindCoop.Sync
         private float _followerReceived;
         private long _lastFollowerTick;
         private uint _lastFollowerBubble, _lastFollowerEpoch, _lastFollowerLeader;
+        private struct Metrics
+        {
+            public int Captured, InvalidCapture, Source, Order, Expired, ShiftFrames, PauseFrames,
+                NoClock, Layout, Angle, Frequency;
+            public long Applied;
+            public int FailedSet, Component;
+        }
+        private Metrics _metrics;
+
+        internal void CountCapture(bool valid)
+        {
+            if (valid) _metrics.Captured++;
+            else _metrics.InvalidCapture++;
+        }
+
+        internal void AppendDiagnostics(System.Text.StringBuilder sb)
+        {
+            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
+                "water.visual = captured={0} invalid={1} lastSource={2}/{3}/{4} acceptedTick={5} appliedTick={6} pending={7}\n",
+                _metrics.Captured, _metrics.InvalidCapture, _lastFollowerBubble, _lastFollowerEpoch,
+                _lastFollowerLeader, _lastFollowerTick, _metrics.Applied, _followerVisual != null);
+            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
+                "water.visual.reject = source={0} order={1} expired={2} layout={3} angle={4} frequency={5} set={6} component={7} noClock={8} shiftFrames={9} pauseFrames={10}\n",
+                _metrics.Source, _metrics.Order, _metrics.Expired, _metrics.Layout, _metrics.Angle,
+                _metrics.Frequency, _metrics.FailedSet, _metrics.Component, _metrics.NoClock,
+                _metrics.ShiftFrames, _metrics.PauseFrames);
+        }
         private readonly float[][] _temporalFrequencies = new float[CrestPrewarmVisualMsg.SetCount][];
 
         public bool IsActive { get; private set; }
@@ -84,6 +111,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, CrestWaterSync water)
         {
+            if (_followerVisual != null && (dt <= 0f || Time.timeScale <= 0f)) _metrics.PauseFrames++;
             if (water == null || !Finite(dt) || dt <= 0f || Time.timeScale <= 0f) return;
             if (_followerVisual != null && ApplyVisualTarget(dt, water, follower: true)) return;
             if (!IsActive) return;
@@ -225,7 +253,7 @@ namespace SailwindCoop.Sync
                 msg.SourceLeader != _legacyTargetLeader || msg.SourceBubble == msg.ReceiverBubble || _visualConverged ||
                 Time.unscaledTime > _legacyTargetUntil ||
                 msg.Sets == null || msg.Sets.Length != CrestPrewarmVisualMsg.SetCount)
-                return;
+            { _metrics.Source++; return; }
             if (_visualTarget != null && _visualTarget.SourceBubble == msg.SourceBubble &&
                 _visualTarget.SourceEpoch == msg.SourceEpoch && _visualTarget.ServerTick >= msg.ServerTick) return;
             if (_visualTarget == null || _visualTarget.SourceEpoch != msg.SourceEpoch || _visualTarget.SourceBubble != msg.SourceBubble)
@@ -241,10 +269,10 @@ namespace SailwindCoop.Sync
             if (msg == null || authority == null || !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
                 !msg.MatchesFollowerSource(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId) ||
                 msg.Sets == null || msg.Sets.Length != CrestPrewarmVisualMsg.SetCount)
-                return;
+            { _metrics.Source++; return; }
             if (_lastFollowerBubble == msg.SourceBubble && _lastFollowerEpoch == msg.SourceEpoch &&
                 _lastFollowerLeader == msg.SourceLeader && msg.ServerTick <= _lastFollowerTick)
-                return;
+            { _metrics.Order++; return; }
             _followerVisual = msg;
             _lastFollowerBubble = msg.SourceBubble;
             _lastFollowerEpoch = msg.SourceEpoch;
@@ -271,11 +299,13 @@ namespace SailwindCoop.Sync
             if (authority == null || !authority.HasBubbleAssignment ||
                 (follower
                     ? authority.IsBubbleLeader || !msg.MatchesFollowerSource(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId)
-                    : !authority.IsBubbleLeader || authority.ActiveBubbleId != msg.ReceiverBubble || authority.ActiveBubbleEpoch != msg.ReceiverEpoch) ||
-                Time.unscaledTime - received > 3.5f)
-                return RejectVisualTarget(follower);
+                    : !authority.IsBubbleLeader || authority.ActiveBubbleId != msg.ReceiverBubble || authority.ActiveBubbleEpoch != msg.ReceiverEpoch))
+            { _metrics.Source++; return RejectVisualTarget(follower); }
+            if (Time.unscaledTime - received > 3.5f)
+            { _metrics.Expired++; return RejectVisualTarget(follower); }
             if (GameState.waitingForShift || CoordSpace.ShiftingThisFrame || fom == null)
             {
+                _metrics.ShiftFrames++;
                 _stableSec = 0f;
                 return true;
             }
@@ -289,24 +319,33 @@ namespace SailwindCoop.Sync
                 bool targetUsed = target.Active || target.Weight > .002f;
                 if (set == null || set._phases == null || target.Phases.Length != set._phases.Length ||
                     CrestPhaseMath.VisualLayoutFingerprint(set._wavelengths, set._angleDegs, set._phases.Length) != target.Layout ||
-                    (targetUsed && (!set.isActiveAndEnabled || Mathf.Abs(Mathf.DeltaAngle(set._windDirectionAngle, target.Direction)) > .1f)))
+                    (targetUsed && !set.isActiveAndEnabled))
                     usable = false;
+                else if (targetUsed && Mathf.Abs(Mathf.DeltaAngle(set._windDirectionAngle, target.Direction)) > .1f)
+                {
+                    _metrics.Angle++;
+                    _metrics.FailedSet = i;
+                    return RejectVisualTarget(follower);
+                }
                 else anyActive |= targetUsed || set.isActiveAndEnabled;
             }
             if (!usable || !anyActive)
             {
                 // Leave the currently valid legacy horizon target alone. No partial multiset writes.
+                _metrics.Layout++;
                 return RejectVisualTarget(follower);
             }
 
             var clock = Clock;
             float age = clock != null ? (float)((clock.ServerTimeMs - msg.ServerTick) * .001) : -1f;
             if (clock != null && clock.HasSample && (age > 3.5f || age < -0.5f))
-                return RejectVisualTarget(follower);
+            { _metrics.Expired++; return RejectVisualTarget(follower); }
+            if (clock == null || !clock.HasSample) _metrics.NoClock++;
             if (!(age >= 0f && age <= 3.5f)) age = Mathf.Clamp(Time.unscaledTime - received, 0f, 3.5f);
             float step = Mathf.Min(.1f, Time.deltaTime);
             if (!(step > 0f) || msg.Rate <= 0f)
             {
+                _metrics.PauseFrames++;
                 _stableSec = 0f;
                 return true;
             }
@@ -340,6 +379,7 @@ namespace SailwindCoop.Sync
             }
             MaxErrorRad = worst;
             if (projectsTime && Finite(worst)) water.RecordPhaseTimeProjection(timeOffset, msg);
+            if (follower && Finite(worst)) _metrics.Applied = msg.ServerTick;
             if (follower) return true;
             float clockError = projectsTime ? 0f : water.Installed ? water.SlewError : float.PositiveInfinity;
             if (CrestPhaseMath.PrewarmConverged(ref _stableSec, step, worst, weightError, clockError))
@@ -366,8 +406,13 @@ namespace SailwindCoop.Sync
             {
                 var set = sets[i];
                 if (set == null || !set.isActiveAndEnabled || (visual != null && !visual.Sets[i].Active)) continue;
-                if (!CrestWaterSync.TryFillTemporalFrequencies(set, ocean.Gravity, delta, ref _temporalFrequencies[i]))
+                if (!CrestWaterSync.TryFillTemporalFrequencies(set, ocean.Gravity, delta, ref _temporalFrequencies[i], out int component))
+                {
+                    _metrics.Frequency++;
+                    _metrics.FailedSet = i;
+                    _metrics.Component = component;
                     return false;
+                }
                 any = true;
             }
             if (!any) return false;
@@ -381,6 +426,7 @@ namespace SailwindCoop.Sync
 
         internal void ClearSession()
         {
+            _metrics = default;
             Clear();
             _lastFollowerTick = 0L;
             _lastFollowerBubble = _lastFollowerEpoch = _lastFollowerLeader = 0u;

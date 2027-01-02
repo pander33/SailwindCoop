@@ -171,6 +171,7 @@ namespace SailwindCoop.Runtime
 			Put(sb, "application.version", Application.version);
 			Put(sb, "logging.enabled", Plugin.Logger.Enabled);
 			Put(sb, "game.playing", GameState.playing);
+			Section(sb, "water", () => coop?.CrestWater?.AppendDiagnostics(sb, coop));
 			Section(sb, "plugins", () =>
 			{
 				foreach (var plugin in BepInEx.Bootstrap.Chainloader.PluginInfos.Values)

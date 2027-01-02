@@ -89,7 +89,12 @@ namespace SailwindCoop.Net
         // 159: individual per-player port carts (CargoCarrier): cart items are isolated to their depositor
         // and never replicated into other players' CargoCarrier.cargo.
         // 160: CrewRosterState world rules byte: bit 1 = shops and shipyards open at night.
-        public const int Version = 160; // Dedicated / EmbeddedHost.
+        // 161: Unified Crest follower wave replay at shared presentation tick R: WavePhases carries
+        // producer route, BaseId, capture tick, wave evaluation time, rate, pause revision, origin XZ,
+        // cycle inputs and 3-set layout/direction/weight/active metadata; EnvState carries Crest
+        // producer route, BaseId, active mask and all 3 sets' actual weights and directions;
+        // Crest wave weights allow native values above 1.0.
+        public const int Version = 161; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

@@ -48,7 +48,7 @@ namespace SailwindCoop.Sync
     /// 4 раза в секунду. (Предыдущая здешняя попытка глушила апдейтер и писала выходы — она давала
     /// пульсацию и в игре была хуже.)
     /// </summary>
-    public sealed class CrestWaterSync
+    public sealed partial class CrestWaterSync
     {
         /// <summary>Расхождение, после которого часы не подтягиваются, а прыгают (с).</summary>
         private const float SnapSec = 3f;
@@ -157,6 +157,12 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (UseUnifiedReplay)
+                {
+                    if (_installed) Remove(forceRestore: true);
+                    TickFollowerReplay();
+                    return;
+                }
                 if (_failed) { TickLegacyWaveReacquisition(OceanRenderer.Instance); return; }
                 if (!_haveHostTime) { Remove(); return; }
 
@@ -211,7 +217,7 @@ namespace SailwindCoop.Sync
             TimeProviderField.SetValue(ocean, _provider);
             _patched = ocean;
             _installed = true;
-            Plugin.Logger.LogInfo("[CrestWaterSync] Crest is now on host time" +
+            Plugin.Logger.LogInfo("[CrestWaterSync] Local time provider installed" +
                                   (_previous != null ? " (replaced " + _previous.GetType().Name + ")" : ""));
         }
 
@@ -240,6 +246,8 @@ namespace SailwindCoop.Sync
             float step = RemoteClockStep();
             if (!Finite(_slewError)) _slewError = 0f;
             float slew = RemoteClockSlew(step);
+            _lastStep = step + slew;
+            _lastSlew = slew;
             _provider._time += step + slew;
             _slewError -= slew;
             _provider._deltaTime = step;
@@ -271,7 +279,13 @@ namespace SailwindCoop.Sync
         {
             var ocean = OceanRenderer.Instance;
             time = 0f;
-            if (ocean == null || !TryObserveNativeTime(ocean, out time)) return false;
+            if (ocean == null) return false;
+            if (UseUnifiedReplay)
+            {
+                time = ResolveWaveEvaluationTime(ocean);
+                return Finite(time) && time >= 0f;
+            }
+            if (!TryObserveNativeTime(ocean, out time)) return false;
             // Preview the time Crest will evaluate this frame, but do not
             // consume its update until every wave set has passed validation.
             if (OwnsTimeProvider(ocean) && _lastClockAdvanceFrame != Time.frameCount)
@@ -339,8 +353,9 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool TryFillTemporalFrequencies(ShapeGerstnerBatched set, float gravity,
-            double timeOffset, ref float[] frequencies)
+            double timeOffset, ref float[] frequencies, out int component)
         {
+            component = -1;
             int count = set?._phases?.Length ?? 0;
             var spectrum = set != null ? set._spectrum : null;
             if (count == 0 || spectrum == null || set._componentsPerOctave < 1 ||
@@ -351,6 +366,7 @@ namespace SailwindCoop.Sync
             if (frequencies == null || frequencies.Length < count) frequencies = new float[count];
             for (int j = 0; j < count; j++)
             {
+                component = j;
                 if (!Finite(set._angleDegs[j]) || !Finite(set._windDirectionAngle) ||
                     !CrestPhaseMath.TrySharedTimeFrequency(set._wavelengths[j], gravity, spectrum._gravityScale,
                         spectrum._gravityScales[j / set._componentsPerOctave], timeOffset, out frequencies[j]))
@@ -361,6 +377,9 @@ namespace SailwindCoop.Sync
 
         internal void SlewPrewarmTime(float targetTime, float dt)
         {
+            // Under unified replay, OceanRenderer.CurrentTime stays strictly on the native
+            // monotonic clock so Remove() can never step CurrentTime backward and freeze Crest.
+            if (UseUnifiedReplay) return;
             if (_failed || float.IsNaN(targetTime) || float.IsInfinity(targetTime)) return;
             var ocean = OceanRenderer.Instance;
             if (ocean == null || !TryObserveNativeTime(ocean, out _)) return;
@@ -469,23 +488,23 @@ namespace SailwindCoop.Sync
         /// <summary>Хост: снять время океана и состояние волнового цикла в снапшот.</summary>
         public void Capture(Net.EnvStateMsg msg)
         {
+            if (UseUnifiedReplay)
+            {
+                try { CaptureReplayEnv(msg); }
+                catch (Exception e)
+                {
+                    msg.ResetCrestSample();
+                    Plugin.Logger.ReportError("[CrestWaterSync] Could not capture Crest state",
+                                              e.Message, ref _wavesReport);
+                }
+                return;
+            }
             msg.ResetCrestSample();
             try
             {
-                var ocean = OceanRenderer.Instance;
-                var updater = Updater();
-                if (ocean == null || updater == null) return;
-
-                msg.CrestOceanTime = ocean.CurrentTime;
-                msg.CrestCurrentMult = GetCurrentMult(updater);
-                msg.CrestWavesUp = (byte)Mathf.Clamp(GetWavesUp(updater), 0, 1);
-                msg.CrestTargetInertiaAngle = GetTargetInertiaAngle(updater);
-                var windWaves = GetWindWaves(updater);
-                msg.CrestWindWavesWeight = windWaves != null ? windWaves._weight : 0f;
-                msg.CrestDistanceToLand = GameState.distanceToLand;
-                msg.CrestEyesClosed = GameState.eyesFullyClosed || SleepPhysics.Active;
-                if (msg.CrestInputsFinite()) msg.HasCrest = true;
-                else msg.ResetCrestSample();
+                // Fallback when CrestWaveClockPatches IL audit did not install:
+                // still populate route/base/3-set metadata so WorldServer never drops EnvState.
+                CaptureReplayEnv(msg);
             }
             catch (Exception e)
             {
@@ -505,6 +524,11 @@ namespace SailwindCoop.Sync
         /// <summary>Клиент: принять снапшот.</summary>
         public void ApplyRemote(Net.EnvStateMsg msg)
         {
+            if (UseUnifiedReplay)
+            {
+                ReceiveEnvWaveParams(msg);
+                return;
+            }
             if (msg == null || !Finite(msg.HostTimeScale) || msg.HostTimeScale < 0f) return;
 
             if (!msg.HasCrest) { _hostTimeScale = msg.HostTimeScale; return; }
@@ -518,10 +542,17 @@ namespace SailwindCoop.Sync
             // «время хоста СЕЙЧАС». Это поправка только к цели — ни на монотонность, ни на скорость
             // подтягивания она не влияет.
             float age = (float)((_clock.ServerTimeMs - msg.Tick) * 0.001);
+            _receiveAge = age;
             if (age < 0f) age = 0f;
             if (age > 1f) age = 1f;   // разрыв связи не должен разгонять воду
             float targetTime = msg.CrestOceanTime + age * msg.HostTimeScale;
             if (!Finite(targetTime)) return;
+            _envCount++;
+            _envTick = msg.Tick;
+            _envTime = msg.CrestOceanTime;
+            _envRate = msg.HostTimeScale;
+            _rawError = float.NaN;
+            _snap = 0f;
             _rawHostTarget = targetTime;
             _rawHostReceived = Time.unscaledTime;
             _hostTimeScale = msg.HostTimeScale;
@@ -538,9 +569,14 @@ namespace SailwindCoop.Sync
                     ? (float)_phaseProjection.TargetInNativeBasis(targetTime, Time.unscaledTime)
                     : targetTime;
                 float err = localTarget - _provider._time;
+                _rawError = targetTime - _provider._time;
                 if (!Finite(err) || (!projected && err > SnapSec))
                 {
-                    if (!Finite(_provider._time) || localTarget > _provider._time) _provider._time = localTarget;
+                    if (!Finite(_provider._time) || localTarget > _provider._time)
+                    {
+                        _snap = err;
+                        _provider._time = localTarget;
+                    }
                     _slewError = 0f;
                 }
                 else
@@ -653,7 +689,7 @@ namespace SailwindCoop.Sync
             if (ocean == null || origin == null || source == null || source.Length != CrestPrewarmVisualMsg.SetCount)
                 return null;
             Vector3 offset = origin.outCurrentOffset;
-            float time = ocean.CurrentTime;
+            float time = ResolveWaveEvaluationTime(ocean);
             if (!(time >= 0f && time <= 100000000f && Mathf.Abs(offset.x) < 10000000f && Mathf.Abs(offset.z) < 10000000f))
                 return null;
             var sets = new CrestPrewarmVisualMsg.Set[source.Length];
@@ -697,6 +733,24 @@ namespace SailwindCoop.Sync
         /// <summary>Хост / BubbleLeader, раз в кадр: переотправить фазы, если пора.</summary>
         public void TickHost(Action<Net.INetMessage, LiteNetLib.DeliveryMethod> send)
         {
+            if (UseUnifiedReplay)
+            {
+                _suppressNativeUpdater = false;
+                if (send == null) return;
+                try
+                {
+                    bool due = Time.unscaledTime - _phaseSendStamp >= PhaseResendSec;
+                    if (!TryBuildWaveBaseMessage(due, out Net.WavePhasesMsg built, out _)) return;
+                    _phaseSendStamp = Time.unscaledTime;
+                    send(built, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.ReportError("[CrestWaterSync] Could not send wave phases",
+                                              e.Message, ref _phaseReport);
+                }
+                return;
+            }
             if (_autonomousTime && _installed)
                 AdvanceAutonomousClock();
             if (send == null) return;
@@ -706,11 +760,7 @@ namespace SailwindCoop.Sync
             _phaseSendStamp = Time.unscaledTime;
             try
             {
-                var sets = PhaseSets(updater);
-                if (sets == null) return;
-                var msg = new Net.WavePhasesMsg { Sets = new float[sets.Length][] };
-                for (int i = 0; i < sets.Length; i++)
-                    msg.Sets[i] = sets[i] != null ? sets[i]._phases : null;
+                if (!TryBuildWaveBaseMessage(forceBuild: true, out Net.WavePhasesMsg msg, out _)) return;
                 send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
@@ -738,6 +788,13 @@ namespace SailwindCoop.Sync
         public void OnWavePhases(Net.WavePhasesMsg msg)
         {
             if (msg == null || msg.Sets == null) return;
+            if (UseUnifiedReplay)
+            {
+                ReceiveWaveBase(msg);
+                return;
+            }
+            _phaseCount++;
+            _phaseReceipt = _clock.ServerTimeMs;
             var ocean = OceanRenderer.Instance;
             bool reacquire = ocean != null && _phaseProjectionOcean == ocean && _phaseProjection.HasProjection;
             var updater = Updater();
@@ -789,6 +846,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
 
+                int copied = 0;
                 for (int i = 0; i < sets.Length && i < msg.Sets.Length; i++)
                 {
                     var set = sets[i];
@@ -798,6 +856,7 @@ namespace SailwindCoop.Sync
                     // машин. Не совпала — значит предположение неверно, и писать чужой массив
                     // опаснее, чем оставить свой.
                     if (set._phases == null || set._phases.Length != src.Length) continue;
+                    copied++;
                     if ((deltaX != 0f || deltaZ != 0f) &&
                         set._wavelengths != null && set._angleDegs != null &&
                         set._wavelengths.Length >= src.Length && set._angleDegs.Length >= src.Length)
@@ -813,6 +872,8 @@ namespace SailwindCoop.Sync
                         Array.Copy(src, set._phases, src.Length);
                     }
                 }
+                if (copied == sets.Length && copied == msg.Sets.Length) _phaseComplete++;
+                else _phaseLayoutMismatch++;
                 PhasesApplied = true;
             }
             catch (Exception e)
@@ -893,6 +954,8 @@ namespace SailwindCoop.Sync
         /// <summary>Полный сброс на отключении: провайдер снят, состояние забыто.</summary>
         public void Clear()
         {
+            ClearReplayState();
+            ResetDiagnostics();
             Array.Clear(_waveSets, 0, _waveSets.Length);
             Remove(forceRestore: true);
             if (_provider != null)
@@ -936,21 +999,34 @@ namespace SailwindCoop.Sync
             harmony.Patch(update,
                 prefix: new HarmonyLib.HarmonyMethod(self.GetMethod(nameof(PreUpdaterUpdate), BindingFlags.Static | BindingFlags.NonPublic)),
                 finalizer: new HarmonyLib.HarmonyMethod(self.GetMethod(nameof(EndUpdaterUpdate), BindingFlags.Static | BindingFlags.NonPublic)));
+            var forceNewCycle = typeof(OceanUpdaterCrest).GetMethod("ForceNewCycle", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (forceNewCycle != null)
+            {
+                harmony.Patch(forceNewCycle,
+                    prefix: new HarmonyLib.HarmonyMethod(self.GetMethod(nameof(PreForceNewCycle), BindingFlags.Static | BindingFlags.NonPublic)));
+            }
         }
 
-        private static void PreUpdaterUpdate(OceanUpdaterCrest __instance, out LocalInputs __state)
+        private static bool PreForceNewCycle()
+        {
+            try { return !ShouldSuppressNativeUpdater(); }
+            catch { return true; }
+        }
+
+        private static bool PreUpdaterUpdate(OceanUpdaterCrest __instance, out LocalInputs __state)
         {
             __state = default(LocalInputs);
             try
             {
-                if (!_haveHostInputs)
+                if (ShouldSuppressNativeUpdater()) return false;
+                if (!_haveHostInputs || Runtime.CoopBehaviour.Instance?.PlayingCoop != true)
                 {
                     // The game calms the inertia waves for a sleeping sailor. Only the updater sees closed eyes:
                     // the flag itself would let the native WakeUp take over the clock.
-                    if (!SleepPhysics.Active) return;
+                    if (!SleepPhysics.Active) return true;
                     __state = new LocalInputs { Swapped = true, Distance = GameState.distanceToLand, Eyes = GameState.eyesFullyClosed };
                     GameState.eyesFullyClosed = true;
-                    return;
+                    return true;
                 }
                 __state = new LocalInputs { Swapped = true, Distance = GameState.distanceToLand, Eyes = GameState.eyesFullyClosed };
                 GameState.distanceToLand = _hostDistanceToLand;
@@ -971,6 +1047,7 @@ namespace SailwindCoop.Sync
                 }
             }
             catch { }
+            return true;
         }
 
         // A finalizer, so the player's own values come back even if the game's method throws.

@@ -805,6 +805,8 @@ internal static partial class Program
             Test("World timing uses the explicit session clock", TestWorldTimingUsesSessionClock);
             Test("Crest prewarm projects both clock directions across origin changes", TestCrestClockProjection);
             Test("Crest expired projection reacquires ordinary phases along bounded arcs", TestCrestLegacyReacquisition);
+            Test("Crest wave clock separation IL audit and unified follower replay across offsets and shifts", TestUnifiedCrestWaveReplay);
+            Test("Near group playback clock shares one R across active boats and excludes stalled streams", TestNearGroupPlaybackClock);
             if (args.Contains("--crest-clock-only"))
             {
                 Console.WriteLine("Runtime Crest clocks: " + _passed + " passed, " + _failed + " failed");

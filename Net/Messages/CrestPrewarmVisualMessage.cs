@@ -78,7 +78,7 @@ namespace SailwindCoop.Net
         internal static bool ValidSet(Set set)
         {
             if (set == null || set.Layout == 0u || Math.Abs(set.Direction) > 720f ||
-                float.IsNaN(set.Direction) || !(set.Weight >= 0f && set.Weight <= 1f) ||
+                float.IsNaN(set.Direction) || !(set.Weight >= 0f && set.Weight <= WavePhasesMsg.MaxWaveWeight) ||
                 set.Phases == null || set.Phases.Length == 0 || set.Phases.Length > MaxPhasesPerSet) return false;
             foreach (float v in set.Phases)
                 if (!(Math.Abs(v) <= 100000000f)) return false;

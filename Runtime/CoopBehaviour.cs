@@ -482,6 +482,7 @@ namespace SailwindCoop.Runtime
             };
             Dedicated.Bubbles.OnLeaderChanged = isLeader =>
             {
+                if (isLeader) Boats?.ResetGroupPlayback();
                 Items?.OnBubbleAuthorityChanged(isLeader);
                 if (!Dedicated.SupportsScopedItemStreams) WindTotem?.OnBubbleAuthorityChanged(isLeader);
                 ThrowingHooksCompat.OnAuthorityChanged();
@@ -652,6 +653,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Wind sound", () => WindSoundPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Origin catch-up", () => OriginCatchUp.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);
+            PatchHealth.Install("Crest wave clock", () => CrestWaveClockPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Sleep fast-forward Crest", () => SleepRenderShedder.Apply(_harmony), patchFault);
             PatchHealth.Install("Game menu", () => GameMenuUI.Apply(_harmony), patchFault);
             PatchHealth.Install("Escape menu clock", () => GameMenuPause.Apply(_harmony), patchFault, required: true);
@@ -832,6 +834,7 @@ namespace SailwindCoop.Runtime
             // Замер воды нужен только для WaterDump (Debug-панель) в активной сессии.
             steps.Add(new SyncStep("CrestWater.TickProbe", () =>
             {
+                WaterDump.TickTrace(this);
                 if (!IsMultiplayerConnected || !GameState.playing || !Plugin.Cfg.EnableDebugPanel.Value) return;
                 Transform t = Players.LocalBoat != null ? Players.LocalBoat : Players.ResolveLocalPlayerBodyNow();
                 if (t != null) CrestWater.TickProbe(t.position);

@@ -22,6 +22,17 @@ namespace SailwindCoop.Sync
 
         internal PlayerPlaybackClock(double initialReserveMs = DefaultReserveMs) => _initialReserveMs = initialReserveMs;
 
+        internal bool HasSample => _hasSample;
+        internal bool IsIdle => _wasIdle;
+        internal double LastArrivalMs => _lastArrival;
+        internal double ObservedDelayMs => _observedDelay;
+        internal double EffectiveDelayMs(float minimumDelay) => Math.Max(minimumDelay, _observedDelay);
+
+        internal void OnPauseResume(double localNow)
+        {
+            if (_started) _lastFrame = localNow;
+        }
+
         internal void Observe(long tick, long serverNow, long localNow)
             => Observe(tick, (double)serverNow, (double)localNow, isStationaryTail: false);
 
