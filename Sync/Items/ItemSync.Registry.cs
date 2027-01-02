@@ -1383,6 +1383,7 @@ namespace SailwindCoop.Sync
                     if ((pass == 0) == inCrate) continue;
                     bool known = KnownServerItem(e.InstanceId);
                     if (!known && e.HasHostSentSpawn) continue;
+                    if (known && IsInLocalCargoCart(e.Item)) continue;
                     if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
                         e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
                     // Cached replicas may need advertising to peers, but their old

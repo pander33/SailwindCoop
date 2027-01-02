@@ -505,6 +505,7 @@ namespace SailwindCoop.WorldServer
                                 return;
                         }
                         if (Array.Exists(op.Damage, damage => damage.Action == DamageAction.AddOakum)) return;
+                        if (BlocksPersonalCartOperation(op, session.PlayerId)) return;
                         if ((_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1) &&
                             (BlocksLegacyManagedOperation(op) || BlocksNativeLampOperation(op))) return;
                         if (Handovers.ActiveCount != 0)
@@ -828,6 +829,7 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result)) return;
                             if ((result.WorldEffects & ItemOperationBody.SealCrate) != 0 && BlocksLegacySealCrate) return;
                             if (result.HasCaulk) { CommitCaulkResult(session, stateBubble, result, method); return; }
+                            if (BlocksPersonalCartOperation(result, session.PlayerId)) return;
                             if (BlocksLegacyManagedOperation(result) || BlocksNativeLampOperation(result)) return;
                             if (Handovers.ActiveCount != 0)
                             {

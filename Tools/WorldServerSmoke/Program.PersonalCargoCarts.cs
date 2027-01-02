@@ -297,6 +297,44 @@ internal static partial class Program
         Assert(parentRestoreIdx >= 0 && childRestoreIdx > parentRestoreIdx,
             "owner cart withdrawal restores crate before its nested child on bubble leader");
 
+        // 6b2. ItemOperationRequest touching a foreign personal cart item is blocked.
+        transport.Sent.Clear();
+        SendModWireMsg(host, observerSid, new ItemOperationRequestMsg
+        {
+            OperationId = 77u,
+            Consumed = new[] { (int)nestedParent.ItemId },
+        });
+        Assert(!transport.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ItemOperationRequest),
+            "observer ItemOperationRequest touching another player's personal cart item is blocked");
+
+        // 6b3. Late joiner (who never saw nestedChild) receives nestedChild automatically once owner withdraws & drops nestedParent.
+        var lateJoiner = IdentityCrypto.GenerateIdentity();
+        const uint lateSid = 93u;
+        var latePr = host.Database.GetOrCreatePlayer(lateJoiner.PlayerId, "Dave", "");
+        latePr.SupportKind = SupportAnchorKind.Shore;
+        latePr.SupportPos = cartPos;
+        uint lateNetId = AuthenticateModClient(host, transport, lateSid, lateJoiner, "Dave", null, out bool lateRejected,
+            coreFeatures: HelloExtClientFeatures.CargoStorageAge);
+        Assert(!lateRejected, "late joiner Dave joins world while nestedParent is in member's personal cart");
+        SendModWireMsg(host, lateSid, new PlayerStateMsg { NetId = lateNetId, Frame = CoordFrame.World, Pos = cartPos, Rot = Quaternion.identity });
+        host.Tick(host.ClockMs + 1500L);
+        transport.Sent.Clear();
+        // Owner withdraws nestedParent onto shore (leader confirms ItemState CargoPort = -1).
+        SendModWireMsg(host, leaderSid, new ItemStateMsg
+        {
+            InstanceId = (int)nestedParent.ItemId, PrefabIndex = prefab, Revision = 3u,
+            Requester = netIds[memberSid], RequestId = 23u, Sold = true,
+            Frame = CoordFrame.World, Pos = cartPos + new Vector3(1f, 0f, 0f), Rot = Quaternion.identity,
+            Amount = nestedParent.Amount, Health = nestedParent.Health, CargoPort = -1, InventorySlot = -1,
+        });
+        host.Tick(host.ClockMs + 2500L);
+        int lateParentIdx = transport.Sent.FindIndex(p => p.SessionId == lateSid && p.Msg is SpawnObjectMsg sp &&
+            sp.InstanceId == (int)nestedParent.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
+        int lateChildIdx = transport.Sent.FindIndex(p => p.SessionId == lateSid && p.Msg is SpawnObjectMsg sp &&
+            sp.InstanceId == (int)nestedChild.ItemId && sp.IsBaselineItem && sp.IsSnapshot);
+        Assert(lateParentIdx >= 0 && lateChildIdx > lateParentIdx,
+            "late joiner receives parent crate before nested child via evicted revival when withdrawn from personal cart");
+
         // 6c. TradeSaleMsg against personal cart: foreign public cart sale blocked, owner sale restores & authorizes leader despawn.
         var publicCartItem = MakeCrate(Guid.Empty, ItemAccessMode.Public);
         publicCartItem.SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + carrierIndex);

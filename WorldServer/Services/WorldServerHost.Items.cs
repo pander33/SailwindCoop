@@ -780,6 +780,7 @@ namespace SailwindCoop.WorldServer
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             uint previousItemRevision = rec.ItemRevision;
             int previousCarrier = CargoCarrierIndex(rec);
+            Guid previousCartOwner = rec.CargoCarrierOwnerPlayerId;
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
             string liveSceneKey = (placement != ItemPlacementKind.PlayerBelt &&
@@ -788,9 +789,13 @@ namespace SailwindCoop.WorldServer
                 ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + sp.CargoPort)
                 : "";
             Guid cartDepositor = leaderSess.PlayerId;
+            WorldClientSession cartDepositorSess = leaderSess;
             if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
                 _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession cartAuthor))
+            {
                 cartDepositor = cartAuthor.PlayerId;
+                cartDepositorSess = cartAuthor;
+            }
             if (!string.IsNullOrEmpty(liveSceneKey))
             {
                 if (previousCarrier >= 0)
@@ -809,6 +814,11 @@ namespace SailwindCoop.WorldServer
                 parentItemId = 0u;
                 holderId = Guid.Empty;
                 slotKey = 0;
+                if (sp.Frame != CoordFrame.World || storedPos == Vector3.zero || !IsReasonablePos(storedPos))
+                {
+                    storedPos = cartDepositorSess.Routing.RealPos;
+                    storedRot = Quaternion.identity;
+                }
             }
             else if (previousCarrier >= 0)
             {
@@ -881,6 +891,8 @@ namespace SailwindCoop.WorldServer
             else
             {
                 rec.CargoCarrierOwnerPlayerId = Guid.Empty;
+                if (previousCarrier >= 0)
+                    MarkWithdrawnCartSubtreeForPeers(leaderSess, previousCartOwner, rec.ItemId);
             }
             rec.LocalPos = storedPos;
             rec.LocalRot = storedRot;
@@ -1189,6 +1201,7 @@ namespace SailwindCoop.WorldServer
             }
 
             int previousCarrier = CargoCarrierIndex(rec);
+            Guid previousCartOwner = rec.CargoCarrierOwnerPlayerId;
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             uint previousItemRevision = rec.ItemRevision;
@@ -1360,6 +1373,8 @@ namespace SailwindCoop.WorldServer
             else
             {
                 rec.CargoCarrierOwnerPlayerId = Guid.Empty;
+                if (previousCarrier >= 0)
+                    MarkWithdrawnCartSubtreeForPeers(leaderSess, previousCartOwner, rec.ItemId);
             }
             if (preserveWaterOnBelt) FinishNativeWaterBeltMove(rec, st, holderSess, leaderSess, stateBubble, waterBelt);
             else if (preserveWater && waterBelt.AwaitingRoute) AdvanceWithdrawnWaterCut(rec, st, waterBelt);
@@ -1467,6 +1482,55 @@ namespace SailwindCoop.WorldServer
             spawn.Pos = holder.Routing.RealPos;
             spawn.Rot = Quaternion.identity;
             SendItemMessageToPeer(leader, spawn, BuildOwnershipMessage(item));
+        }
+
+        private bool BlocksPersonalCartOperation(ItemOperationBody operation, Guid actorPlayerId)
+        {
+            if (operation == null) return false;
+            bool ForbiddenItem(int id) =>
+                id > 0 && Database.Items.TryGetValue((uint)id, out var existing) &&
+                !CargoCarrierOwnership.CanWithdraw(Database, existing, actorPlayerId);
+
+            foreach (int id in operation.Consumed)
+                if (ForbiddenItem(id)) return true;
+            foreach (var state in operation.Changed)
+                if (state.CargoPort >= 0 || ForbiddenItem(state.InstanceId) || ForbiddenItem(state.CrateId))
+                    return true;
+            foreach (var created in operation.Created)
+                if (created.State.CargoPort >= 0 || ForbiddenItem(created.State.InstanceId) || ForbiddenItem(created.State.CrateId))
+                    return true;
+            if (operation is ItemOperationRequestMsg request)
+            {
+                foreach (var change in request.Changes)
+                {
+                    if ((change.Has(ItemOperationFields.Cargo) && change.Values.CargoPort >= 0) ||
+                        ForbiddenItem(change.Values.InstanceId) ||
+                        ForbiddenItem(change.Values.CrateId) ||
+                        ForbiddenItem(change.IngredientId) ||
+                        ForbiddenItem(change.OilSourceId) ||
+                        ForbiddenItem(change.SaltTargetId))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void MarkWithdrawnCartSubtreeForPeers(WorldClientSession leaderSess, Guid previousCartOwner, uint rootItemId)
+        {
+            if (previousCartOwner == Guid.Empty || rootItemId == 0u) return;
+            var subtree = CargoCarrierOwnership.CollectSubtreeParentFirst(Database, rootItemId);
+            if (subtree.Count == 0) return;
+            foreach (var peer in _sessionsById.Values)
+            {
+                if (peer == null || peer.PlayerId == previousCartOwner ||
+                    (leaderSess != null && peer.SessionId == leaderSess.SessionId))
+                    continue;
+                if (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck &&
+                    peer.Stage != PeerJoinStage.LoadingBootstrap)
+                    continue;
+                for (int i = 0; i < subtree.Count; i++)
+                    MarkPeerEvictedLiveItem(peer, subtree[i].ItemId);
+            }
         }
 
         private struct AuthorizedMemberCartSale
