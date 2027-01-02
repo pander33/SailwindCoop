@@ -4,6 +4,144 @@ using SailwindCoop.Sync;
 
 internal static partial class Program
 {
+    // The smoke host cannot instantiate Unity's ocean renderer; audit the real compiled call sites.
+    private static void AuditCrestReplayFix(string typeName, string methodName, string requiredCall)
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var type = plugin.MainModule.Types.Single(t => t.Name == typeName);
+        var method = type.Methods.Single(m => m.Name == methodName);
+        Assert(method.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == requiredCall),
+            methodName + " must call " + requiredCall);
+    }
+
+    private static SampledWaveFrame CrestMergeTestFrame(float weight = 1f)
+    {
+        var b = new WaveBaseRecord { BaseId = 2u, ServerTick = 10000, OceanTime = 500f, Rate = 1f,
+            ActiveMask = 1, Sets = new WaveBaseSetRecord[3] };
+        for (int s = 0; s < b.Sets.Length; s++)
+            b.Sets[s] = new WaveBaseSetRecord { Active = s == 0, Weight = s == 0 ? weight : 0f,
+                Layout = 1u, Direction = 20f, WorldPhases = new double[] { 0.15, 2.8 } };
+        return new SampledWaveFrame { Base = b, BaseId = b.BaseId, WaveTime = b.OceanTime, W0 = weight, ActiveMask = 1 };
+    }
+
+    private static void TestCrestSameRoutePublication()
+    {
+        AuditCrestReplayFix("CrestWaterSync", "OnBubbleRouteChanged", "IsSamePublishedRoute");
+        Assert(CrestWaveReplayBuffer.IsSamePublishedRoute(2, 9, 15, 8, 2, 9, 15),
+            "same-route member/roster refresh preserves base 8");
+        Assert(!CrestWaveReplayBuffer.IsSamePublishedRoute(2, 9, 15, 0, 2, 9, 15) &&
+            !CrestWaveReplayBuffer.IsSamePublishedRoute(2, 9, 15, 8, 3, 9, 15) &&
+            !CrestWaveReplayBuffer.IsSamePublishedRoute(2, 9, 15, 8, 2, 10, 15) &&
+            !CrestWaveReplayBuffer.IsSamePublishedRoute(2, 9, 15, 8, 2, 9, 16),
+            "first publication and actual bubble/epoch/leader change require a fresh sequence");
+    }
+
+    private static void TestCrestRecreatedRenderer()
+    {
+        AuditCrestReplayFix("CrestWaterSync", "TickFollowerReplay", "QualifyReplayRenderer");
+        AuditCrestReplayFix("CrestWaterSync", "ReceiveWaveBase", "QualifyReplayRenderer");
+        AuditCrestReplayFix("CrestWaterSync", "QualifyReplayRenderer", "ClearAll");
+        AuditCrestReplayFix("CrestWaterSync", "QualifyReplayRenderer", "ClearStaticWaveClock");
+        var old = CrestMergeTestFrame().Base;
+        old.Sets[0].Layout = CrestPhaseMath.VisualLayoutFingerprint(new[] { 8f, 20f }, new[] { 0f, 5f }, 2);
+        uint newLayout = CrestPhaseMath.VisualLayoutFingerprint(new[] { 8f, 21f }, new[] { 0f, 5f }, 2);
+        Assert(old.Sets[0].Layout != newLayout, "equal array lengths do not establish matching layouts");
+        var buffer = new CrestWaveReplayBuffer();
+        buffer.SetRoute(2u, 9u, 15u);
+        Assert(buffer.AddBase(old) && buffer.Sample(10000, 0f, out _), "old compatible renderer has a visible sample");
+        buffer.ClearAll(); // Renderer cut must drop both the base and the autonomous old surface.
+        buffer.SetRoute(2u, 9u, 15u);
+        Assert(!buffer.HasLastSampled && !buffer.Sample(11000, 0.016f, out _),
+            "a new incompatible renderer with no new base never reuses the old surface");
+    }
+
+    private static void TestCrestLiveMergeSurface()
+    {
+        AuditCrestReplayFix("CrestWaterSync", "TickFollowerReplay", "NeedsLiveMerge");
+        var target = CrestMergeTestFrame();
+        float[] weights = { 1f, 0f, 0f }, dirs = { 20f, 20f, 20f };
+        double[][] phases = { new[] { 0.15, 2.8 }, new[] { 0.15, 2.8 }, new[] { 0.15, 2.8 } };
+        Assert(!CrestWaveReplayBuffer.NeedsLiveMerge(500f, weights, dirs, phases, target),
+            "identical live surface needs no transition");
+        Assert(CrestWaveReplayBuffer.NeedsLiveMerge(501f, weights, dirs, phases, target),
+            "clock discontinuity still needs a transition");
+        phases[0][0] = 1.15;
+        Assert(CrestWaveReplayBuffer.NeedsLiveMerge(500f, weights, dirs, phases, target),
+            "equal clocks and different visible phases still need a transition");
+        phases[0][0] = 0.15;
+        weights[0] = 0.5f;
+        Assert(CrestWaveReplayBuffer.NeedsLiveMerge(500f, weights, dirs, phases, target),
+            "equal clocks and different weights still need a transition");
+        weights[0] = 1f; dirs[0] = 45f;
+        Assert(CrestWaveReplayBuffer.NeedsLiveMerge(500f, weights, dirs, phases, target),
+            "equal clocks and different direction still need a transition");
+        dirs[0] = 20f; dirs[1] = 45f; phases[1][0] = 3.15;
+        Assert(!CrestWaveReplayBuffer.NeedsLiveMerge(500f, weights, dirs, phases, target),
+            "differences in a weight-zero inactive set are not visible");
+    }
+
+    private static void TestCrestInterruptedMerge()
+    {
+        var buffer = new CrestWaveReplayBuffer();
+        var a = CrestMergeTestFrame().Base;
+        buffer.SetRoute(1, 1, 10);
+        Assert(buffer.AddBase(a) && buffer.Sample(10000, 0f, out _), "first route has a visible surface");
+        var b = CrestMergeTestFrame(1.5f).Base;
+        b.ServerTick = 10200;
+        b.OceanTime = 500.2f;
+        b.Sets[0].WorldPhases[0] = 2.2;
+        b.Sets[0].Direction = 50;
+        buffer.SetRoute(2, 1, 20);
+        Assert(buffer.AddBase(b) && buffer.Sample(10200, 0f, out var endpoint), "second route starts the merge");
+        // The merge is mid-fade, so the actual displayed state differs from its sampled target.
+        float[] weights = { 0.6f, 0f, 0f }, dirs = { 20f, 20f, 20f };
+        double[][] phases = { new[] { 1.15, 2.8 }, new[] { 0.15, 2.8 }, new[] { 0.15, 2.8 } };
+        buffer.SetRoute(3, 1, 30);
+        Assert(buffer.HoldDisplayedSurface(500.2f, weights, dirs, phases), "the interrupted surface is captured");
+        Assert(buffer.Sample(10300, 0.05f, out var waiting) && !waiting.IsCurrentRoute &&
+            System.Math.Abs(waiting.WaveTime - 500.25f) < 0.001f &&
+            System.Math.Abs(waiting.W0 - 0.6f) < 0.001f && waiting.Base.Sets[0].Direction == 20f &&
+            System.Math.Abs(waiting.Base.Sets[0].WorldPhases[0] - 1.15) < 0.0001,
+            "second handover must continue the displayed blend, not teleport to its former endpoint");
+        // The snapshot owns phase storage; scratch arrays can be reused by an incoming blend.
+        phases[0][0] = 3.1;
+        weights[0] = 0.2f;
+        Assert(buffer.Sample(10400, 0.05f, out var waitingMore) &&
+            System.Math.Abs(waitingMore.WaveTime - 500.30f) < 0.001f &&
+            waitingMore.W0 == waiting.W0 && waitingMore.Base.Sets[0].WorldPhases[0] == 1.15,
+            "continuity advances time across delayed-base frames and retains owned visible shape");
+        Assert(buffer.Sample(10500, 0f, out var paused) && paused.WaveTime == waitingMore.WaveTime,
+            "continuity freezes when playback is paused");
+        var c = CrestMergeTestFrame().Base;
+        c.ServerTick = 10500;
+        c.OceanTime = 500.3f;
+        c.Sets[0].WorldPhases[0] = 4;
+        Assert(buffer.AddBase(c), "third route base accepted");
+        Assert(buffer.Sample(10500, 0.016f, out var current) && current.IsCurrentRoute,
+            "the delayed current-route base takes precedence once it arrives");
+        weights[0] = waitingMore.W0; phases[0][0] = 1.15;
+        Assert(CrestWaveReplayBuffer.NeedsLiveMerge(waitingMore.WaveTime, weights, dirs, phases, current),
+            "the new merge starts from the actual displayed shape");
+        Assert(b.Sets[0].Direction == 50 && b.Sets[0].WorldPhases[0] == 2.2,
+            "the continuity snapshot must not mutate the previously admitted wire base");
+        AuditCrestReplayFix("CrestWaterSync", "OnBubbleRouteChanged", "HoldDisplayedSurface");
+    }
+
+    private static void TestCrestExtendedPrewarmNegotiation()
+    {
+        AuditCrestReplayFix("DedicatedClientSession", "HandleHelloExtAck", "CanUseExtendedPrewarm");
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var method = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession")
+            .Methods.Single(m => m.Name == "HandleHelloExtAck");
+        Assert(method.Body.Instructions.Count(i => i.Operand is MethodReference call && call.Name == "CanUseExtendedPrewarm") == 2,
+            "both Hello request and granted capabilities must agree on feature usefulness");
+        Assert(CrestPhaseMath.CanUseExtendedPrewarm(true, true, false) &&
+            !CrestPhaseMath.CanUseExtendedPrewarm(true, true, true) &&
+            !CrestPhaseMath.CanUseExtendedPrewarm(true, false, false) &&
+            !CrestPhaseMath.CanUseExtendedPrewarm(false, true, false),
+            "extended prewarm remains opt-in for supported legacy fallback only");
+    }
+
     private static void TestWorldTimingUsesSessionClock()
     {
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

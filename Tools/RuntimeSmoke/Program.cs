@@ -820,6 +820,11 @@ internal static partial class Program
             Test("Crest expired projection reacquires ordinary phases along bounded arcs", TestCrestLegacyReacquisition);
             Test("Crest wave clock separation IL audit and unified follower replay across offsets and shifts", TestUnifiedCrestWaveReplay);
             Test("Near group playback clock shares one R across active boats and excludes stalled streams", TestNearGroupPlaybackClock);
+            Test("Same-route Crest leadership refresh preserves publication sequence", TestCrestSameRoutePublication);
+            Test("Recreated ocean requires qualification before replay", TestCrestRecreatedRenderer);
+            Test("Live merge checks differences in wave shape, not just clock", TestCrestLiveMergeSurface);
+            Test("Interrupted Crest merge preserves displayed surface awaiting a third route", TestCrestInterruptedMerge);
+            Test("Extended prewarm is negotiated only where consumed", TestCrestExtendedPrewarmNegotiation);
             if (args.Contains("--crest-clock-only"))
             {
                 Console.WriteLine("Runtime Crest clocks: " + _passed + " passed, " + _failed + " failed");

@@ -40,6 +40,15 @@ namespace SailwindCoop.Sync
         internal float DistanceToLand;
         internal bool EyesClosed;
         internal WaveBaseSetRecord[] Sets;
+
+        internal WaveBaseRecord CloneWithDisplayedSurface(float time, byte activeMask, WaveBaseSetRecord[] sets)
+        {
+            var copy = (WaveBaseRecord)MemberwiseClone();
+            copy.OceanTime = time;
+            copy.ActiveMask = activeMask;
+            copy.Sets = sets;
+            return copy;
+        }
     }
 
     internal struct WaveParamRecord
@@ -114,6 +123,34 @@ namespace SailwindCoop.Sync
         internal int BaseCount => _bases.Count;
         internal int ParamCount => _params.Count;
 
+        internal static bool IsSamePublishedRoute(uint publishedBubble, uint publishedEpoch, uint publishedLeader,
+            uint publishedBaseId, uint bubble, uint epoch, uint leader) =>
+            publishedBaseId != 0u && publishedBubble == bubble && publishedEpoch == epoch && publishedLeader == leader;
+
+        // Only used on a live producer transition; the first join still snaps to
+        // the authority. Equal clocks do not imply equal phases or amplitudes.
+        internal static bool NeedsLiveMerge(float previousTime, float[] previousWeights, float[] previousDirections,
+            double[][] previousPhases, in SampledWaveFrame next)
+        {
+            if (Math.Abs(previousTime - next.WaveTime) > 0.5f) return true;
+            for (int s = 0; s < next.Base.Sets.Length; s++)
+            {
+                var set = next.Base.Sets[s];
+                float weight = (next.ActiveMask & (1 << s)) != 0
+                    ? (s == 0 ? next.W0 : s == 1 ? next.W1 : next.W2) : 0f;
+                if (Math.Abs(previousWeights[s] - weight) >= 0.002f) return true;
+                if (Math.Max(previousWeights[s], weight) < 0.002f) continue;
+                if (Math.Abs(LerpAngle(previousDirections[s], set.Direction, 1f) - previousDirections[s]) > 0.5f)
+                    return true;
+                double[] previous = previousPhases[s];
+                if (previous == null || previous.Length != set.WorldPhases.Length) return true;
+                for (int i = 0; i < previous.Length; i++)
+                    if (Math.Abs(CrestPhaseMath.ShortestPhaseError((float)set.WorldPhases[i], (float)previous[i])) >= 0.005f)
+                        return true;
+            }
+            return false;
+        }
+
         internal bool SetRoute(uint bubble, uint epoch, uint leader)
         {
             if (_routeBubble == bubble && _routeEpoch == epoch && _routeLeader == leader)
@@ -127,6 +164,44 @@ namespace SailwindCoop.Sync
             _missingBaseId = 0u;
             _missingBaseSinceTick = 0L;
             // Keep _hasLastSampled / _lastSampled for continuity across handover/merge!
+            return true;
+        }
+
+        // A live blend can be interrupted by another route cut. The latest wire
+        // sample is its target, not the shape actually shown. Preserve that shown
+        // shape, in independent storage, only as the old-route autonomous fallback.
+        // Never install this synthetic base into the current route's history.
+        internal bool HoldDisplayedSurface(float displayedTime, float[] weights, float[] directions, double[][] phases)
+        {
+            if (!_hasLastSampled || _lastSampled.Base == null ||
+                _lastSampledBubble == _routeBubble && _lastSampledEpoch == _routeEpoch && _lastSampledLeader == _routeLeader)
+                return false;
+            var frame = _lastSampled;
+            var sourceSets = frame.Base.Sets;
+            var sets = new WaveBaseSetRecord[sourceSets.Length];
+            byte mask = 0;
+            for (int s = 0; s < sets.Length; s++)
+            {
+                if (phases[s] == null || phases[s].Length != sourceSets[s].WorldPhases.Length)
+                    return false;
+                bool active = weights[s] > 0f;
+                if (active) mask |= (byte)(1 << s);
+                sets[s] = new WaveBaseSetRecord
+                {
+                    Layout = sourceSets[s].Layout,
+                    Direction = directions[s],
+                    Weight = weights[s],
+                    Active = active,
+                    WorldPhases = (double[])phases[s].Clone(),
+                };
+            }
+            frame.Base = frame.Base.CloneWithDisplayedSurface(displayedTime, mask, sets);
+            frame.WaveTime = displayedTime;
+            frame.ActiveMask = mask;
+            frame.W0 = weights[0]; frame.W1 = weights[1]; frame.W2 = weights[2];
+            frame.D0 = directions[0]; frame.D1 = directions[1]; frame.D2 = directions[2];
+            frame.IsCurrentRoute = false;
+            _lastSampled = frame;
             return true;
         }
 

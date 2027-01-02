@@ -77,6 +77,9 @@ namespace SailwindCoop.Sync
             return stableSec >= 0.75f;
         }
 
+        internal static bool CanUseExtendedPrewarm(bool configured, bool supported, bool unifiedReplayInstalled) =>
+            configured && supported && !unifiedReplayInstalled;
+
         internal static uint VisualLayoutFingerprint(float[] wavelengths, float[] angles, int count)
         {
             if (count <= 0 || wavelengths == null || angles == null ||

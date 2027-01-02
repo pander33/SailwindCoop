@@ -108,15 +108,14 @@ namespace SailwindCoop.Sync
         private readonly float[] _prevDirections = new float[WavePhasesMsg.SetCount];
         private readonly double[][] _prevWorldPhases = new double[WavePhasesMsg.SetCount][];
 
-        // Transient live-merge phase/weight slew (only when |T_new - T_old| > 0.5s on a visible ocean)
-        private const float MergeTimeThresholdSec = 0.5f;
+        // Transient live-merge phase/weight slew when visible surfaces differ
         private const float MergePhaseSlewRadPerSec = 1.0f;
         private const float MergeWeightSlewPerSec = 1.5f;
         private bool _mergeActive;
         private uint _mergeTargetBaseId;
         private readonly double[][] _mergeWorldPhases = new double[WavePhasesMsg.SetCount][];
         private readonly float[] _mergeWeights = new float[WavePhasesMsg.SetCount];
-        private readonly bool[] _mergeDirMatched = new bool[WavePhasesMsg.SetCount];
+        private readonly float[] _mergeDirections = new float[WavePhasesMsg.SetCount];
 
         // Replay diagnostics counters
         private struct ReplayCounters
@@ -191,6 +190,14 @@ namespace SailwindCoop.Sync
 
             if (isLeader)
             {
+                // The roster can change with no new authority route. Refresh our
+                // current publication rather than reusing a lower base sequence.
+                if (CrestWaveReplayBuffer.IsSamePublishedRoute(_pubBubble, _pubEpoch, _pubLeader, _pubBaseId,
+                    authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                {
+                    SendWavePhasesNow();
+                    return;
+                }
                 _suppressNativeUpdater = false;
                 _mergeActive = false;
                 _pendingLiveMergeCheck = false;
@@ -238,6 +245,7 @@ namespace SailwindCoop.Sync
 
             if (assigned)
             {
+                if (ocean != null) QualifyReplayRenderer(ocean);
                 bool hadLiveCoopOcean = _hasCoopRenderedSurface && ocean != null &&
                     ReferenceEquals(_renderedOcean, ocean) && GameState.playing && !GameState.currentlyLoading;
                 // Snapshot our current visible co-op wave surface ONLY if we were already rendering
@@ -248,6 +256,8 @@ namespace SailwindCoop.Sync
                 bool routeChanged = _replay.SetRoute(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId);
                 if (routeChanged)
                 {
+                    if (_mergeActive && hadLiveCoopOcean)
+                        _replay.HoldDisplayedSurface(_lastAppliedWaveTime, _prevWeights, _prevDirections, _prevWorldPhases);
                     _appliedBaseId = 0u;
                     _appliedBase = null;
                     _phasesWrittenForBase = false;
@@ -286,7 +296,7 @@ namespace SailwindCoop.Sync
                 if (set == null || set._phases == null || set._wavelengths == null || set._angleDegs == null) return;
                 int n = set._phases.Length;
                 if (n <= 0 || set._wavelengths.Length < n || set._angleDegs.Length < n) return;
-                _prevWeights[s] = Finite(set._weight) ? Mathf.Max(0f, set._weight) : 0f;
+                _prevWeights[s] = set.isActiveAndEnabled && Finite(set._weight) ? Mathf.Max(0f, set._weight) : 0f;
                 _prevDirections[s] = set._windDirectionAngle;
                 if (_prevWorldPhases[s] == null || _prevWorldPhases[s].Length != n)
                     _prevWorldPhases[s] = new double[n];
@@ -570,8 +580,10 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            var ocean = OceanRenderer.Instance;
+            if (ocean != null) QualifyReplayRenderer(ocean);
             var sets = TryGetWaveSets();
-            if (sets == null || sets.Length != WavePhasesMsg.SetCount)
+            if (ocean == null || sets == null || sets.Length != WavePhasesMsg.SetCount)
             {
                 _replayMetrics.RejectLayout++;
                 _phaseLayoutMismatch++;
@@ -729,10 +741,50 @@ namespace SailwindCoop.Sync
 
         // Follower: single-author per-frame application at shared presentation tick R
 
+        // A base was qualified against concrete arrays in a specific renderer.
+        // Never replay it after that renderer (and possibly its spectral layout)
+        // has been replaced. A newly received base is qualified after this cut.
+        private void QualifyReplayRenderer(OceanRenderer ocean)
+        {
+            if (ReferenceEquals(_replayOcean, ocean)) return;
+            bool replacing = !ReferenceEquals(_replayOcean, null);
+            _replayOcean = ocean;
+            if (!replacing) return;
+
+            _replay.ClearAll();
+            _appliedBaseId = 0u;
+            _appliedBase = null;
+            _phasesWrittenForBase = false;
+            _lastAppliedWavesInertia = float.NaN;
+            _lastKnownWavesInertia = float.NaN;
+            _lastAppliedWavesUp = -1;
+            _lastReplayAppliedFrame = -1;
+            _layoutRejectedBubble = _layoutRejectedEpoch = _layoutRejectedLeader = _layoutRejectedBaseId = 0u;
+            _refreshAttemptBaseId = 0u;
+            _refreshAttempts = 0;
+            _mergeActive = false;
+            // A former follower may have created a new ocean while leading.
+            // Keep that genuinely live leader surface for the upcoming merge.
+            if (!ReferenceEquals(_renderedOcean, ocean))
+            {
+                _hasRenderedSurface = false;
+                _hasCoopRenderedSurface = false;
+                _pendingLiveMergeCheck = false;
+                _renderedOcean = null;
+            }
+            _updater = null;
+            _cachedWavesInertia = null;
+            PhasesApplied = false;
+            if (!ReferenceEquals(_waveClockOcean, ocean))
+                ClearStaticWaveClock();
+            ResetRemoteAtmosphere();
+        }
+
         private void TickFollowerReplay()
         {
             var coop = Runtime.CoopBehaviour.Instance;
             var ocean = OceanRenderer.Instance;
+            if (ocean != null) QualifyReplayRenderer(ocean);
             var updater = Updater();
             var fom = FloatingOriginManager.instance;
             if (coop == null || ocean == null || updater == null || fom == null ||
@@ -742,24 +794,6 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_lastReplayAppliedFrame == Time.frameCount) return;
-
-            if (!ReferenceEquals(_replayOcean, ocean))
-            {
-                _replayOcean = ocean;
-                _appliedBaseId = 0u;
-                _appliedBase = null;
-                _phasesWrittenForBase = false;
-                _lastAppliedWavesInertia = float.NaN;
-                _lastAppliedWavesUp = -1;
-                _mergeActive = false;
-                if (!ReferenceEquals(_renderedOcean, ocean))
-                {
-                    _hasRenderedSurface = false;
-                    _hasCoopRenderedSurface = false;
-                    _pendingLiveMergeCheck = false;
-                    _renderedOcean = null;
-                }
-            }
 
             if (SleepFastForwardController.RenderSheddingActive || ocean.CollisionProvider is SleepWaterCollProvider)
             {
@@ -812,7 +846,7 @@ namespace SailwindCoop.Sync
                     SnapshotCurrentSurface(ocean);
                 _pendingLiveMergeCheck = false;
                 if (!_mergeActive && _hasRenderedSurface && ReferenceEquals(_renderedOcean, ocean) &&
-                    Mathf.Abs(sampled.WaveTime - _lastAppliedWaveTime) > MergeTimeThresholdSec)
+                    CrestWaveReplayBuffer.NeedsLiveMerge(_lastAppliedWaveTime, _prevWeights, _prevDirections, _prevWorldPhases, sampled))
                 {
                     BeginLiveMergeTransition(ocean, sets, sampled);
                 }
@@ -856,13 +890,12 @@ namespace SailwindCoop.Sync
                 var set = sets[s];
                 var targetSet = sampled.Base.Sets[s];
                 _mergeWeights[s] = _prevWeights[s];
-                bool dirMatched = Mathf.Abs(Mathf.DeltaAngle(_prevDirections[s], targetSet.Direction)) <= 0.5f;
-                _mergeDirMatched[s] = dirMatched;
+                _mergeDirections[s] = _prevDirections[s];
                 int n = targetSet.WorldPhases.Length;
                 if (_mergeWorldPhases[s] == null || _mergeWorldPhases[s].Length != n)
                     _mergeWorldPhases[s] = new double[n];
 
-                if (dirMatched && _prevWorldPhases[s] != null && _prevWorldPhases[s].Length == n &&
+                if (_prevWorldPhases[s] != null && _prevWorldPhases[s].Length == n &&
                     set != null && set._spectrum != null && set._componentsPerOctave > 0)
                 {
                     float specGrav = set._spectrum._gravityScale;
@@ -903,11 +936,6 @@ namespace SailwindCoop.Sync
                 int n = Math.Min(set._phases.Length, targetSet.WorldPhases.Length);
 
                 float targetW = EffectiveSampledWeight(in sampled, s);
-                set._windDirectionAngle = targetSet.Direction;
-                _mergeWeights[s] = Mathf.MoveTowards(_mergeWeights[s], targetW, MergeWeightSlewPerSec * dt);
-                set._weight = _mergeWeights[s];
-                maxWeightErr = Mathf.Max(maxWeightErr, Mathf.Abs(_mergeWeights[s] - targetW));
-
                 double[] cur = _mergeWorldPhases[s];
                 double[] dst = targetSet.WorldPhases;
                 if (cur == null || cur.Length != n)
@@ -916,23 +944,47 @@ namespace SailwindCoop.Sync
                     Array.Copy(dst, cur, n);
                 }
 
+                // A different direction cannot preserve the old surface over
+                // the whole viewport by changing phase alone. Fade that set out
+                // before changing its direction, then fade in the new surface.
+                bool directionChanged = Mathf.Abs(Mathf.DeltaAngle(_mergeDirections[s], targetSet.Direction)) > 0.5f;
+                if (directionChanged && _mergeWeights[s] >= 0.002f)
+                {
+                    _mergeWeights[s] = Mathf.MoveTowards(_mergeWeights[s], 0f, MergeWeightSlewPerSec * dt);
+                    maxPhaseErr = Mathf.Max(maxPhaseErr, 1f);
+                }
+                else
+                {
+                    if (directionChanged)
+                        Array.Copy(dst, cur, n);
+                    _mergeDirections[s] = targetSet.Direction;
+                    _mergeWeights[s] = Mathf.MoveTowards(_mergeWeights[s], targetW, MergeWeightSlewPerSec * dt);
+                    directionChanged = false;
+                }
+                set._windDirectionAngle = _mergeDirections[s];
+                set._weight = _mergeWeights[s];
+                maxWeightErr = Mathf.Max(maxWeightErr, Mathf.Abs(_mergeWeights[s] - targetW));
+
                 float maxStep = MergePhaseSlewRadPerSec * dt;
                 for (int j = 0; j < n; j++)
                 {
-                    float err = CrestPhaseMath.ShortestPhaseError((float)dst[j], (float)cur[j]);
+                    float err = directionChanged ? 0f : CrestPhaseMath.ShortestPhaseError((float)dst[j], (float)cur[j]);
                     float absErr = Mathf.Abs(err);
                     if (absErr > maxPhaseErr) maxPhaseErr = absErr;
-                    if (absErr <= maxStep) cur[j] = dst[j];
-                    else cur[j] = CrestPhaseMath.RepeatPositiveD(cur[j] + Mathf.Clamp(err, -maxStep, maxStep), CrestPhaseMath.TwoPiD);
+                    if (!directionChanged)
+                    {
+                        if (absErr <= maxStep) cur[j] = dst[j];
+                        else cur[j] = CrestPhaseMath.RepeatPositiveD(cur[j] + Mathf.Clamp(err, -maxStep, maxStep), CrestPhaseMath.TwoPiD);
+                    }
 
                     set._phases[j] = CrestPhaseMath.ProjectWorldPhaseToLocal(
-                        cur[j], set._wavelengths[j], targetSet.Direction, set._angleDegs[j],
+                        cur[j], set._wavelengths[j], _mergeDirections[s], set._angleDegs[j],
                         localOrigin.x, localOrigin.z);
                 }
 
                 // Keep previous surface mirror fresh if a handover or another merge occurs mid-slew.
                 _prevWeights[s] = _mergeWeights[s];
-                _prevDirections[s] = targetSet.Direction;
+                _prevDirections[s] = _mergeDirections[s];
                 if (_prevWorldPhases[s] == null || _prevWorldPhases[s].Length != n)
                     _prevWorldPhases[s] = new double[n];
                 Array.Copy(cur, _prevWorldPhases[s], n);

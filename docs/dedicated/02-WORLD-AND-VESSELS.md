@@ -51,6 +51,8 @@ The thresholds below measure the distance between the centers of the closest act
 
 ## Origin-independent wave alignment with `CrestWaterSync` and prewarming (`Prewarm`)
 
+> With unified wave replay (protocol 161 and later), follower playback uses the shared near-group presentation tick and performs a transient live surface transition on route changes. It does not mutate a still-authoritative leader through the extended inter-bubble multiset prewarm. The optional `CrestExtendedPrewarm` setting and the legacy projection below apply only when the unified Crest clock patch could not be installed; this setting remains off by default.
+
 The key relationship comes from [ShapeGerstnerBatched.SetOrigin](../../Sync/World/CrestWaterSync.cs):
 In `Crest`, the wave at a shifted world position $\mathbf{x}_{\text{local}}$ is $\sin(\mathbf{k}_i \cdot \mathbf{x}_{\text{local}} + \varphi_i + \omega_i t)$. For the same physical point in the ocean $\mathbf{x}_{\text{real}}$, the local coordinates on machines $A$ and $B$ depend on their current `FloatingOriginManager.instance.outCurrentOffset` values ($\mathbf{o}_A, \mathbf{o}_B$):
 $$\mathbf{x}_{\text{local}, A} = \mathbf{x}_{\text{real}} + \mathbf{o}_A, \qquad \mathbf{x}_{\text{local}, B} = \mathbf{x}_{\text{real}} + \mathbf{o}_B$$

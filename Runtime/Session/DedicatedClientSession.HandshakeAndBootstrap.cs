@@ -636,8 +636,8 @@ namespace SailwindCoop.Runtime
                 if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.HorizonVisual) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagHorizonVisual;
-                if (Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
-                    (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u)
+                if (CrestPhaseMath.CanUseExtendedPrewarm(Plugin.Cfg?.CrestExtendedPrewarm.Value == true,
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u, CrestWaveClockPatches.Installed))
                     requestedMode |= HelloExtMsg.ModeFlagCrestVisual;
                 bool worldContent = (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0u;
                 if (worldContent)
@@ -1039,8 +1039,8 @@ namespace SailwindCoop.Runtime
             _characterOnDisconnect = (ack.ServerFlags & (uint)HelloExtServerFlags.CharacterOnDisconnect) != 0;
             SupportsBubbleModProducers = (ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0;
             SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
-            SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
-                (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
+            SupportsCrestVisual = CrestPhaseMath.CanUseExtendedPrewarm(Plugin.Cfg?.CrestExtendedPrewarm.Value == true,
+                (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u, CrestWaveClockPatches.Installed);
             SupportsCrestAtomicFollowerClock = SupportsCrestVisual &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestAtomicFollowerClock) != 0u;
             SupportsAuthoritativeCargoTrade = AuthoritativeCargoTradePatches.Installed &&
