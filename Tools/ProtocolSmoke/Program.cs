@@ -901,6 +901,10 @@ namespace ProtocolSmoke
                 !Protocol.CanJoinAdvertised(wireVersion, true) || Protocol.CanJoinAdvertised(wireVersion, false))
                 failures.Add("accelerated mod file transfer requires a matching WorldServer protocol 164");
             TestProtocol161CrestWaveWire(failures);
+            TestTicket163CartAndAckWire(failures);
+            TestTicket163CatalogWire(failures);
+            TestTicket163WriterAndWaveWire(failures);
+            TestTicket163EconomyWire(failures);
             TestPrefabInventory(failures);
             TestDeckFenceAndAnchorWire(failures);
             var anchorWire = Protocol.Write(new AnchorStateMsg { CanPull = true }).CopyData();

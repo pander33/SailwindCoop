@@ -52,6 +52,8 @@
     <Compile Include="..\..\Net\Messages\ScopedAuthorityWire.cs" Link="Net\Messages\ScopedAuthorityWire.cs" />
     <Compile Include="..\..\Net\Messages\DeckFenceWire.cs" Link="Net\Messages\DeckFenceWire.cs" />
     <Compile Include="..\..\Net\Messages\ShipyardPreviewWire.cs" Link="Net\Messages\ShipyardPreviewWire.cs" />
+    <Compile Include="..\..\Net\Messages\ShipyardOrderWire.cs" Link="Net\Messages\ShipyardOrderWire.cs" />
+    <Compile Include="..\..\Net\Messages\SwapLureWire.cs" Link="Net\Messages\SwapLureWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeLampSocketWire.cs" Link="Net\Messages\NativeLampSocketWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeLampSocketChange.cs" Link="Net\Messages\NativeLampSocketChange.cs" />
     <Compile Include="..\..\WorldServer\Services\NativeLampSocketCatalog.cs" Link="NativeLampSocketCatalog.cs" />
