@@ -15,6 +15,7 @@ namespace SailwindCoop.Sync
     public static class MarketPatches
     {
         internal static bool ExchangeReady { get; private set; }
+        internal static bool MissionPriceReportsBound { get; private set; }
 
         public static void Apply(Harmony harmony)
         {
@@ -25,6 +26,9 @@ namespace SailwindCoop.Sync
             total++; if (TryPrefix(harmony, typeof(IslandMarket), "PurchaseGood", new[] { typeof(int) }, nameof(BeforePurchaseGood))) ok++;
             total++; if (TryPrefix(harmony, typeof(IslandMarket), "SellGood", new[] { typeof(int) }, nameof(BeforeSellGood))) ok++;
 
+            total++; bool originPrice = TryPrefix(harmony, typeof(IslandMarket), "GetGoodPrice", new[] { typeof(int) }, nameof(MissionOriginPrice)); if (originPrice) ok++;
+            total++; bool reportScope = TryMissionReportScope(harmony); if (reportScope) ok++;
+            MissionPriceReportsBound = originPrice && reportScope;
             total++; if (TryPrefix(harmony, typeof(IslandMissionOffice), "MarketCycle", Type.EmptyTypes, nameof(BeforeOfficeCycle))) ok++;
             total++; if (TryPrefix(harmony, typeof(IslandMissionOffice), "AcceptMission", new[] { typeof(Mission) }, nameof(BeforeContractTaken))) ok++;
             total++;
@@ -44,6 +48,40 @@ namespace SailwindCoop.Sync
 
             Plugin.Logger.LogInfo("[MarketPatches] Vanilla live market hooks installed (" + ok + "/" + total + ")");
             Runtime.PatchHealth.Report("Markets", ok, total);
+        }
+
+        private static bool MissionOriginPrice(IslandMarket __instance, int __0, ref int __result)
+        {
+            if (!MissionPriceReportScope<PriceReport>.TryOriginSupply(__instance.knownPrices, __0, out float supply)) return true;
+            __result = __instance.GetGoodPriceAtSupply(__0, supply);
+            return false;
+        }
+
+        private static bool TryMissionReportScope(Harmony harmony)
+        {
+            try
+            {
+                var target = AccessTools.DeclaredMethod(typeof(IslandMissionOffice), "GenerateMissions", new[] { typeof(int), typeof(bool) });
+                if (target == null || target.ReturnType != typeof(Mission[])) return false;
+                harmony.Patch(target, prefix: new HarmonyMethod(typeof(MarketPatches), nameof(BeginMissionPriceScope)),
+                    finalizer: new HarmonyMethod(typeof(MarketPatches), nameof(EndMissionPriceScope)));
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[Markets] mission report scope: " + e.Message); return false; }
+        }
+
+        private static void BeginMissionPriceScope(IslandMissionOffice __instance, out IDisposable __state)
+        {
+            __state = null;
+            try { __state = MarketSync.Instance?.BeginMissionPriceReports(__instance.GetPort()); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[Markets] mission report scope: " + e.Message); }
+        }
+
+        private static Exception EndMissionPriceScope(IDisposable __state, Exception __exception)
+        {
+            try { __state?.Dispose(); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[Markets] mission report restore: " + e.Message); }
+            return __exception;
         }
 
         private static bool TryPrefix(Harmony harmony, Type type, string methodName, Type[] args, string prefixName)

@@ -144,6 +144,11 @@ internal static partial class Program
     private static void RunDedicatedParityTests(string dir)
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
+        Test("Shared mission board reports do not depend on private discovery", VerifyMissionPriceReportScope);
+        Test("Mission report hooks enclose native and Postal entry points", VerifyMissionPriceReportWiring);
+        Test("Mission raw prices preserve native supply, spread and rounding", VerifyMissionRawPriceParity);
+        Test("Mission origin canonical stock and board readiness recover without drift", VerifyMissionPriceOriginAndReadiness);
+        Test("Remote Postal board waits for simulator market readiness", VerifyDeferredPostalBoardReadiness);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
         Test("Salt mission cargo displays route and deadline from the authenticated journal", VerifySaltMissionLookText);
         Test("Salt mission cargo text preserves native amounts and replaces stale route pairs", VerifySaltMissionTextFormatting);
@@ -554,6 +559,17 @@ internal static partial class Program
         {
             Test("Mission Rework hands staged cargo in through the server", VerifyMissionReworkHandIn);
             Console.WriteLine("Runtime Mission Rework: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--mission-price-reports-only"))
+        {
+            Test("Shared mission board reports do not depend on private discovery", VerifyMissionPriceReportScope);
+            Test("Mission report hooks enclose native and Postal entry points", VerifyMissionPriceReportWiring);
+            Test("Mission raw prices preserve native supply, spread and rounding", VerifyMissionRawPriceParity);
+            Test("Mission origin canonical stock and board readiness recover without drift", VerifyMissionPriceOriginAndReadiness);
+            Test("Remote Postal board waits for simulator market readiness", VerifyDeferredPostalBoardReadiness);
+            RunPostalKemyReleaseTests();
+            Console.WriteLine("Runtime mission reports: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--prepared-mission-history-only"))

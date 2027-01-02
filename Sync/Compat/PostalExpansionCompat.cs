@@ -155,6 +155,16 @@ namespace SailwindCoop.Sync
         private static PostalBoardRequestMsg _pendingBoard;
         private static int _pendingBoardFrame = -1;
         private static uint _pendingBoardLeaderNetId;
+        private static object _pendingBoardSession;
+        private static ulong _pendingBoardSessionId, _pendingBoardWorldEpoch;
+        private static uint _pendingBoardBubble, _pendingBoardBubbleEpoch;
+        private static float _pendingBoardSentAt;
+        private static int _pendingBoardRetries;
+        private static readonly DeferredMissionBoards<PostalBoardRequestMsg> DeferredBoards = new DeferredMissionBoards<PostalBoardRequestMsg>();
+        private static object _deferredSession;
+        private static ulong _deferredSessionId, _deferredWorldEpoch;
+        private static uint _deferredBubble, _deferredBubbleEpoch, _deferredLeader;
+        private static float _deferredCheckAt;
         private static bool? _lastCrewRosterGuestBoard;
         private const float PendingLetterTimeoutSeconds = 15f;
         private const float DropOffRetryCooldownSeconds = 5f;
@@ -176,9 +186,11 @@ namespace SailwindCoop.Sync
 
         internal static void ApplyPatches(Harmony harmony) => RegisterHooks(
             (target, hook) => harmony.Patch(target, postfix: hook),
-            (target, hook) => harmony.Patch(target, prefix: hook));
+            (target, hook) => harmony.Patch(target, prefix: hook),
+            (target, prefix, finalizer) => harmony.Patch(target, prefix: prefix, finalizer: finalizer));
 
-        private static void RegisterHooks(Action<MethodInfo, HarmonyMethod> addPostfix, Action<MethodInfo, HarmonyMethod> addPrefix)
+        private static void RegisterHooks(Action<MethodInfo, HarmonyMethod> addPostfix, Action<MethodInfo, HarmonyMethod> addPrefix,
+            Action<MethodInfo, HarmonyMethod, HarmonyMethod> addScope)
         {
             if (!_syncEnabled) return;
             var hooks = new PatchHookCatalog();
@@ -195,6 +207,8 @@ namespace SailwindCoop.Sync
                 target => addPrefix(target, Callback(nameof(BeforeLetterDelivery))));
             hooks.Install(_deliveryArea, "TryDeliver", Type.EmptyTypes,
                 target => addPrefix(target, Callback(nameof(BeforeDropOff))));
+            hooks.Install(_available?.DeclaringType, "GetAvailableMissions", new[] { typeof(Port), _tabType },
+                target => addScope(target, Callback(nameof(BeginPostalPriceScope)), Callback(nameof(EndPostalPriceScope))));
             if (hooks.Installed != hooks.Total) _syncEnabled = false;
             PatchHealth.Report("Postal Expansion", hooks);
         }
@@ -202,13 +216,28 @@ namespace SailwindCoop.Sync
         private static HarmonyMethod Callback(string method)
             => new HarmonyMethod(typeof(PostalExpansionCompat), method) { after = new[] { Guid } };
 
+        // Postal's extra mail generators also read knownPrices outside the native generator.
+        private static void BeginPostalPriceScope(Port __0, out IDisposable __state)
+        {
+            __state = null;
+            try { __state = MarketSync.Instance?.BeginMissionPriceReports(__0); }
+            catch (Exception e) { Report(e); }
+        }
+
+        private static Exception EndPostalPriceScope(IDisposable __state, Exception __exception)
+        {
+            try { __state?.Dispose(); }
+            catch (Exception e) { Report(e); }
+            return __exception;
+        }
+
         // Taking an offer makes the mod redraw this machine's own list, which is not the simulator's.
         // The journal asks again when the offer is accepted; this also covers a refusal.
         private static void OfferClicked() => PatchGuard.Run(() => RefreshGuestBoard(force: true), Report);
 
         private static void BoardChanged(MissionListUI __instance) => RequestGuestBoard(__instance, force: false);
 
-        private static void RequestGuestBoard(MissionListUI ui, bool force)
+        private static void RequestGuestBoard(MissionListUI ui, bool force, bool retry = false)
         {
             if (!GuestBoard || !GameState.inPortMissionList) return;
             PatchGuard.Run(() =>
@@ -221,7 +250,7 @@ namespace SailwindCoop.Sync
                 int frame = SafeFrameCount();
                 uint leaderNetId = CoopBehaviour.Instance?.Authority?.LeaderNetId ?? 0u;
                 if (!force && _pendingBoard != null && frame >= 0 && _pendingBoardFrame == frame &&
-                    _pendingBoardLeaderNetId == leaderNetId &&
+                    _pendingBoardLeaderNetId == leaderNetId && PendingBoardRouteCurrent() &&
                     _pendingBoard.Port == port.portIndex && _pendingBoard.Page == page && _pendingBoard.Tab == tab)
                     return;
                 _pendingBoard = new PostalBoardRequestMsg
@@ -231,6 +260,15 @@ namespace SailwindCoop.Sync
                 };
                 _pendingBoardFrame = frame;
                 _pendingBoardLeaderNetId = leaderNetId;
+                var session = CoopBehaviour.Instance?.Dedicated;
+                var authority = CoopBehaviour.Instance?.Authority;
+                _pendingBoardSession = session;
+                _pendingBoardSessionId = session?.SessionId ?? 0;
+                _pendingBoardWorldEpoch = session?.WorldEpoch ?? 0;
+                _pendingBoardBubble = authority?.ActiveBubbleId ?? 0;
+                _pendingBoardBubbleEpoch = authority?.ActiveBubbleEpoch ?? 0;
+                _pendingBoardSentAt = SafeRealtime();
+                _pendingBoardRetries = retry ? _pendingBoardRetries + 1 : 0;
                 _lastCrewRosterGuestBoard = true;
                 SessionGateway.SendMod(_pendingBoard, ModFeatures.PostalExpansion, DeliveryMethod.ReliableOrdered);
             }, Report);
@@ -240,8 +278,120 @@ namespace SailwindCoop.Sync
         {
             if (!SyncEnabled || !SessionGateway.IsHostOrBubbleLeader() ||
                 !SessionGateway.HasPeerModFeature(ModFeatures.PostalExpansion)) return;
+            if (QueueDeferredBoard(request)) return;
+            SendBoard(request, SessionGateway.HasPeerModFeature(ModFeatures.EconomyOverhaul));
+        }
+
+        private static bool DeferredRouteCurrent()
+        {
+            var coop = CoopBehaviour.Instance;
+            var session = coop?.Dedicated;
+            var authority = coop?.Authority;
+            return SyncEnabled && SessionGateway.IsGameplayConnected() && SessionGateway.IsHostOrBubbleLeader() &&
+                session != null && authority != null && ReferenceEquals(session, _deferredSession) &&
+                session.SessionId == _deferredSessionId && session.WorldEpoch == _deferredWorldEpoch &&
+                authority.ActiveBubbleId == _deferredBubble && authority.ActiveBubbleEpoch == _deferredBubbleEpoch &&
+                authority.LeaderNetId == _deferredLeader;
+        }
+
+        internal static void ClearDeferredBoards()
+        {
+            DeferredBoards.Clear();
+            _deferredSession = null;
+            _deferredCheckAt = 0f;
+        }
+
+        private static bool BoardReady(PostalBoardRequestMsg request) =>
+            MarketSync.Instance?.ShouldDeferMissionBoard(PortAt(request.Port), request.Tab) != true;
+
+        private static bool QueueDeferredBoard(PostalBoardRequestMsg request)
+        {
+            if (!DeferredBoards.IsEmpty && !DeferredRouteCurrent()) ClearDeferredBoards();
+            if (DeferredBoards.IsEmpty && BoardReady(request)) return false;
+            var coop = CoopBehaviour.Instance;
+            var session = coop?.Dedicated;
+            var authority = coop?.Authority;
+            if (session == null || authority == null || !SessionGateway.IsGameplayConnected() || !SessionGateway.IsHostOrBubbleLeader()) return false;
+            if (DeferredBoards.IsEmpty)
+            {
+                _deferredSession = session;
+                _deferredSessionId = session.SessionId;
+                _deferredWorldEpoch = session.WorldEpoch;
+                _deferredBubble = authority.ActiveBubbleId;
+                _deferredBubbleEpoch = authority.ActiveBubbleEpoch;
+                _deferredLeader = authority.LeaderNetId;
+            }
+            float now = SafeRealtime();
+            if (!DeferredBoards.TryEnqueue(request, now))
+            {
+                // Bounded queue; flush older requests before answering a newer one.
+                DeferredBoards.Pump(now, true, BoardReady, SendDeferredBoard);
+                DeferredBoards.TryEnqueue(request, now);
+            }
+            return true;
+        }
+
+        internal static void TickDeferredBoards()
+        {
+            if (DeferredBoards.IsEmpty && (_pendingBoard == null || !MarketSync.MissionPricesConfigured)) return;
+            float now = SafeRealtime();
+            RetryPendingBoard(now);
+            if (DeferredBoards.IsEmpty || now < _deferredCheckAt) return;
+            _deferredCheckAt = now + 1f;
+            if (!DeferredRouteCurrent()) { ClearDeferredBoards(); return; }
+            DeferredBoards.Pump(now, false, BoardReady, SendDeferredBoard);
+        }
+
+        private static bool PendingBoardRouteCurrent()
+        {
+            var coop = CoopBehaviour.Instance;
+            var session = coop?.Dedicated;
+            var authority = coop?.Authority;
+            return SessionGateway.IsGameplayConnected() && session != null && authority != null &&
+                ReferenceEquals(session, _pendingBoardSession) && session.SessionId == _pendingBoardSessionId &&
+                session.WorldEpoch == _pendingBoardWorldEpoch && authority.ActiveBubbleId == _pendingBoardBubble &&
+                authority.ActiveBubbleEpoch == _pendingBoardBubbleEpoch && authority.LeaderNetId == _pendingBoardLeaderNetId;
+        }
+
+        // A request interrupted by a delayed or replaced simulator may not be an empty
+        // board. Retry its still-open view at most twice; a nonempty reply clears it.
+        private static void RetryPendingBoard(float now)
+        {
+            var request = _pendingBoard;
+            if (!MarketSync.MissionPricesConfigured || request == null || now < _pendingBoardSentAt + 10f) return;
+            var ui = MissionListUI.instance;
+            if (_pendingBoardRetries >= 2 || !GuestBoard || !GameState.inPortMissionList || ui == null ||
+                !PendingBoardRouteCurrent())
+            { _pendingBoard = null; return; }
+            var board = Traverse.Create(ui);
+            if (board.Field("currentPortDude").GetValue<PortDude>()?.GetPort()?.portIndex != request.Port ||
+                CurrentTab(ui.worldMissions) != request.Tab || board.Field("currentPage").GetValue<int>() != request.Page)
+            { _pendingBoard = null; return; }
+            RequestGuestBoard(ui, force: true, retry: true);
+        }
+
+        private static void SendDeferredBoard(PostalBoardRequestMsg request, bool complete)
+        {
+            if (!DeferredRouteCurrent()) return;
+            try
+            {
+                // Consume the server's pending route even after the bounded wait. Never
+                // label a partially populated board as complete while destinations are still unavailable.
+                if (!complete)
+                    SendEmptyBoard(request);
+                else SendBoard(request, includeEconomyOverhaul: false);
+            }
+            catch (Exception e) { Report(e); }
+        }
+
+        private static void SendEmptyBoard(PostalBoardRequestMsg request) =>
+            SessionGateway.Send(new PostalBoardMsg { Address = request, Total = 0,
+                Offers = new MissionJournalMsg { Missions = Array.Empty<MissionEntry>() } }, DeliveryMethod.ReliableOrdered);
+
+        private static void SendBoard(PostalBoardRequestMsg request, bool includeEconomyOverhaul)
+        {
             var port = PortAt(request.Port);
-            if (!TryBuildBoard(port, request.Tab, request.Page, out var offered, out int total)) return;
+            if (!TryBuildBoard(port, request.Tab, request.Page, out var offered, out int total)) { SendEmptyBoard(request); return; }
             var entries = new List<MissionEntry>(offered.Length);
             for (int i = 0; i < offered.Length; i++)
             {
@@ -254,7 +404,7 @@ namespace SailwindCoop.Sync
                     InsuranceLevel = d.insuranceLevel, Distance = d.distance, DueDay = d.dueDay, PostalTab = request.Tab,
                 };
                 Describe(offered[i], out e.PostalKind, out e.PostalLetterId);
-                if (SessionGateway.HasPeerModFeature(ModFeatures.EconomyOverhaul) &&
+                if (includeEconomyOverhaul &&
                     EconomyOverhaulCompat.ReadOffer(offered[i], out e.ModModifiers, out bool world, out e.ModOffered))
                     e.ModFlags = (byte)(1 | (world ? 2 : 0));
                 entries.Add(e);
@@ -269,11 +419,15 @@ namespace SailwindCoop.Sync
         {
             var ui = MissionListUI.instance;
             var request = message.Address;
-            if (!GuestBoard || !GameState.inPortMissionList || ui == null || _pendingBoard?.Request != request.Request) return;
+            if (!GuestBoard || !GameState.inPortMissionList || ui == null || _pendingBoard?.Request != request.Request || !PendingBoardRouteCurrent()) return;
             var board = Traverse.Create(ui);
             if (board.Field("currentPortDude").GetValue<PortDude>()?.GetPort()?.portIndex != request.Port ||
                 CurrentTab(ui.worldMissions) != request.Tab || board.Field("currentPage").GetValue<int>() != request.Page) return;
-            _pendingBoard = null;
+            // Zero can mean a genuinely empty board or a bounded leader wait expired.
+            // Show it now, but give this still-open view at most two fresh requests.
+            if (MarketSync.MissionPricesConfigured && message.Total == 0 && request.Page == 0 && _pendingBoardRetries < 2)
+                _pendingBoardSentAt = SafeRealtime();
+            else _pendingBoard = null;
             int pages = PageCount(message.Total);
             if (request.Page >= pages)
             {
@@ -332,9 +486,15 @@ namespace SailwindCoop.Sync
 
         internal static void Reset()
         {
+            if (!DeferredRouteCurrent()) ClearDeferredBoards();
             _pendingBoard = null;
             _pendingBoardFrame = -1;
             _pendingBoardLeaderNetId = 0u;
+            _pendingBoardSession = null;
+            _pendingBoardSessionId = _pendingBoardWorldEpoch = 0;
+            _pendingBoardBubble = _pendingBoardBubbleEpoch = 0;
+            _pendingBoardSentAt = 0f;
+            _pendingBoardRetries = 0;
             _lastCrewRosterGuestBoard = null;
             PendingLetters.Clear();
             _dropOffWait.Clear();

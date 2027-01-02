@@ -95,6 +95,8 @@ namespace SailwindCoop.Sync
                     if (_retryFx && GameState.playing && !GameState.currentlyLoading) ApplyHostFx();
                 }
                 TryApplyNativeMarketContinuation();
+                CheckMissionPriceReadiness(Time.unscaledTime);
+                PostalExpansionCompat.TickDeferredBoards();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Markets] Tick failed", e, ref _failures); }
         }
@@ -1106,6 +1108,7 @@ namespace SailwindCoop.Sync
                 _mirrors = true;
             }
             RestoreRecordedOffices();
+            ClearMissionPriceReports();
         }
 
         public void Clear()
@@ -1130,6 +1133,8 @@ namespace SailwindCoop.Sync
             _pendingStock.Clear();
             _hostPorts.Clear();
             ClearOffices();
+            ClearMissionPriceReports();
+            PostalExpansionCompat.ClearDeferredBoards();
             _hostFx = null;
             _checkDedicatedDemand = false;
             _fxGrant = null;

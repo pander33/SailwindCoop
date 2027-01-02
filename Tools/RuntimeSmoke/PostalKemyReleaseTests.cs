@@ -135,14 +135,17 @@ internal static partial class Program
         sync.SetValue(null, true); // Init enables sync after the Bind above has no missing members.
         compat.GetMethod("RegisterHooks", hidden).Invoke(null, new object[] {
             (Action<MethodInfo, HarmonyMethod>)((target, hook) => Record("postfix", target, hook)),
-            (Action<MethodInfo, HarmonyMethod>)((target, hook) => Record("prefix", target, hook)) });
-        Assert((bool)sync.GetValue(null) && captured.Count == 6 && new HashSet<string>(captured).SetEquals(new[] {
+            (Action<MethodInfo, HarmonyMethod>)((target, hook) => Record("prefix", target, hook)),
+            (Action<MethodInfo, HarmonyMethod, HarmonyMethod>)((target, prefix, finalizer) => { Record("prefix", target, prefix); Record("finalizer", target, finalizer); }) });
+        Assert((bool)sync.GetValue(null) && captured.Count == 8 && new HashSet<string>(captured).SetEquals(new[] {
             "MissionListUI.EnablePortMissionUI(Mission[],Transform,PortDude) postfix BoardChanged",
             "MissionListUI.ResetPage() postfix BoardChanged",
             "MissionListUI.ChangePage(Int32) postfix BoardChanged",
             "MissionDetailsUI.ClickButton() postfix OfferClicked",
             "Good.Deliver() prefix BeforeLetterDelivery",
             "LetterDeliveryArea.TryDeliver() prefix BeforeDropOff",
+            "PostalMissionUi.GetAvailableMissions(Port,PostalMissionTab) prefix BeginPostalPriceScope",
+            "PostalMissionUi.GetAvailableMissions(Port,PostalMissionTab) finalizer EndPostalPriceScope",
         }), "incomplete Postal hooks: " + string.Join("; ", captured));
         foreach (bool anonymous in new[] { false, true })
         {
