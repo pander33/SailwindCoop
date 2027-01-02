@@ -858,6 +858,7 @@ internal static partial class Program
             Test("Refit adoption commits only after native installation", AuditRefitAdoption);
             RunAnchorCompatibilityTests(Array.Empty<string>());
             BoatMaterialLifecycleTests.Run(Test);
+            HooksHangMoreAliasTests.Run(Test);
             RunPendingModTransactionAuditTests();
             RunModDataCallbackAuditTests();
             if (args.Contains("--audit-only"))
