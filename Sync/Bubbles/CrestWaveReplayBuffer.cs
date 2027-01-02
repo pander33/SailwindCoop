@@ -112,6 +112,10 @@ namespace SailwindCoop.Sync
         private uint _highestSeenBaseId;
         private uint _missingBaseId;
         private long _missingBaseSinceTick;
+        // Latest valid, explicitly present inertia in the accepted current-route timeline.
+        // Late bases retain their own historical value but cannot regress this fallback.
+        private long _lastKnownInertiaTick;
+        private float _lastKnownWavesInertia = float.NaN;
 
         internal uint RouteBubble => _routeBubble;
         internal uint RouteEpoch => _routeEpoch;
@@ -168,6 +172,7 @@ namespace SailwindCoop.Sync
             _highestSeenBaseId = 0u;
             _missingBaseId = 0u;
             _missingBaseSinceTick = 0L;
+            ResetInertiaFallback();
             // Keep _hasLastSampled / _lastSampled for continuity across handover/merge!
             return true;
         }
@@ -221,6 +226,7 @@ namespace SailwindCoop.Sync
             _highestSeenBaseId = 0u;
             _missingBaseId = 0u;
             _missingBaseSinceTick = 0L;
+            ResetInertiaFallback();
         }
 
         private void RecordLastSampled(in SampledWaveFrame frame)
@@ -266,7 +272,7 @@ namespace SailwindCoop.Sync
             }
 
             // WavePhases can arrive after a later EnvState on a different channel.
-            InsertParamSample(new WaveParamRecord
+            var sample = new WaveParamRecord
             {
                 BaseId = record.BaseId,
                 ServerTick = record.ServerTick,
@@ -286,15 +292,19 @@ namespace SailwindCoop.Sync
                 D0 = record.Sets[0].Direction,
                 D1 = record.Sets[1].Direction,
                 D2 = record.Sets[2].Direction,
-            });
+            };
+            if (InsertParamSample(sample))
+                ObserveAcceptedInertia(sample);
             return true;
         }
 
-        internal bool AddParamSample(WaveParamRecord sample)
+        internal bool AddParamSample(WaveParamRecord sample, bool hasWavesInertia = true)
         {
             // Ordinary EnvState remains monotonic. Only base captures can backfill history.
             if (_params.Count != 0 && sample.ServerTick < _params[_params.Count - 1].ServerTick) return false;
+            if (!hasWavesInertia) sample.WavesInertia = _lastKnownWavesInertia;
             if (!InsertParamSample(sample)) return false;
+            if (hasWavesInertia) ObserveAcceptedInertia(sample);
 
             if (sample.BaseId > _highestSeenBaseId)
                 _highestSeenBaseId = sample.BaseId;
@@ -304,6 +314,21 @@ namespace SailwindCoop.Sync
                 _missingBaseSinceTick = sample.ServerTick;
             }
             return true;
+        }
+
+        private void ResetInertiaFallback()
+        {
+            _lastKnownInertiaTick = 0L;
+            _lastKnownWavesInertia = float.NaN;
+        }
+
+        private void ObserveAcceptedInertia(in WaveParamRecord sample)
+        {
+            float value = sample.WavesInertia;
+            if (sample.ServerTick < _lastKnownInertiaTick || value <= 0f || float.IsNaN(value) || float.IsInfinity(value))
+                return;
+            _lastKnownInertiaTick = sample.ServerTick;
+            _lastKnownWavesInertia = value;
         }
 
         private bool InsertParamSample(in WaveParamRecord sample)

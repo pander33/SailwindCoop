@@ -96,6 +96,83 @@ internal static partial class Program
             mid.WaveTime == 500f && mid.W0 == 1f, "a delayed paused capture cannot blend across resume");
     }
 
+    private static void TestAcceptedWaveInertiaFallback()
+    {
+        WaveBaseRecord Base(uint id, long tick, float inertia)
+        {
+            var record = CrestMergeTestFrame().Base;
+            record.BaseId = id;
+            record.ServerTick = tick;
+            record.WavesInertia = inertia;
+            return record;
+        }
+        WaveParamRecord Env(uint id, long tick, float inertia) => new WaveParamRecord
+        {
+            BaseId = id, ServerTick = tick, OceanTime = 500f, Rate = 1f,
+            W0 = 1f, ActiveMask = 1, WavesInertia = inertia,
+        };
+        var buffer = new CrestWaveReplayBuffer();
+        buffer.SetRoute(1, 2, 3);
+        Assert(buffer.AddBase(Base(1, 9750, 10f)), "old base accepted");
+        Assert(buffer.AddParamSample(Env(2, 10250, 30f)), "newer environment accepted");
+        Assert(buffer.AddBase(Base(2, 10000, 20f)), "delayed base backfills its historical sample");
+        Assert(buffer.Sample(10000, 0f, out var historical) && historical.WavesInertia == 20f,
+            "late capture keeps its own historical inertia");
+        Assert(buffer.Sample(10250, 0f, out var latest) && latest.WavesInertia == 30f,
+            "newer accepted environment keeps its own inertia");
+        Assert(!buffer.AddParamSample(Env(2, 10100, 99f)), "stale environment must be rejected");
+        Assert(!buffer.AddParamSample(Env(1, 10250, 77f)), "lower base at equal tick must be rejected");
+        Assert(buffer.AddParamSample(Env(2, 10500, float.NaN), hasWavesInertia: false) &&
+            buffer.Sample(10500, 0f, out latest) && latest.WavesInertia == 30f,
+            "missing inertia must use the latest accepted valid scalar, not delayed base or rejected EnvState");
+        Assert(buffer.AddParamSample(Env(2, 10750, 40f)) &&
+            buffer.AddParamSample(Env(2, 11000, float.NaN), hasWavesInertia: false) &&
+            buffer.Sample(11000, 0f, out latest) && latest.WavesInertia == 40f,
+            "new accepted inertia becomes the fallback for subsequent absent values");
+        Assert(!buffer.SetRoute(1, 2, 3) &&
+            buffer.AddParamSample(Env(2, 11100, 0f)) &&
+            buffer.Sample(11100, 0f, out latest) && latest.WavesInertia == 0f,
+            "explicit zero is preserved and same-route refresh retains history");
+        Assert(buffer.AddParamSample(Env(2, 11200, float.NaN)) &&
+            buffer.Sample(11200, 0f, out latest) && float.IsNaN(latest.WavesInertia) &&
+            buffer.AddParamSample(Env(2, 11300, 123f), hasWavesInertia: false) &&
+            buffer.Sample(11300, 0f, out latest) && latest.WavesInertia == 40f,
+            "explicit invalid values remain intact and cannot erase the last valid fallback; absent wire value is ignored");
+        buffer.SetRoute(1, 3, 4);
+        Assert(buffer.AddBase(Base(1, 11250, 0f)) &&
+            buffer.AddParamSample(Env(1, 11500, float.NaN), hasWavesInertia: false) &&
+            buffer.Sample(11500, 0f, out latest) && float.IsNaN(latest.WavesInertia),
+            "route change must not borrow the preceding route's inertia");
+        Assert(buffer.AddBase(Base(2, 11750, 12f)) &&
+            buffer.AddParamSample(Env(2, 12000, float.NaN), hasWavesInertia: false) &&
+            buffer.Sample(12000, 0f, out latest) && latest.WavesInertia == 12f,
+            "current-route base can seed fallback after reset");
+        // A base older than a full retained parameter window cannot publish fallback.
+        for (int i = 1; i < CrestWaveReplayBuffer.MaxParamSamples; i++)
+            Assert(buffer.AddParamSample(Env(2, 12000 + i * 250, 12f)), "fill accepted parameter window");
+        long endTick = 12000 + CrestWaveReplayBuffer.MaxParamSamples * 250;
+        Assert(buffer.AddBase(Base(3, 11900, 200f)) &&
+            buffer.AddParamSample(Env(2, endTick, 0f), hasWavesInertia: false) &&
+            buffer.Sample(endTick, 0f, out latest) && latest.WavesInertia == 12f,
+            "historical base whose parameters were discarded must not pollute fallback");
+        buffer.ClearAll();
+        buffer.SetRoute(1, 3, 4);
+        Assert(buffer.AddBase(Base(3, 12250, 0f)) &&
+            buffer.AddParamSample(Env(3, 12500, float.NaN), hasWavesInertia: false) &&
+            buffer.Sample(12500, 0f, out latest) && float.IsNaN(latest.WavesInertia),
+            "full clear also forgets the accepted scalar");
+        // The real Unity ingress passes the DTO presence bit into the very same buffer.
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var water = plugin.MainModule.Types.Single(t => t.Name == "CrestWaterSync");
+            var receive = water.Methods.Single(m => m.Name == "ReceiveEnvWaveParams");
+            Assert(!water.Fields.Any(f => f.Name == "_lastKnownWavesInertia") &&
+                receive.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HasWaves") &&
+                receive.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "AddParamSample" &&
+                    m.Parameters.Count == 2 && m.Parameters[1].ParameterType.FullName == "System.Boolean"),
+                "runtime ingress must delegate the explicit presence bit and never maintain a separate fallback cache");
+        }
+    }
     private static void TestWaveClockPromotionWithoutOcean()
     {
         AuditCrestReplayFix("CrestWaterSync", "OnBubbleRouteChanged", "PromoteWaveClock");

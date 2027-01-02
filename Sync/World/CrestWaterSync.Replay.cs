@@ -116,7 +116,6 @@ namespace SailwindCoop.Sync
         private float _lastAppliedWaveTime;
         private double _lastAppliedRenderTick;
         private WaveReplayStatus _lastReplayStatus;
-        private float _lastKnownWavesInertia = float.NaN;
         private float _lastAppliedWavesInertia = float.NaN;
         private int _lastAppliedWavesUp = -1;
         private object _spectrumHistoryRenderer;
@@ -176,7 +175,6 @@ namespace SailwindCoop.Sync
             _lastAppliedWaveTime = 0f;
             _lastAppliedRenderTick = double.NaN;
             _lastReplayStatus = WaveReplayStatus.None;
-            _lastKnownWavesInertia = float.NaN;
             ResetInertialSpectrumHistory();
             _lastReplayAppliedFrame = -1;
             _lastBaseRefreshRequest = -10f;
@@ -686,8 +684,6 @@ namespace SailwindCoop.Sync
             };
             if (_replay.AddBase(record))
             {
-                if (Finite(msg.WavesInertia) && msg.WavesInertia > 0f)
-                    _lastKnownWavesInertia = msg.WavesInertia;
                 _replayMetrics.BasesAccepted++;
                 _phaseComplete++;
                 PhasesApplied = true;
@@ -725,8 +721,6 @@ namespace SailwindCoop.Sync
             _hostEyesClosed = msg.CrestEyesClosed;
             _haveHostInputs = true;
 
-            if (msg.HasWaves && Finite(msg.WavesInertia) && msg.WavesInertia > 0f)
-                _lastKnownWavesInertia = msg.WavesInertia;
             _replay.SetRoute(auth.ActiveBubbleId, auth.ActiveBubbleEpoch, auth.LeaderNetId);
             var param = new WaveParamRecord
             {
@@ -739,7 +733,7 @@ namespace SailwindCoop.Sync
                 ActiveMask = msg.CrestActiveMask,
                 CurrentMult = msg.CrestCurrentMult,
                 TargetInertiaAngle = msg.CrestTargetInertiaAngle,
-                WavesInertia = msg.HasWaves ? msg.WavesInertia : _lastKnownWavesInertia,
+                WavesInertia = msg.WavesInertia,
                 DistanceToLand = msg.CrestDistanceToLand,
                 EyesClosed = msg.CrestEyesClosed,
                 W0 = msg.CrestWindWavesWeight,
@@ -749,7 +743,7 @@ namespace SailwindCoop.Sync
                 D1 = msg.CrestInertia0Direction,
                 D2 = msg.CrestInertia1Direction,
             };
-            if (_replay.AddParamSample(param))
+            if (_replay.AddParamSample(param, msg.HasWaves))
                 _replayMetrics.ParamsAccepted++;
             else
                 _replayMetrics.RejectOrder++;
@@ -772,7 +766,6 @@ namespace SailwindCoop.Sync
             _appliedBase = null;
             _phasesWrittenForBase = false;
             ResetInertialSpectrumHistory();
-            _lastKnownWavesInertia = float.NaN;
             _lastReplayAppliedFrame = -1;
             _layoutRejectedBubble = _layoutRejectedEpoch = _layoutRejectedLeader = _layoutRejectedBaseId = 0u;
             _refreshAttemptBaseId = 0u;
