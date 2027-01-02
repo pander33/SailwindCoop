@@ -19,6 +19,14 @@ namespace SailwindCoop.WorldServer
         internal const string Key = "world:allowed_prefabs:v1";
         internal static bool IsReserved(string key) => string.Equals(key, Key, StringComparison.OrdinalIgnoreCase);
         private static readonly StringComparer Guids = StringComparer.OrdinalIgnoreCase;
+        // Exact audited release, never a GUID-only or version-independent assertion.
+        // Sail Collision Fix 1.1.3: SHA256 2BCDD00CBE277772B99AE0FFD82AFD693C8C61CD6CD4C9E5E8775BE0AF5DD523.
+        // Awake binds three booleans and installs three fixed ShipyardSailColChecker hooks.
+        // All branches, constructors, references and resources were checked; no item registration.
+        private static readonly HashSet<string> AuditedNonItemBuilds = new HashSet<string>(Guids)
+        {
+            "com.nandbrew.sailcollisionfix@1.1.3",
+        };
         private sealed class Snapshot
         {
             internal string Version;
@@ -64,7 +72,8 @@ namespace SailwindCoop.WorldServer
             if ((expected.Length != 0 && !Guids.Equals(expected, version)) ||
                 livePlugins.Any(p => Guids.Equals(p?.Guid?.Trim(), guid) && !Guids.Equals(p.Version?.Trim(), version)))
                 return "conflicting plugin version";
-            return _confirmedNonItems.Contains(guid + "@" + version) ? null : "empty catalog may still register items";
+            string spec = guid + "@" + version;
+            return _confirmedNonItems.Contains(spec) || AuditedNonItemBuilds.Contains(spec) ? null : "empty catalog may still register items";
         }
 
         // A declaration is evidence for quarantine only. It never grants a slot,
@@ -75,6 +84,7 @@ namespace SailwindCoop.WorldServer
             // Startup buffers a limited number of messages. Keep every blocking owner in one diagnostic.
             var blockers = new List<string>();
             var confirmed = new List<string>();
+            var audited = new List<string>();
             if (_pinFirst && !_embedded) blockers.Add("waiting for first mod inventory pin");
             foreach (var pair in _required)
             {
@@ -89,14 +99,21 @@ namespace SailwindCoop.WorldServer
                 {
                     if (_confirmedNonItems.Contains(spec))
                         log("[Prefabs] WARNING " + spec + " reports item slots despite ConfirmedNonItemMods. Using its verified catalog.");
+                    if (AuditedNonItemBuilds.Contains(spec))
+                        log("[Prefabs] WARNING " + spec + " reports item slots despite the built-in non-item audit. Using its verified catalog.");
                     continue;
                 }
                 string reason = EmptyCatalogBlocker(guid, pair.Value, snapshot.Version, livePlugins);
-                if (reason == null) confirmed.Add(spec);
+                if (reason == null)
+                {
+                    if (_confirmedNonItems.Contains(spec)) confirmed.Add(spec);
+                    if (AuditedNonItemBuilds.Contains(spec)) audited.Add(spec);
+                }
                 else blockers.Add(spec + " (" + reason + ")");
             }
             if (blockers.Count != 0) log("[Prefabs] Holding unknown items. " + string.Join(", ", blockers) + ".");
             if (confirmed.Count != 0) log("[Prefabs] ConfirmedNonItemMods permits empty catalogs for " + string.Join(", ", confirmed) + ".");
+            if (audited.Count != 0) log("[Prefabs] Built-in non-item audit permits empty catalogs for " + string.Join(", ", audited) + ".");
             return IsCatalogComplete && blockers.Count == 0;
         }
 

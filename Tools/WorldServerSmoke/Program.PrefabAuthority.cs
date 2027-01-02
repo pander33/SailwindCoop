@@ -364,6 +364,7 @@ internal static partial class Program
 
     private static void TestConfirmedNonItemAndRemovedCatalog(string root)
     {
+        VerifyBuiltInNonItemCatalog();
         var parsed = ServerConfig.FromJson("{\"ConfirmedNonItemMods\":[false,\"bad\",\"broken@\",\"bad@1@2\",\"example.sailwind.hud@1.0\"]}");
         Assert(parsed.ConfirmedNonItemModsProblem.Length != 0 && parsed.ConfirmedNonItemMods.Single() == HudGuid + "@1.0" &&
             ServerConfig.FromJson(parsed.ToJson()).ConfirmedNonItemMods.SequenceEqual(parsed.ConfirmedNonItemMods),
@@ -461,6 +462,35 @@ internal static partial class Program
             "GUID-only plugin matches the operator's exact version");
         hello.Capabilities[0].Version = "1.1";
         Assert(!withPlugin.CanQuarantine(_ => { }, hello.Capabilities), "changed live DLL version invalidates the empty confirmation");
+    }
+
+    private static void VerifyBuiltInNonItemCatalog()
+    {
+        const string guid = "com.nandbrew.sailcollisionfix";
+        const string version = "1.1.3";
+        var cfg = new ServerConfig { RequiredModGuids = new List<string> { guid + "@" + version } };
+        var db = new WorldDatabase();
+        var authority = new WorldPrefabAuthority(db, cfg, null, null, null, null);
+        var log = new List<string>();
+        var hello = new HelloExtMsg { Capabilities = new[] { new ModCapabilityEntry { Guid = guid, Version = version } } };
+        Assert(!authority.CanQuarantine(log.Add, hello.Capabilities), "audited build still needs a learned catalog");
+        Assert(authority.Evaluate(hello, null, commit: true) == null && authority.IsCatalogComplete &&
+            authority.CanQuarantine(log.Add, hello.Capabilities), "audited Sail Collision Fix 1.1.3 empty catalog does not block quarantine");
+        Assert(!authority.IsAllowed(43052), "non-item proof grants no item slots");
+        authority.Save();
+        var reopened = new WorldPrefabAuthority(db, cfg, null, null, null, null);
+        Assert(reopened.CanQuarantine(log.Add, Array.Empty<ModCapabilityEntry>()), "audited proof survives exact cached catalog reopen");
+        hello.Capabilities[0].Version = "1.1.4";
+        Assert(!reopened.CanQuarantine(log.Add, hello.Capabilities), "another live build contradicts the audited proof");
+        var other = new WorldPrefabAuthority(new WorldDatabase(), new ServerConfig { RequiredModGuids = new List<string> { guid } }, null, null, null, null);
+        Assert(other.Evaluate(hello, null, commit: true) == null && !other.CanQuarantine(log.Add, hello.Capabilities),
+            "unknown version stays conservative even with same GUID");
+        hello.Capabilities[0].Version = version;
+        hello.ClientPrefabGroups = new[] { RadioGroup(guid) };
+        Assert(reopened.CanLearnLateGroup(hello) && reopened.Evaluate(hello, null, commit: true, learnLate: true) == null &&
+            reopened.IsAllowed(43052), "actual late registration supersedes audited empty proof");
+        reopened.CanQuarantine(log.Add, hello.Capabilities);
+        Assert(log.Any(s => s.Contains(guid) && s.Contains("reports item slots")), "contradictory actual group diagnosed");
     }
 
     private static void TestLateCatalogAcrossReload(string root)

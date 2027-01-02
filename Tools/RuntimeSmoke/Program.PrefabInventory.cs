@@ -12,8 +12,46 @@ internal static partial class Program
         internal bool Alive = true;
     }
 
+    private static void VerifyAuditedSailCollisionFix()
+    {
+        string vendor = Environment.GetEnvironmentVariable(VendorModsVariable);
+        if (string.IsNullOrEmpty(vendor))
+        {
+            Console.WriteLine("SKIP audited Sail Collision Fix release: " + VendorModsVariable + " is not set");
+            return;
+        }
+        bool verified = false;
+        foreach (string path in System.IO.Directory.GetFiles(vendor, "SailCollisionFix.dll", System.IO.SearchOption.AllDirectories))
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(path);
+            var plugin = dll.MainModule.Types.SingleOrDefault(t => t.FullName == "SailCollisionFix.Main");
+            var metadata = plugin?.CustomAttributes.SingleOrDefault(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
+            if (metadata == null || (string)metadata.ConstructorArguments[0].Value != "com.nandbrew.sailcollisionfix" ||
+                (string)metadata.ConstructorArguments[2].Value != "1.1.3") continue;
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string hash = BitConverter.ToString(sha.ComputeHash(System.IO.File.ReadAllBytes(path))).Replace("-", "");
+            Assert(hash == "2BCDD00CBE277772B99AE0FFD82AFD693C8C61CD6CD4C9E5E8775BE0AF5DD523", "same version is not the audited release binary");
+            var types = dll.MainModule.Types.Where(t => t.Name != "<Module>").ToArray();
+            Assert(types.Select(t => t.FullName).SequenceEqual(new[] { "SailCollisionFix.Patches", "SailCollisionFix.Main" }) &&
+                types.All(t => !t.HasNestedTypes) && dll.MainModule.Resources.Count == 0,
+                "audited assembly contains no helper, deferred registration or resource payload");
+            Assert(types.SelectMany(t => t.Methods).Select(m => m.Name).SequenceEqual(new[]
+                { "SailsCollisionPatch", "SailObstructionPatch", "SailAnglesPatch", "Awake", ".ctor" }),
+                "audited release consists only of three conditional native sail checks and initialization");
+            Assert(!types.SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Any(i => i.Operand is MemberReference member && (member.FullName.Contains("PrefabsDirectory") ||
+                    member.FullName.Contains("SaveablePrefab") || member.FullName.Contains("ModAPI") ||
+                    member.FullName.Contains("AssetBundle") || member.FullName.Contains("System.Reflection.MethodInfo"))),
+                "audited release has no native prefab registration or resource/reflection loader path");
+            verified = true;
+            Console.WriteLine("Verified audited Sail Collision Fix 1.1.3 byte hash and complete method inventory: " + hash);
+        }
+        if (!verified) Console.WriteLine("SKIP audited Sail Collision Fix 1.1.3 release: not present in supplied vendor folder");
+    }
+
     private static void VerifyPrefabInventory()
     {
+        VerifyAuditedSailCollisionFix();
         var components = new[] { "com.app24.sailwindmoddinghelper", "radio", "Radio" };
         var patches = new[] { "patch" };
         Assert(PrefabInventoryBuilder.Owner("registered", components, patches) == "registered", "registry wins");
