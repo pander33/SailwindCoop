@@ -517,10 +517,93 @@ namespace SailwindCoop.Runtime
             return value;
         }
 
-        private static void ComputeSpawnAndBootstrapTicks(ActiveJoin join, long hs, long boot, long end,
-            out long spawnWaitTicks, out long bootstrapTicks, bool abandoned = false)
+        private static void ComputeJoinStageTicks(
+            ActiveJoin join,
+            long now,
+            bool abandoned,
+            out long totalTicks,
+            out long handshakeTicks,
+            out long spawnWaitTicks,
+            out long bootstrapTicks,
+            out long sceneLoadTicks,
+            out long catchUpTicks,
+            out string stage)
         {
-            long preBootEnd = join.HasBootstrapReady ? boot : end;
+            long connect = join.ConnectTicks;
+            long end = now >= connect ? now : connect;
+            totalTicks = end - connect;
+
+            stage = join.HasCatchUpComplete ? "publish"
+                : join.HasSceneLoaded ? "catchup"
+                : join.HasSceneLoadStart ? "scene_loading"
+                : join.HasBootstrapReady ? "spawn_grant"
+                : join.InSpawnChoice ? "spawn_choice"
+                : join.HasHandshakeAck ? "bootstrap"
+                : "handshake";
+
+            bool abandonedInHandshake = abandoned &&
+                !join.HasHandshakeAck &&
+                !join.HasBootstrapReady &&
+                !join.InSpawnChoice &&
+                join.AccumulatedSpawnChoiceTicks <= 0L &&
+                !join.HasSceneLoadStart &&
+                !join.HasSceneLoaded &&
+                !join.HasCatchUpComplete;
+
+            if (abandonedInHandshake)
+            {
+                handshakeTicks = totalTicks;
+                spawnWaitTicks = 0L;
+                bootstrapTicks = 0L;
+                sceneLoadTicks = 0L;
+                catchUpTicks = 0L;
+                return;
+            }
+
+            // Normalize existing marks monotonically in stage order within [connect, end].
+            long cursor = connect;
+            long hs = connect;
+            if (join.HasHandshakeAck)
+            {
+                hs = ClampMonotonic(join.HandshakeAckTicks, cursor, end);
+                cursor = hs;
+            }
+            handshakeTicks = hs - connect;
+
+            long? normBoot = null;
+            if (join.HasBootstrapReady)
+            {
+                long v = ClampMonotonic(join.BootstrapReadyTicks, cursor, end);
+                normBoot = v;
+                cursor = v;
+            }
+
+            long? normSceneStart = null;
+            if (join.HasSceneLoadStart)
+            {
+                long v = ClampMonotonic(join.SceneLoadStartTicks, cursor, end);
+                normSceneStart = v;
+                cursor = v;
+            }
+
+            long? normSceneEnd = null;
+            if (join.HasSceneLoaded)
+            {
+                long v = ClampMonotonic(join.SceneLoadedTicks, cursor, end);
+                normSceneEnd = v;
+                cursor = v;
+            }
+
+            long? normCatchUpEnd = null;
+            if (join.HasCatchUpComplete)
+            {
+                long v = ClampMonotonic(join.CatchUpCompleteTicks, cursor, end);
+                normCatchUpEnd = v;
+            }
+
+            // When BootstrapReady is missing, bound spawn wait and abandoned bootstrap at the first
+            // real later mark (sceneStart -> sceneEnd -> catchUpEnd -> end) so intervals never overlap.
+            long preBootEnd = normBoot ?? normSceneStart ?? normSceneEnd ?? normCatchUpEnd ?? end;
             long preBootLimit = Math.Max(0L, preBootEnd - hs);
             long openSpawn = 0L;
             if (join.InSpawnChoice)
@@ -531,7 +614,56 @@ namespace SailwindCoop.Runtime
             long rawSpawn = Math.Max(0L, join.AccumulatedSpawnChoiceTicks) + openSpawn;
             spawnWaitTicks = Math.Min(preBootLimit, rawSpawn);
             bootstrapTicks = join.HasBootstrapReady || (abandoned && join.HasHandshakeAck)
-                ? Math.Max(0L, preBootEnd - hs - spawnWaitTicks) : 0L;
+                ? Math.Max(0L, preBootLimit - spawnWaitTicks)
+                : 0L;
+
+            long occupied = hs + spawnWaitTicks + bootstrapTicks;
+
+            if (normSceneStart.HasValue)
+            {
+                long sceneStart = Math.Max(normSceneStart.Value, occupied);
+                if (normSceneEnd.HasValue)
+                {
+                    long sceneEnd = Math.Max(normSceneEnd.Value, sceneStart);
+                    sceneLoadTicks = sceneEnd - sceneStart;
+                    occupied = sceneEnd;
+                }
+                else if (abandoned)
+                {
+                    long sceneEnd = normCatchUpEnd.HasValue ? Math.Max(normCatchUpEnd.Value, sceneStart) : end;
+                    sceneLoadTicks = sceneEnd - sceneStart;
+                    occupied = sceneEnd;
+                }
+                else
+                {
+                    sceneLoadTicks = 0L;
+                    occupied = sceneStart;
+                }
+            }
+            else
+            {
+                sceneLoadTicks = 0L;
+                if (normSceneEnd.HasValue && normSceneEnd.Value > occupied)
+                    occupied = normSceneEnd.Value;
+            }
+
+            if (normSceneEnd.HasValue)
+            {
+                long catchUpStart = Math.Max(normSceneEnd.Value, occupied);
+                long catchUpEnd = normCatchUpEnd.HasValue ? Math.Max(normCatchUpEnd.Value, catchUpStart) : end;
+                catchUpTicks = Math.Max(0L, catchUpEnd - catchUpStart);
+            }
+            else if (normCatchUpEnd.HasValue)
+            {
+                // Missing sceneEnd shifts the late catch-up start no earlier than the previously occupied boundary.
+                long catchUpStart = occupied;
+                long catchUpEnd = Math.Max(normCatchUpEnd.Value, catchUpStart);
+                catchUpTicks = catchUpEnd - catchUpStart;
+            }
+            else
+            {
+                catchUpTicks = 0L;
+            }
         }
 
         internal void MarkPublishedPlaying(long joinTicket)
@@ -542,24 +674,17 @@ namespace SailwindCoop.Runtime
                 if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
                 long now = _clockTicks();
                 _activeJoin.Published = true;
-                long connect = _activeJoin.ConnectTicks;
-                long end = now >= connect ? now : connect;
 
-                // Clamp every stage monotonically within [connect, end] so skipped stages never
-                // inflate earlier stages or cause sum(stages) > totalMs.
-                long hs = _activeJoin.HasHandshakeAck ? ClampMonotonic(_activeJoin.HandshakeAckTicks, connect, end) : connect;
-                long boot = _activeJoin.HasBootstrapReady ? ClampMonotonic(_activeJoin.BootstrapReadyTicks, hs, end) : hs;
-                long sceneStart = _activeJoin.HasSceneLoadStart ? ClampMonotonic(_activeJoin.SceneLoadStartTicks, boot, end) : boot;
-                long sceneEnd = _activeJoin.HasSceneLoaded ? ClampMonotonic(_activeJoin.SceneLoadedTicks, sceneStart, end) : sceneStart;
-                long catchUpEnd = _activeJoin.HasCatchUpComplete ? ClampMonotonic(_activeJoin.CatchUpCompleteTicks, sceneEnd, end) : end;
-                ComputeSpawnAndBootstrapTicks(_activeJoin, hs, boot, end, out long spawnWaitTicks, out long bootstrapTicks);
+                ComputeJoinStageTicks(_activeJoin, now, abandoned: false,
+                    out long totalTicks, out long handshakeTicks, out long spawnWaitTicks,
+                    out long bootstrapTicks, out long sceneLoadTicks, out long catchUpTicks, out _);
 
-                double totalMs = TelemetryPercentiles.TicksToMs(end - connect, _frequency);
-                double handshakeMs = TelemetryPercentiles.TicksToMs(hs - connect, _frequency);
+                double totalMs = TelemetryPercentiles.TicksToMs(totalTicks, _frequency);
+                double handshakeMs = TelemetryPercentiles.TicksToMs(handshakeTicks, _frequency);
                 double spawnWaitMs = TelemetryPercentiles.TicksToMs(spawnWaitTicks, _frequency);
                 double bootstrapMs = TelemetryPercentiles.TicksToMs(bootstrapTicks, _frequency);
-                double sceneLoadMs = TelemetryPercentiles.TicksToMs(sceneEnd - sceneStart, _frequency);
-                double catchUpMs = TelemetryPercentiles.TicksToMs(catchUpEnd - sceneEnd, _frequency);
+                double sceneLoadMs = TelemetryPercentiles.TicksToMs(sceneLoadTicks, _frequency);
+                double catchUpMs = TelemetryPercentiles.TicksToMs(catchUpTicks, _frequency);
 
                 var sample = new PublishedJoinSample(
                     joinTicket, totalMs, _activeJoin.WorldOpenMs, handshakeMs, bootstrapMs, sceneLoadMs, catchUpMs,
@@ -572,30 +697,19 @@ namespace SailwindCoop.Runtime
         private void RecordAbandonedJoinLocked(ActiveJoin join, long now)
         {
             _abandonedJoinCount++;
-            long connect = join.ConnectTicks;
-            long end = now >= connect ? now : connect;
-            long hs = join.HasHandshakeAck ? ClampMonotonic(join.HandshakeAckTicks, connect, end) : connect;
-            long boot = join.HasBootstrapReady ? ClampMonotonic(join.BootstrapReadyTicks, hs, end) : hs;
-            long sceneStart = join.HasSceneLoadStart ? ClampMonotonic(join.SceneLoadStartTicks, boot, end) : boot;
-            long sceneEnd = join.HasSceneLoaded ? ClampMonotonic(join.SceneLoadedTicks, sceneStart, end) : sceneStart;
-            long catchUpEnd = join.HasCatchUpComplete ? ClampMonotonic(join.CatchUpCompleteTicks, sceneEnd, end) : sceneEnd;
-            ComputeSpawnAndBootstrapTicks(join, hs, boot, end, out long spawnWaitTicks, out long bootstrapTicks, abandoned: true);
-            string stage = join.HasCatchUpComplete ? "publish"
-                : join.HasSceneLoaded ? "catchup"
-                : join.HasSceneLoadStart ? "scene_loading"
-                : join.HasBootstrapReady ? "spawn_grant"
-                : join.InSpawnChoice ? "spawn_choice"
-                : join.HasHandshakeAck ? "bootstrap"
-                : "handshake";
+            ComputeJoinStageTicks(join, now, abandoned: true,
+                out long totalTicks, out long handshakeTicks, out long spawnWaitTicks,
+                out long bootstrapTicks, out long sceneLoadTicks, out long catchUpTicks, out string stage);
+
             _lastAbandonedJoin = new AbandonedJoinSample(
                 join.Ticket,
                 stage,
-                TelemetryPercentiles.TicksToMs(end - connect, _frequency),
-                TelemetryPercentiles.TicksToMs((join.HasHandshakeAck ? hs : stage == "handshake" ? end : connect) - connect, _frequency),
+                TelemetryPercentiles.TicksToMs(totalTicks, _frequency),
+                TelemetryPercentiles.TicksToMs(handshakeTicks, _frequency),
                 TelemetryPercentiles.TicksToMs(bootstrapTicks, _frequency),
                 TelemetryPercentiles.TicksToMs(spawnWaitTicks, _frequency),
-                join.HasSceneLoadStart ? TelemetryPercentiles.TicksToMs((join.HasSceneLoaded ? sceneEnd : end) - sceneStart, _frequency) : 0.0,
-                join.HasSceneLoaded ? TelemetryPercentiles.TicksToMs((join.HasCatchUpComplete ? catchUpEnd : end) - sceneEnd, _frequency) : 0.0);
+                TelemetryPercentiles.TicksToMs(sceneLoadTicks, _frequency),
+                TelemetryPercentiles.TicksToMs(catchUpTicks, _frequency));
         }
 
         internal void AbandonJoinAttempt(long joinTicket)

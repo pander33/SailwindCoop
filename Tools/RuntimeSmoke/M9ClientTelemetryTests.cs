@@ -16,6 +16,7 @@ internal static class M9ClientTelemetryTests
     internal static void Run(Action<string, Action> test)
     {
         test("M9 client join telemetry tracks monotonic stage breakdown, skipped stages, and ignores abandoned/stale attempts", TestJoinStageTelemetry);
+        test("M9 TestJoinIntervalsWithoutBootstrap", TestJoinIntervalsWithoutBootstrap);
         test("M9 client join telemetry enforces bounded detached percentile window and NearestRank edge counts", TestJoinBoundedWindowAndPercentiles);
         test("M9 client operation telemetry tracks Applied, Conflict, Rejected, lost-reply recovery, and bounds", TestOperationTelemetry);
         test("M9 EmbeddedTickCadenceTracker tracks core duration, interval from t=0, catch-up, dropped ticks, rewind, and Unity load pauses", TestEmbeddedTickCadence);
@@ -377,5 +378,142 @@ internal static class M9ClientTelemetryTests
                reportMethods.Any(m => Calls(m, "ReadOperationSnapshot")) &&
                reportMethods.Any(m => Calls(m, "ReadTickCadenceSnapshot")),
             "CoopReport must export join, operation, and embedded tick acceptance telemetry");
+    }
+
+    private static void TestJoinIntervalsWithoutBootstrap()
+    {
+        // 1. Exact scenario from #29: freq=1000, connect=0, hs=10, spawn=15..25, scene=40..70, abandon=90 (no BootstrapReady).
+        long clock = 0L;
+        var tel = new ClientAcceptanceTelemetry(() => clock, 1000L);
+        tel.RecordPendingWorldOpenMs(1L, 500.0);
+        tel.BeginJoinAttempt(1L, isEmbedded: true, isReconnect: false);
+        clock = 10L; tel.MarkHandshakeAck(1L);
+        clock = 15L; tel.MarkSpawnChoiceStarted(1L);
+        clock = 25L; tel.MarkSpawnChoiceSelected(1L);
+        clock = 40L; tel.MarkSceneLoadStarted(1L);
+        clock = 70L; tel.MarkSceneLoaded(1L);
+        clock = 90L; tel.AbandonJoinAttempt(1L);
+
+        var ab = tel.ReadJoinSnapshot().LastAbandoned;
+        Assert(ab.HasValue &&
+               Approx(ab.Value.TotalMs, 90.0) &&
+               Approx(ab.Value.HandshakeMs, 10.0) &&
+               Approx(ab.Value.SpawnWaitMs, 10.0) &&
+               Approx(ab.Value.BootstrapMs, 20.0) &&
+               Approx(ab.Value.SceneLoadMs, 30.0) &&
+               Approx(ab.Value.CatchUpMs, 20.0),
+            "Abandoned join without BootstrapReady must report 10/10/20/30/20 ms: " + tel.ReadJoinSnapshot().FormatSummary());
+
+        // 2. Same sequence for published join: BootstrapMs must stay 0, WorldOpenMs stays outside stage sum.
+        clock = 0L;
+        tel.RecordPendingWorldOpenMs(2L, 500.0);
+        tel.BeginJoinAttempt(2L, isEmbedded: true, isReconnect: false);
+        clock = 10L; tel.MarkHandshakeAck(2L);
+        clock = 15L; tel.MarkSpawnChoiceStarted(2L);
+        clock = 25L; tel.MarkSpawnChoiceSelected(2L);
+        clock = 40L; tel.MarkSceneLoadStarted(2L);
+        clock = 70L; tel.MarkSceneLoaded(2L);
+        clock = 90L; tel.MarkPublishedPlaying(2L);
+
+        var pub = tel.ReadJoinSnapshot().Samples.Single(s => s.JoinTicket == 2L);
+        Assert(Approx(pub.WorldOpenMs, 500.0) &&
+               Approx(pub.TotalMs, 90.0) &&
+               Approx(pub.HandshakeMs, 10.0) &&
+               Approx(pub.SpawnWaitMs, 10.0) &&
+               Approx(pub.BootstrapMs, 0.0) &&
+               Approx(pub.SceneLoadMs, 30.0) &&
+               Approx(pub.CatchUpMs, 20.0),
+            "Published join without BootstrapReady must keep BootstrapMs=0 and non-overlapping 10/10/0/30/20 ms");
+
+        // 3. Open spawn picker without BootstrapReady must not overlap scene load or catch-up.
+        clock = 0L;
+        tel.BeginJoinAttempt(3L, isEmbedded: false, isReconnect: false);
+        clock = 10L; tel.MarkHandshakeAck(3L);
+        clock = 15L; tel.MarkSpawnChoiceStarted(3L);
+        clock = 40L; tel.MarkSceneLoadStarted(3L);
+        clock = 70L; tel.MarkSceneLoaded(3L);
+        clock = 90L; tel.MarkPublishedPlaying(3L);
+
+        var openPub = tel.ReadJoinSnapshot().Samples.Single(s => s.JoinTicket == 3L);
+        Assert(Approx(openPub.HandshakeMs, 10.0) &&
+               Approx(openPub.SpawnWaitMs, 25.0) &&
+               Approx(openPub.BootstrapMs, 0.0) &&
+               Approx(openPub.SceneLoadMs, 30.0) &&
+               Approx(openPub.CatchUpMs, 20.0) &&
+               openPub.HandshakeMs + openPub.SpawnWaitMs + openPub.BootstrapMs + openPub.SceneLoadMs + openPub.CatchUpMs <= openPub.TotalMs + 0.001,
+            "Open spawn picker without BootstrapReady must be bounded by sceneStart");
+
+        // 4. Exhaustive matrix: all combinations of skipped marks, spawn modes (none/closed/open/retried),
+        // published vs abandoned, and forward vs reversed clock -> every interval >= 0 and sum <= TotalMs.
+        long ticket = 10L;
+        for (int mask = 0; mask < 32; mask++)
+        {
+            bool hasHs = (mask & 1) != 0;
+            bool hasBoot = (mask & 2) != 0;
+            bool hasSceneStart = (mask & 4) != 0;
+            bool hasSceneEnd = (mask & 8) != 0;
+            bool hasCatchUp = (mask & 16) != 0;
+
+            for (int spawnMode = 0; spawnMode < 4; spawnMode++)
+            {
+                for (int clockMode = 0; clockMode < 2; clockMode++)
+                {
+                    bool reverse = clockMode == 1;
+                    for (int abMode = 0; abMode < 2; abMode++)
+                    {
+                        bool abandoned = abMode == 1;
+                        long t = 1000L;
+                        var m = new ClientAcceptanceTelemetry(() => t, 1000L);
+                        long cur = ticket++;
+                        m.RecordPendingWorldOpenMs(cur, 777.0);
+                        m.BeginJoinAttempt(cur, isEmbedded: true, isReconnect: false);
+                        t += reverse ? -5L : 10L; if (hasHs) m.MarkHandshakeAck(cur);
+                        if (spawnMode >= 1)
+                        {
+                            t += reverse ? 15L : 5L; m.MarkSpawnChoiceStarted(cur);
+                            if (spawnMode == 1 || spawnMode == 3)
+                            {
+                                t += reverse ? -20L : 10L; m.MarkSpawnChoiceSelected(cur);
+                            }
+                            if (spawnMode == 3)
+                            {
+                                t += 5L; m.MarkSpawnChoiceStarted(cur);
+                                t += reverse ? -10L : 8L;
+                            }
+                        }
+                        t += reverse ? -10L : 12L; if (hasBoot) m.MarkBootstrapReady(cur);
+                        t += reverse ? 25L : 15L; if (hasSceneStart) m.MarkSceneLoadStarted(cur);
+                        t += reverse ? -30L : 30L; if (hasSceneEnd) m.MarkSceneLoaded(cur);
+                        t += reverse ? 40L : 20L; if (hasCatchUp) m.MarkCatchUpComplete(cur);
+                        t += reverse ? -15L : 10L;
+
+                        if (abandoned)
+                        {
+                            m.AbandonJoinAttempt(cur);
+                            var s = m.ReadJoinSnapshot().LastAbandoned.Value;
+                            double sum = s.HandshakeMs + s.SpawnWaitMs + s.BootstrapMs + s.SceneLoadMs + s.CatchUpMs;
+                            Assert(s.TotalMs >= 0.0 && s.HandshakeMs >= 0.0 && s.SpawnWaitMs >= 0.0 &&
+                                   s.BootstrapMs >= 0.0 && s.SceneLoadMs >= 0.0 && s.CatchUpMs >= 0.0 &&
+                                   sum <= s.TotalMs + 0.0001,
+                                "Abandoned matrix overflow mask=" + mask + " spawn=" + spawnMode + " rev=" + reverse +
+                                " sum=" + sum + " total=" + s.TotalMs);
+                        }
+                        else
+                        {
+                            m.MarkPublishedPlaying(cur);
+                            var s = m.ReadJoinSnapshot().Samples.Single();
+                            double sum = s.HandshakeMs + s.SpawnWaitMs + s.BootstrapMs + s.SceneLoadMs + s.CatchUpMs;
+                            Assert(Approx(s.WorldOpenMs, 777.0) &&
+                                   s.TotalMs >= 0.0 && s.HandshakeMs >= 0.0 && s.SpawnWaitMs >= 0.0 &&
+                                   s.BootstrapMs >= 0.0 && s.SceneLoadMs >= 0.0 && s.CatchUpMs >= 0.0 &&
+                                   (!hasBoot ? Approx(s.BootstrapMs, 0.0) : true) &&
+                                   sum <= s.TotalMs + 0.0001,
+                                "Published matrix overflow mask=" + mask + " spawn=" + spawnMode + " rev=" + reverse +
+                                " sum=" + sum + " total=" + s.TotalMs);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
