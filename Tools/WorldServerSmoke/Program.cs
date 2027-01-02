@@ -451,6 +451,8 @@ internal static partial class Program
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("BetterTradeBook bulk warehouse: twenty crates, stale second actor, scoped repeat and recovery", () => TestBetterTradeBookWarehouse(tempRoot));
         Test("Dedicated Gold Rock cart withdrawal reaches both nearby observers", () => TestCargoCarrierWithdrawalFanout(tempRoot));
+        Test(nameof(TestFormerLeaderMemberCartDeposit), () => TestFormerLeaderMemberCartDeposit(tempRoot));
+        Test(nameof(TestNestedCartMoveByStateAndSpawn), () => TestNestedCartMoveByStateAndSpawn(tempRoot));
         Test("Dedicated personal port carts isolate storage, bootstrap, age, withdrawal, migration and reset", () => TestPersonalCargoCartsIsolation(tempRoot));
         Test("Dedicated personal port carts revoke stale visible trees across loading and bubbles", () => TestPersonalCartProjection(tempRoot));
         Test("Dedicated personal port carts track restored starter manifests during reconnect", () => TestRestoredCartManifestProjection(tempRoot));

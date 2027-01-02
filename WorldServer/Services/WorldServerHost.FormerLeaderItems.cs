@@ -81,6 +81,7 @@ namespace SailwindCoop.WorldServer
             public bool Repeated;
             public readonly HashSet<ushort> ReadyBoats = new HashSet<ushort>();
             public readonly Dictionary<ushort, FormerLeaderBoatCut> Boats = new Dictionary<ushort, FormerLeaderBoatCut>();
+            public readonly Dictionary<uint, CartActor> Members = new Dictionary<uint, CartActor>();
             public readonly Dictionary<uint, FormerLeaderItemCut> Items = new Dictionary<uint, FormerLeaderItemCut>();
         }
 
@@ -176,6 +177,9 @@ namespace SailwindCoop.WorldServer
                 if (next == null || next.LeaderNetId == former.NetId) continue;
                 var cut = new FormerLeaderCut { Former = former, LostAtMs = System.Math.Max(1L, nowMs),
                     BubbleId = old.BubbleId, Epoch = old.BubbleEpoch, Repeated = former.LostLeaderAtMs != 0 };
+                foreach (uint netId in old.MemberNetIds)
+                    if (_sessionsByNetId.TryGetValue(netId, out var member) && member.Routing.BubbleId == old.BubbleId)
+                        cut.Members[netId] = new CartActor(member);
                 foreach (ushort boat in old.SimulatedBoatIndices)
                     if (Database.TryGetVesselByBoatIndex(boat, out var vessel))
                     {
@@ -393,10 +397,23 @@ namespace SailwindCoop.WorldServer
                 !IsUnheldFormerLeaderItem(parent) || !IsCurrentFormerLeaderItem(cut, parent))) return true;
             if (IsManagedConsumablePrefab(leader, row.PrefabIndex) &&
                 (st.PrefabIndex != row.PrefabIndex || row.Amount != st.Amount || st.Details?.RecipeKind > 0)) return true;
+            // Preserve only the identity and position for cart validation. An unknown
+            // requester is an invalid actor, never an implicit action by the producer.
+            CartActor? cartActor = null;
+            if (st.Requester != 0)
+            {
+                cut.Members.TryGetValue(st.Requester, out var actor);
+                if (_sessionsByNetId.TryGetValue(st.Requester, out var live) && live.SessionId == actor.SessionId &&
+                    live.PlayerId == actor.PlayerId && live.Stage == PeerJoinStage.Playing &&
+                    IsReasonablePos(live.Routing.RealPos) && live.Routing.RealPos != default)
+                    actor = new CartActor(live);
+                cartActor = actor;
+            }
             st.Requester = st.RequestId = 0;
             FenceCaulkStackObservation(cut.Former, st);
             if (!HandleBubbleLeaderItemState(bubble, cut.Former, st, DeliveryMethod.ReliableOrdered,
-                PeerExt.InteractiveChannel, System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _)) return true;
+                PeerExt.InteractiveChannel, System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _,
+                cartActorOverride: cartActor)) return true;
             ObserveHorizonLamp(bubble, leader, st);
             late.Item.Row = row.Clone();
             MarkFormerLeaderItemChanged(late.Id, cut);

@@ -608,20 +608,102 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool CanPlaceInCrate(ActiveBubble bubble, int instanceId, int crateId)
+        private readonly struct CartActor
         {
+            internal readonly Guid PlayerId;
+            internal readonly uint SessionId;
+            internal readonly Vector3 RealPos;
+
+            internal CartActor(WorldClientSession session)
+            {
+                PlayerId = session.PlayerId;
+                SessionId = session.SessionId;
+                RealPos = session.Routing.RealPos;
+            }
+        }
+
+        private struct CartTransition
+        {
+            internal Guid PreviousOwner, DirectOwner;
+            internal Vector3 ActorPos;
+            internal bool LeavesPrivacy;
+        }
+
+        private bool CanPlaceInCrate(ActiveBubble bubble, int instanceId, int crateId,
+            out ItemRecord targetCart, out int parentDepth)
+        {
+            targetCart = null;
+            parentDepth = 0;
             if (crateId <= 0) return true;
-            if (BlocksNativeLampPlacement((uint)crateId)) return false;
-            if (!Database.Items.TryGetValue((uint)crateId, out var parent) || !IsItemInBubbleScope(parent, bubble))
+            if (BlocksNativeLampPlacement((uint)crateId) ||
+                !Database.Items.TryGetValue((uint)crateId, out var parent) || !IsItemInBubbleScope(parent, bubble))
                 return false;
             // Keep the entire chain within the eight records understood by bootstrap.
-            for (int depth = 1; depth < 8 && parent != null; depth++)
+            var current = parent;
+            for (parentDepth = 1; parentDepth < 8 && current != null; parentDepth++)
             {
-                if (parent.ItemId == (uint)instanceId || parent.Placement == ItemPlacementKind.Tombstone) return false;
-                if (parent.ParentItemId == 0) return true;
-                if (!Database.Items.TryGetValue(parent.ParentItemId, out parent)) return false;
+                if (current.ItemId == (uint)instanceId || current.Placement == ItemPlacementKind.Tombstone) return false;
+                if (current.ParentItemId == 0)
+                {
+                    targetCart = CargoCarrierOwnership.ResolveCartRoot(Database, parent);
+                    return true;
+                }
+                if (!Database.Items.TryGetValue(current.ParentItemId, out current)) return false;
             }
             return false;
+        }
+
+        private bool TryPrepareCartTransition(ActiveBubble bubble, WorldClientSession producer, uint requester,
+            WorldClientSession holder, ItemRecord item, int port, int slot, ItemRecord targetCart, int parentDepth,
+            CartActor? actorOverride, out CartTransition transition)
+        {
+            transition = default;
+            bool direct = port >= 0;
+            if ((direct && parentDepth > 0) || ((direct || parentDepth > 0) && (holder != null || slot >= 0)))
+                return false;
+            var source = CargoCarrierOwnership.ResolveCartRoot(Database, item, out bool valid);
+            if (!valid) return false;
+            if (source == null && !direct && targetCart == null)
+                return parentDepth == 0 || CargoCarrierOwnership.FitsInCrate(Database, item, parentDepth);
+
+            CartActor actor;
+            if (actorOverride.HasValue) actor = actorOverride.Value;
+            else if (holder != null) actor = new CartActor(holder);
+            else if (requester == 0) actor = new CartActor(producer);
+            else if (bubble.MemberNetIds.Contains(requester) && _sessionsByNetId.TryGetValue(requester, out var member) &&
+                member.Stage == PeerJoinStage.Playing && member.Routing.BubbleId == bubble.BubbleId)
+                actor = new CartActor(member);
+            else return false;
+
+            if (actor.PlayerId == Guid.Empty ||
+                (source != null && !CargoCarrierOwnership.CanWithdraw(source, actor.PlayerId)) ||
+                (targetCart != null && !CargoCarrierOwnership.CanWithdraw(targetCart, actor.PlayerId))) return false;
+
+            uint oldRoot = source?.ItemId ?? 0;
+            int oldPort = CargoCarrierIndex(source);
+            uint newRoot = direct ? item.ItemId : targetCart?.ItemId ?? 0;
+            bool sameStay = oldRoot == newRoot && (!direct || port == oldPort);
+            if (newRoot != 0 && !sameStay)
+            {
+                if (!Database.Players.TryGetValue(actor.PlayerId, out var player) ||
+                    !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, player, item, parentDepth))
+                    return false;
+            }
+            else if (parentDepth > 0 && !CargoCarrierOwnership.FitsInCrate(Database, item, parentDepth)) return false;
+
+            transition.ActorPos = actor.RealPos;
+            transition.PreviousOwner = source?.CargoCarrierOwnerPlayerId ?? Guid.Empty;
+            if (direct) transition.DirectOwner = sameStay ? transition.PreviousOwner : actor.PlayerId;
+            transition.LeavesPrivacy = transition.PreviousOwner != Guid.Empty &&
+                (direct ? transition.DirectOwner : targetCart?.CargoCarrierOwnerPlayerId ?? Guid.Empty) == Guid.Empty;
+            return true;
+        }
+
+        private void ApplyCartTransition(WorldClientSession producer, ItemRecord item, CartTransition transition)
+        {
+            item.CargoCarrierOwnerPlayerId = transition.DirectOwner;
+            if (transition.LeavesPrivacy)
+                MarkWithdrawnCartSubtreeForPeers(producer, transition.PreviousOwner, item.ItemId);
         }
 
         private bool IsOperatorDebugSession(WorldClientSession session)
@@ -680,7 +762,7 @@ namespace SailwindCoop.WorldServer
                 ConflictsNativeWaterFence((uint)sp.InstanceId, sp.Revision, sp.Health, sp.Details, leaderSess.SessionId)) return false;
             if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
                 (uint)sp.InstanceId, (uint)Math.Max(0, sp.CrateId)) ||
-                !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
+                !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId, out var targetCart, out int parentDepth)) return false;
             // The caller forwards accepted peer messages to other clients. In
             // particular a late joiner has no tombstone in its bootstrap, and a
             // snapshot's flags are not proof of an authorized server restore.
@@ -774,11 +856,6 @@ namespace SailwindCoop.WorldServer
                 if (HasSceneStorageParent(existing.SceneKey)) return false;
             }
 
-            // Bound freight advances this allocator only in the same WAL commit
-            // that creates the registered item, including on replay.
-            if (!freight && iid < 0x80000000u && iid >= Database.NextItemId)
-                Database.NextItemId = iid + 1u;
-
             ItemPlacementKind placement = ItemPlacementKind.WorldShore;
             Guid vesselId = Guid.Empty;
             uint parentItemId = 0u;
@@ -835,7 +912,6 @@ namespace SailwindCoop.WorldServer
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             uint previousItemRevision = rec.ItemRevision;
             int previousCarrier = CargoCarrierIndex(rec);
-            Guid previousCartOwner = rec.CargoCarrierOwnerPlayerId;
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
             string liveSceneKey = (placement != ItemPlacementKind.PlayerBelt &&
@@ -843,27 +919,27 @@ namespace SailwindCoop.WorldServer
                                    sp.CargoPort >= 0)
                 ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + sp.CargoPort)
                 : "";
-            Guid cartDepositor = leaderSess.PlayerId;
-            WorldClientSession cartDepositorSess = leaderSess;
-            if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
-                _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession cartAuthor))
+            bool publishAccess = false;
+            if (isNew)
             {
-                cartDepositor = cartAuthor.PlayerId;
-                cartDepositorSess = cartAuthor;
+                if (sp.StarterItem && boundVessel != null && HostCrewRecord.UsesCrewItemAccess(Database, boundVessel.OwnerCrewId))
+                    ItemAccessPolicyEngine.SetAccess(rec, ItemAccessMode.Crew, boundVessel.OwnerCrewId);
+                else if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
+                    ItemAccessPolicyEngine.SetAccess(rec, ItemAccessMode.Personal, boundVessel.OriginalOwnerPlayerId);
+                else if (freight || sp.Purchased || sp.MissionIndex >= 0)
+                {
+                    Guid buyer = leaderSess.PlayerId;
+                    if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
+                        _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession author))
+                        buyer = author.PlayerId;
+                    Economy.AssignPurchase(rec, buyer, sp.MissionIndex >= 0);
+                }
+                publishAccess = rec.AccessMode != ItemAccessMode.Public || sp.Purchased || sp.MissionIndex >= 0;
             }
+            if (!TryPrepareCartTransition(stateBubble, leaderSess, sp.AuthorRequester, holderSess, rec, sp.CargoPort,
+                sp.InventorySlot, targetCart, parentDepth, null, out var cart)) return false;
             if (!string.IsNullOrEmpty(liveSceneKey))
             {
-                if (previousCarrier >= 0)
-                {
-                    if (rec.CargoCarrierOwnerPlayerId != Guid.Empty && rec.CargoCarrierOwnerPlayerId != cartDepositor)
-                        return false;
-                }
-                else if (!sp.IsBaselineItem &&
-                    (!Database.Players.TryGetValue(cartDepositor, out var depPlayer) ||
-                     (!isNew && !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, depPlayer, rec))))
-                {
-                    return false;
-                }
                 placement = ItemPlacementKind.WorldShore;
                 vesselId = Guid.Empty;
                 parentItemId = 0u;
@@ -871,15 +947,9 @@ namespace SailwindCoop.WorldServer
                 slotKey = 0;
                 if (sp.Frame != CoordFrame.World || storedPos == Vector3.zero || !IsReasonablePos(storedPos))
                 {
-                    storedPos = cartDepositorSess.Routing.RealPos;
+                    storedPos = cart.ActorPos;
                     storedRot = Quaternion.identity;
                 }
-            }
-            else if (previousCarrier >= 0)
-            {
-                Guid withdrawer = holderSess?.PlayerId ?? cartDepositor;
-                if (!CargoCarrierOwnership.CanWithdraw(rec, withdrawer))
-                    return false;
             }
 
             if (placement == ItemPlacementKind.PlayerBelt)
@@ -899,34 +969,10 @@ namespace SailwindCoop.WorldServer
                  rec.Placement == ItemPlacementKind.Container))
                 RememberWithdrawalSupport(rec, holderSess, !isNew && previousCarrier < 0);
 
-            if (freight)
-            {
-                Economy.AssignPurchase(rec, leaderSess.PlayerId, true);
-            }
-            else if (isNew)
-            {
-                Database.Items[iid] = rec;
-                if (sp.StarterItem && boundVessel != null && HostCrewRecord.UsesCrewItemAccess(Database, boundVessel.OwnerCrewId))
-                {
-                    ItemAccessPolicyEngine.SetAccess(rec, ItemAccessMode.Crew, boundVessel.OwnerCrewId);
-                    PublishOwnership(rec);
-                }
-                else if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
-                {
-                    rec.AccessMode = ItemAccessMode.Personal;
-                    rec.OwnerPlayerId = boundVessel.OriginalOwnerPlayerId;
-                    PublishOwnership(rec);
-                }
-                else if (sp.Purchased || sp.MissionIndex >= 0)
-                {
-                    Guid buyer = leaderSess.PlayerId;
-                    if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
-                        _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession author))
-                        buyer = author.PlayerId;
-                    Economy.AssignPurchase(rec, buyer, sp.MissionIndex >= 0);
-                    PublishOwnership(rec);
-                }
-            }
+            // Freight advances the allocator only in the WAL commit that registers it.
+            if (!freight && iid < 0x80000000u && iid >= Database.NextItemId)
+                Database.NextItemId = iid + 1u;
+            if (!freight && isNew) Database.Items[iid] = rec;
 
             rec.PrefabIndex = sp.PrefabIndex;
             if (placement != ItemPlacementKind.PlayerBelt)
@@ -938,16 +984,13 @@ namespace SailwindCoop.WorldServer
                 rec.SlotKey = slotKey;
                 rec.SceneKey = liveSceneKey;
             }
-            if (!string.IsNullOrEmpty(liveSceneKey))
+            ApplyCartTransition(leaderSess, rec, cart);
+            if (publishAccess && !freight)
             {
-                if (isNew || previousCarrier < 0)
-                    rec.CargoCarrierOwnerPlayerId = cartDepositor;
-            }
-            else
-            {
-                rec.CargoCarrierOwnerPlayerId = Guid.Empty;
-                if (previousCarrier >= 0)
-                    MarkWithdrawnCartSubtreeForPeers(leaderSess, previousCartOwner, rec.ItemId);
+                var ownership = BuildOwnershipMessage(rec);
+                foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+                    if (CargoCarrierOwnership.IsVisibleTo(Database, rec, peer.PlayerId))
+                        SendItemMessageToPeer(peer, ownership, null);
             }
             rec.LocalPos = storedPos;
             rec.LocalRot = storedRot;
@@ -1140,7 +1183,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
             DeliveryMethod delivery, byte channel, long wallNowMs, out bool correctedWaterPlacement,
-            AtomicLeaderMissionProofWire.Stamp ownProof = default)
+            AtomicLeaderMissionProofWire.Stamp ownProof = default, CartActor? cartActorOverride = null)
         {
             correctedWaterPlacement = false;
             if (st == null || st.InstanceId <= 0 || !Database.AllowsPrefab(st.PrefabIndex) ||
@@ -1163,7 +1206,8 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             uint iid = unchecked((uint)st.InstanceId);
-            if (BlocksNativeLampPlacement(iid) || !CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
+            if (BlocksNativeLampPlacement(iid) ||
+                !CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId, out var targetCart, out int parentDepth)) return false;
             Database.Items.TryGetValue(iid, out ItemRecord rec);
             if (st.Details?.Hammock != null && !HammockSaveLedger.HasRoom(Database)) { EmitLog(HammockSaveLedger.CapacityError); return false; }
             bool orderedItemState = delivery == DeliveryMethod.ReliableOrdered && channel == PeerExt.InteractiveChannel;
@@ -1257,38 +1301,11 @@ namespace SailwindCoop.WorldServer
             }
 
             int previousCarrier = CargoCarrierIndex(rec);
-            Guid previousCartOwner = rec.CargoCarrierOwnerPlayerId;
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             uint previousItemRevision = rec.ItemRevision;
-            bool enteringOrStayingInCart = st.InventorySlot < 0 && holderSess == null && st.CrateId == 0 && st.CargoPort >= 0;
-            Guid cartActorId = leaderSess.PlayerId;
-            WorldClientSession cartActorSess = leaderSess;
-            if (st.Requester != 0 && st.Requester != leaderSess.NetId && stateBubble.MemberNetIds.Contains(st.Requester) &&
-                _sessionsByNetId.TryGetValue(st.Requester, out WorldClientSession cartReqSess))
-            {
-                cartActorId = cartReqSess.PlayerId;
-                cartActorSess = cartReqSess;
-            }
-            if (enteringOrStayingInCart)
-            {
-                if (previousCarrier < 0)
-                {
-                    if (!Database.Players.TryGetValue(cartActorId, out var depPlayer) ||
-                        !CargoCarrierOwnership.CanStore(Database, Economy.OwnershipPolicy, depPlayer, rec))
-                        return false;
-                }
-                else if (rec.CargoCarrierOwnerPlayerId != Guid.Empty && rec.CargoCarrierOwnerPlayerId != cartActorId)
-                {
-                    return false;
-                }
-            }
-            else if (previousCarrier >= 0)
-            {
-                Guid withdrawer = holderSess?.PlayerId ?? cartActorId;
-                if (!CargoCarrierOwnership.CanWithdraw(rec, withdrawer))
-                    return false;
-            }
+            if (!TryPrepareCartTransition(stateBubble, leaderSess, st.Requester, holderSess, rec, st.CargoPort,
+                st.InventorySlot, targetCart, parentDepth, cartActorOverride, out var cart)) return false;
             int releasedFireflies = KeepsakeFireflyReleaseAmount(stateBubble, leaderSess, holderSess, rec, st, orderedItemState && !preserveWater);
             if (st.InventorySlot >= 0)
             {
@@ -1402,7 +1419,7 @@ namespace SailwindCoop.WorldServer
             else
             {
                 Vector3 shorePos = st.CargoPort >= 0 && (st.Frame != CoordFrame.World || st.Pos == Vector3.zero || !IsReasonablePos(st.Pos))
-                    ? cartActorSess.Routing.RealPos
+                    ? cart.ActorPos
                     : st.Pos;
                 Quaternion shoreRot = st.CargoPort >= 0 && st.Frame != CoordFrame.World
                     ? Quaternion.identity
@@ -1421,17 +1438,7 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = shorePos;
                 rec.LastConfirmedRot = shoreRot;
             }
-            if (CargoCarrierIndex(rec) >= 0)
-            {
-                if (previousCarrier < 0)
-                    rec.CargoCarrierOwnerPlayerId = cartActorId;
-            }
-            else
-            {
-                rec.CargoCarrierOwnerPlayerId = Guid.Empty;
-                if (previousCarrier >= 0)
-                    MarkWithdrawnCartSubtreeForPeers(leaderSess, previousCartOwner, rec.ItemId);
-            }
+            ApplyCartTransition(leaderSess, rec, cart);
             if (preserveWaterOnBelt) FinishNativeWaterBeltMove(rec, st, holderSess, leaderSess, stateBubble, waterBelt);
             else if (preserveWater && waterBelt.AwaitingRoute) AdvanceWithdrawnWaterCut(rec, st, waterBelt);
             else if (orderedItemState) ObserveOrderedNativeWaterChange(rec);

@@ -15,30 +15,41 @@ namespace SailwindCoop.WorldServer
         private const int RowBytes = 4 + 16;
 
         internal static ItemRecord ResolveCartRoot(WorldDatabase db, ItemRecord item)
+            => ResolveCartRoot(db, item, out _);
+
+        // A missing root can mean either a valid public support or a broken chain.
+        // Mutations must distinguish the two. The bounded walk also rejects cycles.
+        internal static ItemRecord ResolveCartRoot(WorldDatabase db, ItemRecord item, out bool valid)
         {
-            if (item == null) return null;
-            if (WorldServerHost.CargoCarrierIndex(item) >= 0) return item;
-            if (db == null || item.ParentItemId == 0u) return null;
-            ItemRecord cur = item;
-            var visited = new HashSet<uint> { cur.ItemId };
-            for (int depth = 0; depth < 8 && cur.ParentItemId != 0u; depth++)
+            valid = false;
+            // Keep visibility for legacy rows up to eight links from their root,
+            // but only accept mutations within bootstrap's eight-record limit.
+            for (int depth = 0; depth <= 8 && item != null; depth++)
             {
-                if (!visited.Add(cur.ParentItemId)) return null;
-                if (!db.Items.TryGetValue(cur.ParentItemId, out ItemRecord parent) || parent == null) return null;
-                if (parent.Placement == ItemPlacementKind.Tombstone) return null;
-                cur = parent;
-                if (WorldServerHost.CargoCarrierIndex(cur) >= 0) return cur;
+                if (item.Placement == ItemPlacementKind.Tombstone) return null;
+                if (item.ParentItemId == 0)
+                {
+                    valid = depth < 8;
+                    return WorldServerHost.CargoCarrierIndex(item) >= 0 ? item : null;
+                }
+                if (db == null || !db.Items.TryGetValue(item.ParentItemId, out item)) return null;
             }
             return null;
         }
 
         internal static List<ItemRecord> CollectSubtreeParentFirst(WorldDatabase db, uint rootItemId)
         {
-            var result = new List<ItemRecord>();
             if (db == null || rootItemId == 0u ||
                 !db.Items.TryGetValue(rootItemId, out ItemRecord root) ||
                 root == null || root.Placement == ItemPlacementKind.Tombstone)
-                return result;
+                return new List<ItemRecord>();
+            return WalkSubtree(db, root, 9, out _);
+        }
+
+        private static List<ItemRecord> WalkSubtree(WorldDatabase db, ItemRecord root, int availableDepth, out bool fits)
+        {
+            fits = true;
+            var result = new List<ItemRecord>();
             // Index once. A single cart can hold a container with more than 64
             // descendants; the walk must describe the entire stored tree, not
             // a prefix that a caller might mistake for the complete contents.
@@ -59,12 +70,13 @@ namespace SailwindCoop.WorldServer
             {
                 var cur = queue.Dequeue();
                 result.Add(cur.Key);
-                // Match ResolveCartRoot's bounded ancestry and tolerate cycles.
-                if (cur.Value >= 8 || !byParent.TryGetValue(cur.Key.ItemId, out var children)) continue;
+                if (!byParent.TryGetValue(cur.Key.ItemId, out var children)) continue;
+                if (cur.Value + 1 >= availableDepth) { fits = false; continue; }
                 children.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
                 for (int i = 0; i < children.Count; i++)
                     if (seen.Add(children[i].ItemId))
                         queue.Enqueue(new KeyValuePair<ItemRecord, int>(children[i], cur.Value + 1));
+                    else fits = false;
             }
             return result;
         }
@@ -97,22 +109,22 @@ namespace SailwindCoop.WorldServer
             return root == null || CanWithdraw(root, actorPlayerId);
         }
 
-        internal static bool CanStore(WorldDatabase db, ItemOwnershipPolicy policy, PlayerRecord actor, ItemRecord item)
+        internal static bool FitsInCrate(WorldDatabase db, ItemRecord item, int parentDepth)
+        {
+            WalkSubtree(db, item, 8 - parentDepth, out bool fits);
+            return fits;
+        }
+
+        internal static bool CanStore(WorldDatabase db, ItemOwnershipPolicy policy, PlayerRecord actor, ItemRecord item,
+            int parentDepth = 0)
         {
             if (db == null || actor == null || item == null) return false;
-            if (policy == ItemOwnershipPolicy.Open) return true;
-            var pending = new Queue<ItemRecord>();
-            var seen = new HashSet<uint>();
-            pending.Enqueue(item);
-            while (pending.Count > 0)
-            {
-                ItemRecord next = pending.Dequeue();
-                if (!seen.Add(next.ItemId)) continue;
-                if (!ItemAccessPolicyEngine.CanUse(actor, next)) return false;
-                foreach (var child in db.Items.Values)
-                    if (child != null && child.ParentItemId == next.ItemId && child.Placement == ItemPlacementKind.Container)
-                        pending.Enqueue(child);
-            }
+            // The root may be an unregistered spawn candidate with its final access already assigned.
+            var subtree = WalkSubtree(db, item, 8 - parentDepth, out bool fits);
+            if (!fits) return false;
+            if (policy != ItemOwnershipPolicy.Open)
+                foreach (var node in subtree)
+                    if (!ItemAccessPolicyEngine.CanUse(actor, node)) return false;
             return true;
         }
 
