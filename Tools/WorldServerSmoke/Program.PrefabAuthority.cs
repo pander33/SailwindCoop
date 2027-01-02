@@ -199,9 +199,15 @@ internal static partial class Program
         var wire = new ModApiSmokeTransport();
         using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
         var db = host.Database;
+        var saved = TrashCrate(db, 63003, Vector3.zero, prefab: 43052);
+        var savedChild = TrashCrate(db, 63004, Vector3.zero, saved.ItemId);
         var id = IdentityCrypto.GenerateIdentity();
         AuthenticateModClient(host, wire, 61, id, "Empty", null, out bool rejected, RadioCaps());
         Assert(!rejected && !db.AllowsPrefab(43052), "empty offer does not authorize late spawns");
+        Assert(db.Items[63003].Placement != ItemPlacementKind.Tombstone &&
+            db.Items[63004].Placement != ItemPlacementKind.Tombstone &&
+            host.PrefabAuthority.Hidden.Contains(63003) && host.PrefabAuthority.Hidden.Contains(63004),
+            "an empty first inventory cannot quarantine potentially late saved items");
         void Offer(HelloExtMsg h, HelloExtAckMsg _) => h.ClientPrefabGroups = new[] { RadioGroup() };
         AuthenticateModClient(host, wire, 62, IdentityCrypto.GenerateIdentity(), "Other", null, out rejected, RadioCaps(),
             configureSignedHello: Offer);
@@ -209,6 +215,13 @@ internal static partial class Program
         host.OnPeerDisconnected(61, "recheck");
         AuthenticateModClient(host, wire, 63, id, "Ready", null, out rejected, RadioCaps(), configureSignedHello: Offer);
         Assert(!rejected && db.AllowsPrefab(43052), "fresh verified login fills a formerly empty group");
+        Assert(db.Items[63003].Placement != ItemPlacementKind.Tombstone &&
+            db.Items[63004].ParentItemId == 63003 && !host.PrefabAuthority.Hidden.Contains(63003),
+            "learned directory restores the original durable item tree");
+        host.OnPeerDisconnected(63, "compatible patch");
+        AuthenticateModClient(host, wire, 64, id, "Ready", null, out rejected,
+            new[] { new ModCapabilityEntry { Guid = RadioGuid, Version = "1.1" } }, configureSignedHello: Offer);
+        Assert(!rejected && db.AllowsPrefab(43052), "GUID-only compatible patch admission keeps the item mapping");
         var belt = TrashCrate(db, 63001, Vector3.zero, prefab: 43052);
         belt.Placement = ItemPlacementKind.PlayerBelt;
         belt.HolderPlayerId = id.PlayerId;
@@ -218,14 +231,104 @@ internal static partial class Program
         cfg.OrphanedPrefabPolicy = "Warn";
         wire.Sent.Clear();
         host.ExecuteAdminCommand("reload-config");
-        var removed = wire.Sent.Where(s => s.SessionId == 63).Select(s => s.Msg).OfType<DespawnObjectMsg>().Select(s => s.InstanceId);
+        var removed = wire.Sent.Where(s => s.SessionId == 64).Select(s => s.Msg).OfType<DespawnObjectMsg>().Select(s => s.InstanceId);
         Assert(removed.Contains(63001) && removed.Contains(63002) && !db.AllowsPrefab(43052), "Warn retires live replicas");
         var view = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(id.PlayerId, 0));
         Assert(view.Player.BeltItemIds[1] == 0 && db.Players[id.PlayerId].BeltItemIds[1] == belt.ItemId &&
             !view.Items.Any(i => i.ItemId == child.ItemId), "Warn protects the joiner's belt without destroying the stored one");
-        host.OnPeerDisconnected(63, "done");
-        AuthenticateModClient(host, wire, 64, IdentityCrypto.GenerateIdentity(), "Clean", null, out rejected);
+        host.OnPeerDisconnected(64, "done");
+        AuthenticateModClient(host, wire, 65, IdentityCrypto.GenerateIdentity(), "Clean", null, out rejected);
         Assert(!rejected, "clean peer joins after live removal");
+    }
+
+    private static void TestPrefabLateRecovery(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "prefab-late-recovery", ShareMods = false,
+            RequiredModGuids = new List<string> { RadioGuid } };
+        string dir = Path.Combine(root, cfg.WorldId);
+        using (var seed = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            TrashCrate(seed.Database, 64001, Vector3.zero, prefab: 43052);
+            TrashCrate(seed.Database, 64002, Vector3.zero, 64001);
+        }
+        var id = IdentityCrypto.GenerateIdentity();
+        var wire = new ModApiSmokeTransport();
+        using (var early = new WorldServerHost(dir, wire, cfg))
+        {
+            AuthenticateModClient(early, wire, 71, id, "Empty", null, out bool rejected, RadioCaps());
+            Assert(!rejected && early.PrefabAuthority.Hidden.Contains(64001) &&
+                early.Database.Items[64002].ParentItemId == 64001 && TrashEntries(early).Count == 0,
+                "empty registration hides the saved tree without quarantining it");
+        }
+        wire = new ModApiSmokeTransport();
+        using (var reopened = new WorldServerHost(dir, wire, cfg))
+        {
+            Assert(reopened.PrefabAuthority.Hidden.Contains(64001) && TrashEntries(reopened).Count == 0,
+                "cold reopen preserves unresolved empty catalog and durable tree");
+            AuthenticateModClient(reopened, wire, 72, id, "Ready", null, out bool rejected,
+                new[] { new ModCapabilityEntry { Guid = RadioGuid, Version = "1.1" } },
+                configureSignedHello: (h,a) => h.ClientPrefabGroups = new[] { RadioGroup() });
+            Assert(!rejected && reopened.Database.AllowsPrefab(43052) && !reopened.PrefabAuthority.Hidden.Contains(64001) &&
+                reopened.Database.Items[64002].ParentItemId == 64001, "catalog recovers original IDs after reconnect");
+        }
+        using (var reopened = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+        {
+            var next = new HelloExtMsg { Capabilities = RadioCaps(), ClientPrefabGroups = new[] { RadioGroup() } };
+            Assert(reopened.PrefabAuthority.Evaluate(next, null) == null && reopened.Database.AllowsPrefab(43052),
+                "GUID-only compatible prior patch is admitted after cold reopen");
+            next.ClientPrefabGroups = new[] { RadioGroup(digest: 794) };
+            Assert(reopened.PrefabAuthority.Evaluate(next, null)?.Contains("mismatch") == true,
+                "changed catalog still refuses");
+        }
+    }
+
+    private static void TestQualifiedApiPrefabVersion(string root)
+    {
+        const string apiVersion = "2.1", pluginVersion = "2.1.0";
+        const uint fingerprint = 0x9a8b7c6du;
+        string map = NativeContentAdmission.ImportedMapSpec(RadioGuid, fingerprint, apiVersion);
+        string plugin = RadioGuid + "@" + pluginVersion;
+        var registration = MakeModRec(RadioGuid, ModRequirementPolicy.ClientOptional, prefabFp: fingerprint, version: apiVersion);
+        registration.Flags |= NativeContentAdmission.ExactLegacyMap;
+        var caps = new[] { new ModCapabilityEntry { Guid = RadioGuid, Version = pluginVersion } };
+        int n = 0;
+        // The native API mapping and the ordinary plugin requirement may
+        // coexist, independently of config ordering.
+        foreach (var requirements in new[] { new[] { map }, new[] { map, plugin }, new[] { plugin, map } })
+        {
+            var cfg = new ServerConfig { WorldId = "prefab-qualified-version-" + n++, ShareMods = false,
+                RequiredModGuids = new List<string>(requirements) };
+            string dir = Path.Combine(root, cfg.WorldId);
+            var wire = new ModApiSmokeTransport();
+            var identity = IdentityCrypto.GenerateIdentity();
+            void Offer(HelloExtMsg h, HelloExtAckMsg a) => h.ClientPrefabGroups = new[] { RadioGroup() };
+            using (var host = new WorldServerHost(dir, wire, cfg))
+            {
+                AuthenticateModClient(host, wire, 81, identity, "Registered Radio", new[] { registration }, out bool rejected, caps,
+                    configureSignedHello: Offer);
+                Assert(!rejected && host.Database.AllowsPrefab(43052) && host.PrefabAuthority.IsCatalogComplete,
+                    "same validated native API map and installed DLL must admit despite distinct version strings");
+            }
+            wire = new ModApiSmokeTransport();
+            using (var reopened = new WorldServerHost(dir, wire, cfg))
+            {
+                Assert(reopened.PrefabAuthority.IsCatalogComplete && reopened.Database.AllowsPrefab(43052),
+                    "cold reopen preserves the API-qualified catalog version");
+                var olderApi = registration.Clone(); olderApi.ModVersion = "2.0";
+                AuthenticateModClient(reopened, wire, 82, identity, "Older Radio", new[] { olderApi }, out bool rejected, caps,
+                    configureSignedHello: Offer);
+                Assert(rejected, "different registered API version must remain incompatible");
+                if (requirements.Length > 1)
+                {
+                    AuthenticateModClient(reopened, wire, 83, identity, "Different Plugin", new[] { registration }, out rejected,
+                        new[] { new ModCapabilityEntry { Guid = RadioGuid, Version = "2.0.0" } }, configureSignedHello: Offer);
+                    Assert(rejected, "explicit ordinary plugin version must remain enforced alongside the API map");
+                }
+                AuthenticateModClient(reopened, wire, 84, identity, "Registered Radio", new[] { registration }, out rejected, caps,
+                    configureSignedHello: Offer);
+                Assert(!rejected && reopened.Database.AllowsPrefab(43052), "same map and DLL rejoin after restart");
+            }
+        }
     }
 
     private static void TestPrefabReload(string root)

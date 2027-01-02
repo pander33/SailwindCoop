@@ -35,6 +35,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, string> _contentOwners = new Dictionary<int, string>();
         private readonly HashSet<string> _contentMods = new HashSet<string>(Guids);
         private readonly HashSet<string> _sharedOnly = new HashSet<string>(Guids);
+        private readonly Dictionary<string, string> _qualifiedNativeRequirements = new Dictionary<string, string>(Guids);
         private readonly HashSet<int> _overrideSlots = new HashSet<int>();
         private readonly bool _embedded, _pinFirst;
         internal HashSet<uint> Hidden = new HashSet<uint>();
@@ -51,6 +52,11 @@ namespace SailwindCoop.WorldServer
                 caps.Any(c => FirstPinOwner(c, registrations))));
         internal IEnumerable<int> ExtraSlots => _allowed;
         internal bool IsCatalogComplete => _embedded || (!_pinFirst && _required.Keys.All(_known.ContainsKey));
+        // A missing group on an otherwise admitted plugin is not proof that its
+        // directory is permanently empty. Keep unknown durable items hidden, not
+        // in trash, until all expected catalogs are conclusively populated.
+        internal bool HasUnresolvedEmptyGroup => !_embedded &&
+            _known.Values.Any(snapshot => snapshot.Slots.Length == 0);
         internal bool IsAllowed(int slot) => VanillaItemCatalog.Items.ContainsKey(slot) || _allowed.Contains(slot);
         internal bool Unknown(ItemRecord item) => IsCatalogComplete && item.Placement != ItemPlacementKind.Tombstone &&
             !IsAllowed(item.PrefabIndex);
@@ -97,12 +103,22 @@ namespace SailwindCoop.WorldServer
             {
                 if (string.IsNullOrWhiteSpace(spec)) continue;
                 ServerModCompatCoordinator.ParseRequiredSpec(spec, out string guid, out string version);
-                if (NativeContentAdmission.ReadMapQualifier(version, out _, out string registered)) version = registered;
+                if (NativeContentAdmission.ReadMapQualifier(version, out uint map, out string registered))
+                {
+                    if (map != 0) _qualifiedNativeRequirements[guid] = registered;
+                    version = registered;
+                }
                 Require(guid, version);
             }
             if (compat != null)
                 foreach (var api in compat.PersistentPrefabPins())
                     Require(api.ModGuid, _required.ContainsKey(api.ModGuid) ? null : api.ModVersion);
+
+            // A qualified map speaks the registered API version, not the
+            // plugin DLL version. Keep it independent of config ordering and
+            // inventory pins; ordinary GUID@version is evaluated separately.
+            foreach (var pair in _qualifiedNativeRequirements)
+                if (_required.ContainsKey(pair.Key)) _required[pair.Key] = pair.Value;
 
             void AddManagedSlots()
             {
@@ -150,6 +166,22 @@ namespace SailwindCoop.WorldServer
             foreach (var id in snapshot.Slots) _allowed.Add(id);
         }
 
+        // A newly exported pack has a trusted live directory and exact owner
+        // requirements, not a network proposal. Save the mapping in generation one.
+        internal void SeedVerifiedPackCatalog(ClientPrefabGroup[] groups)
+        {
+            foreach (var group in groups)
+            {
+                // ModRegistrationSpec permits an empty API version; it is still an
+                // exact requirement when qualified by a nonzero native map.
+                if (!_required.TryGetValue(group.OwnerGuid, out string version) ||
+                    (string.IsNullOrEmpty(version) && !_qualifiedNativeRequirements.ContainsKey(group.OwnerGuid)) ||
+                    _known.ContainsKey(group.OwnerGuid))
+                    throw new InvalidDataException("Missing verified owner requirement for exported item catalog " + group.OwnerGuid);
+                Add(group.OwnerGuid, version, group);
+            }
+        }
+
         private void Read(byte[] bytes)
         {
             using var reader = new BinaryReader(new MemoryStream(bytes, false));
@@ -195,8 +227,9 @@ namespace SailwindCoop.WorldServer
             {
                 if (string.IsNullOrWhiteSpace(cap?.Guid)) continue;
                 string guid = cap.Guid.Trim();
-                versions[guid] = cap.Version ?? "";
-                if (!expected.ContainsKey(guid) && FirstPinOwner(cap, hello.ClientModApis)) expected[guid] = versions[guid];
+                string pluginVersion = cap.Version ?? "";
+                if (!_qualifiedNativeRequirements.ContainsKey(guid)) versions[guid] = pluginVersion;
+                if (!expected.ContainsKey(guid) && FirstPinOwner(cap, hello.ClientModApis)) expected[guid] = pluginVersion;
             }
 
             var reported = new Dictionary<string, ClientPrefabGroup>(Guids);
@@ -253,8 +286,10 @@ namespace SailwindCoop.WorldServer
                 if (_known.TryGetValue(guid, out var known) &&
                     !(learnLate && !_embedded && group != null && known.Slots.Length == 0))
                 {
-                    if (!known.Matches(group) || (version != null && known.Version.Length > 0 &&
-                        known.Slots.Length > 0 && !Guids.Equals(known.Version, version)))
+                    // The configured/pinned version above and the Mod API's compatibility
+                    // contract are authoritative. A GUID-only requirement may admit a
+                    // compatible patch, but never a changed catalog or asset mapping.
+                    if (!known.Matches(group))
                         return "Item prefab mismatch for " + guid + " (version, configuration or asset pack differs from the server world).";
                 }
                 else

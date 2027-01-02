@@ -437,6 +437,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
+| `OrphanedPrefabPolicy` | string | `Trash` | Quarantines saved items from unavailable prefab catalogs for admin recovery. `Warn` retains their durable rows without projecting them. If a required catalog reports no slots, registration may still be pending: unknown item trees are kept hidden rather than moved to trash until the catalogs can establish their availability. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
 | `AutoRequireSharedClientMods` | bool | `false` | When `true`, a joining client must have every mod from the shared client mod catalog that affects the shared world, in the same version. Local-only mods are not required. |
 | `EnforceSimulationConfigs` | bool | `false` | When `true`, a client whose shared-world mod settings differ from the files in `ClientConfigsDirectory` cannot join. When `false`, the player only sees a warning. |

@@ -174,6 +174,12 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        // Protocol 163 has already checked the complete live prefab inventory at
+        // admission. The bounded spawn hint is not the complete mod catalog.
+        internal static bool IsKnownAdmittedWorldPrefab(SpawnOptionsMsg options, int prefabIndex, bool inAdmittedDirectory) =>
+            IsKnownWorldPrefab(options, prefabIndex) ||
+            (inAdmittedDirectory && (!KemyNavigationWire.IsPrefab(prefabIndex) || ModApi.ModApiRuntime.HasNegotiatedKemyBelt()));
+
         public static LegacyGuestReadResult ReadDefault(
             Func<int, bool> isKnownWorldPrefab = null,
             Func<int, string> resolveItemName = null)

@@ -343,6 +343,89 @@ internal static partial class Program
                    (ulong)db.GetField("WorldEpoch").GetValue(firstState) == 1UL &&
                    (ulong)db.GetField("WorldEpoch").GetValue(secondState) == 1UL,
                 "Distinct packages must have distinct world IDs and their own initial epoch");
+            // Exercise the same export converter used by F8 with the approved live
+            // inventory handoff. A real custom slot must survive generation one.
+            var groupType = plugin.GetType("SailwindCoop.Net.ClientPrefabGroup", true);
+            var capabilityType = plugin.GetType("SailwindCoop.Net.ModCapabilityEntry", true);
+            object modGroup = Activator.CreateInstance(groupType), modCapability = Activator.CreateInstance(capabilityType);
+            groupType.GetField("OwnerGuid").SetValue(modGroup, "example.worldpack.radio");
+            groupType.GetField("OwnerName").SetValue(modGroup, "Radio");
+            groupType.GetField("SampleItemName").SetValue(modGroup, "Radio");
+            groupType.GetField("CatalogDigest").SetValue(modGroup, 123UL);
+            groupType.GetField("PrefabIndices").SetValue(modGroup, new ushort[] { 43052 });
+            capabilityType.GetField("Guid").SetValue(modCapability, "example.worldpack.radio");
+            capabilityType.GetField("Version").SetValue(modCapability, "1.0");
+            var liveGroups = Array.CreateInstance(groupType, 1);
+            liveGroups.SetValue(modGroup, 0);
+            var liveCaps = Array.CreateInstance(capabilityType, 1);
+            liveCaps.SetValue(modCapability, 0);
+            prefab.GetField("prefabIndex").SetValue(item, 43052);
+            byte[] moddedBytes = Bytes(source);
+            prefab.GetField("prefabIndex").SetValue(item, 5);
+            var publishLive = pack.GetMethod("PublishVerifiedLiveWorldPack", BindingFlags.Static | BindingFlags.NonPublic);
+            string moddedDestination = Path.Combine(tempRoot, "ApprovedModdedPack");
+            string moddedPack = (string)publishLive.Invoke(null, new object[] { moddedBytes, moddedDestination, "Modded Export",
+                (Func<bool>)(() => true), liveGroups, liveCaps, Array.Empty<string>() });
+            var moddedState = ReadPack(moddedPack);
+            var moddedItems = (System.Collections.IDictionary)db.GetField("Items").GetValue(moddedState);
+            var preserved = moddedItems[721u];
+            Assert(preserved != null && (int)preserved.GetType().GetField("PrefabIndex").GetValue(preserved) == 43052 &&
+                File.ReadAllText(Path.Combine(moddedPack, "server.config.json")).Contains("example.worldpack.radio@1.0") &&
+                ((System.Collections.IDictionary)db.GetField("Sidecars").GetValue(moddedState)).Contains("world:allowed_prefabs:v1"),
+                "modded F8 export must keep the original item and the approved mapping");
+            string absentDestination = Path.Combine(tempRoot, "MissingModdedPack");
+            bool missingOwnerRejected = false;
+            try
+            {
+                publishLive.Invoke(null, new object[] { moddedBytes, absentDestination, "Missing Owner",
+                    (Func<bool>)(() => true), liveGroups, Array.CreateInstance(capabilityType, 0), Array.Empty<string>() });
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { missingOwnerRejected = true; }
+            Assert(missingOwnerRejected && !Directory.Exists(absentDestination), "missing owner must refuse before publishing");
+            // Mods may register native item maps under a different GUID than
+            // their loaded BepInEx component. Preserve the proven API identity.
+            const string apiOwner = "example.worldpack.radio.api";
+            const string pluginOwner = "example.worldpack.radio.plugin";
+            const string mapSpec = apiOwner + "@native-map-v1:0000cafe:2.1";
+            groupType.GetField("OwnerGuid").SetValue(modGroup, apiOwner);
+            capabilityType.GetField("Guid").SetValue(modCapability, pluginOwner);
+            string qualifiedDestination = Path.Combine(tempRoot, "QualifiedNativePack");
+            var qualifiedPack = (string)publishLive.Invoke(null, new object[] { moddedBytes, qualifiedDestination, "Native Map",
+                (Func<bool>)(() => true), liveGroups, liveCaps, new[] { mapSpec } });
+            var qualifiedState = ReadPack(qualifiedPack);
+            string qualifiedConfig = Path.Combine(qualifiedPack, "server.config.json");
+            var config = plugin.GetType("SailwindCoop.WorldServer.ServerConfig", true);
+            var configArgs = new object[] { qualifiedConfig, null, null };
+            Assert((bool)config.GetMethod("TryLoadReadOnlyFromFile", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, configArgs), "qualified exported configuration reopens");
+            var requirements = (List<string>)config.GetField("RequiredModGuids").GetValue(configArgs[1]);
+            Assert(requirements.Contains(mapSpec) && !requirements.Any(r => r.StartsWith(pluginOwner + "@", StringComparison.Ordinal)),
+                "native-map requirement must retain API GUID, fingerprint and registered version");
+            var qualifiedItems = (System.Collections.IDictionary)db.GetField("Items").GetValue(qualifiedState);
+            var qualifiedItem = qualifiedItems[721u];
+            var authorityType = plugin.GetType("SailwindCoop.WorldServer.WorldPrefabAuthority", true);
+            const BindingFlags authorityMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var authority = Activator.CreateInstance(authorityType, authorityMembers, null,
+                new object[] { qualifiedState, configArgs[1], null, null, null, null }, null);
+            Assert(qualifiedItem != null && (int)qualifiedItem.GetType().GetField("PrefabIndex").GetValue(qualifiedItem) == 43052 &&
+                (bool)authorityType.GetProperty("IsCatalogComplete", authorityMembers).GetValue(authority) &&
+                (bool)authorityType.GetMethod("IsAllowed", authorityMembers).Invoke(authority, new object[] { 43052 }),
+                "cold catalog reopen retains the modded item and its proven mapping");
+            // ModRegistrationSpec permits an empty version. The nonzero native
+            // fingerprint remains the exact proof for a versionless API owner.
+            string versionlessMapSpec = apiOwner + "@native-map-v1:0000cafe:";
+            string versionlessPack = (string)publishLive.Invoke(null, new object[] { moddedBytes, Path.Combine(tempRoot, "VersionlessNativePack"),
+                "Versionless Map", (Func<bool>)(() => true), liveGroups, liveCaps, new[] { versionlessMapSpec } });
+            var versionlessState = ReadPack(versionlessPack);
+            configArgs = new object[] { Path.Combine(versionlessPack, "server.config.json"), null, null };
+            Assert((bool)config.GetMethod("TryLoadReadOnlyFromFile", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, configArgs) && ((List<string>)config.GetField("RequiredModGuids").GetValue(configArgs[1])).Contains(versionlessMapSpec),
+                "optional API version is kept exactly in the qualified requirement");
+            var versionlessAuthority = Activator.CreateInstance(authorityType, authorityMembers, null,
+                new object[] { versionlessState, configArgs[1], null, null, null, null }, null);
+            Assert((bool)authorityType.GetProperty("IsCatalogComplete", authorityMembers).GetValue(versionlessAuthority) &&
+                (bool)authorityType.GetMethod("IsAllowed", authorityMembers).Invoke(versionlessAuthority, new object[] { 43052 }),
+                "cold catalog reopen still proves a versionless API native mapping");
             string racedDestination = Path.Combine(tempRoot, "GuardedWorldServerPack");
             int promotionChecks = 0;
             bool approveFirstThenRefuseRetry()

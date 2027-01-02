@@ -117,7 +117,7 @@ internal static partial class Program
             catch(InvalidDataException) { }
         });
 
-        Test("Save compatibility C18: overflow refuses a legacy spawn before the one-shot ledger; a fresh spawn still joins", () =>
+        Test("Save compatibility C18: large catalog permits valid legacy and fresh spawns but rejects an unknown belt before the one-shot ledger", () =>
         {
             string dir=Path.Combine(root,"save-overflow-commit"); Directory.CreateDirectory(dir);
             File.WriteAllText(Path.Combine(dir,ItemCatalogService.OverrideFileName),
@@ -125,16 +125,38 @@ internal static partial class Program
             var t=new ModApiSmokeTransport();
             using var host=new WorldServerHost(dir,t,new ServerConfig{WorldId="overflow-commit",Port=0,UseRealStarterWorld=false,ShareMods=false,AllowOldCharacters=true});
             var old=IdentityCrypto.GenerateIdentity();
+            var legacy=SampleLegacyPayload(seed:61,emptyBelt:true);
             AuthenticateModClient(host,t,611,old,"OverflowGuest",Array.Empty<ModRegistrationRecord>(),out var handshakeRejected,
                 configureSignedHello:(h,_)=>h.SupportsInteractiveSpawn=true, finishScopedBootstrap:()=>
             {
                 var offer=t.Sent.Where(x=>x.SessionId==611).Select(x=>x.Msg).OfType<SpawnOptionsMsg>().Single();
-                Assert(offer.AllowOldCharacters && offer.ExtraKnownPrefabs.Length==0, "no misleading partial offer");
-                SendModWireMsg(host,611,new SpawnSelectMsg{OptionId=1,Region=0,LegacyCharacter=SampleLegacyPayload(seed:61,emptyBelt:true)});
+                // Protocol 163 uses a bounded hint and the admitted local catalog.
+                // Overflow alone must not reject an otherwise valid old character.
+                Assert(offer.AllowOldCharacters && offer.ExtraKnownPrefabs.SequenceEqual(Enumerable.Range(6000,256)),
+                    "large catalog supplies a bounded sorted hint");
+                // A genuinely absent item still rejects the entire import, not
+                // just that belt slot, leaving the one-shot ledger untouched.
+                var initial=host.Database.Players[old.PlayerId];
+                uint nextItem=host.Database.NextItemId;
+                legacy.BeltItems=new[] {
+                    new LegacyBeltItemDto{Slot=0,PrefabIndex=80,Health=1f,Amount=1f,IsSold=true,ExtraValues=new float[5]},
+                    new LegacyBeltItemDto{Slot=2,PrefabIndex=6257,Health=1f,Amount=1f,IsSold=true,ExtraValues=new float[5]}
+                };
+                SendModWireMsg(host,611,new SpawnSelectMsg{OptionId=1,Region=0,LegacyCharacter=legacy});
+                Assert(!initial.HasCompletedInitialSpawn && !LegacyCharacterImport.HasImported(host.Database,old.PlayerId) &&
+                    initial.BeltItemIds.All(id=>id==0) && host.Database.NextItemId==nextItem &&
+                    !host.Database.Items.Values.Any(i=>i.PrefabIndex==6257),
+                    "unknown item refuses atomically without consuming the old-character import");
+                // Retry the same profile with an ordinary empty belt and no new
+                // import marker. It must now succeed despite the 257-item list.
+                legacy.BeltItems=Array.Empty<LegacyBeltItemDto>();
+                SendModWireMsg(host,611,new SpawnSelectMsg{OptionId=1,Region=0,LegacyCharacter=legacy});
             });
-            Assert(!handshakeRejected && t.Disconnects.Any(x=>x.SessionId==611 && x.Detail.Contains("256")) &&
-                !LegacyCharacterImport.HasImported(host.Database,old.PlayerId) &&
-                !host.Database.Players[old.PlayerId].HasCompletedInitialSpawn, "overflow must be retryable without any character mutation");
+            Assert(!handshakeRejected && !t.Disconnects.Any(x=>x.SessionId==611) &&
+                LegacyCharacterImport.HasImported(host.Database,old.PlayerId) &&
+                host.Database.Players[old.PlayerId].HasCompletedInitialSpawn &&
+                host.Database.Players[old.PlayerId].Currencies.SequenceEqual(legacy.Currencies),
+                "valid old character may retry and commit exactly once despite catalog size");
             var fresh=IdentityCrypto.GenerateIdentity();
             AuthenticateModClient(host,t,612,fresh,"FreshGuest",Array.Empty<ModRegistrationRecord>(),out handshakeRejected,
                 configureSignedHello:(h,_)=>h.SupportsInteractiveSpawn=true,finishScopedBootstrap:()=>
@@ -377,7 +399,7 @@ internal static partial class Program
                 }
                 var list=Read();
                 if(size==256) Assert(list!=null && list.Length==256 && list.Contains(24640),"256 exact entries, including high IDs");
-                else Assert(list==null,"the 257th registered ID must produce explicit overflow, never a partial offer");
+                else Assert(list!=null && list.Length<=256,"large catalog keeps the bounded offer; verified client inventory supplies the remaining item IDs");
             });
         }
     }

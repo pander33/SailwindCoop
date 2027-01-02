@@ -28,6 +28,10 @@ internal static partial class Program
             try
             {
                 Negotiate(0); Assert(!Known(830),"ID alone must not authorize old data");
+                var admitted = check.DeclaringType.GetMethod("IsKnownAdmittedWorldPrefab", all);
+                bool CandidateKnown(int id, bool offered) => (bool)admitted.Invoke(null,new object[]{options,id,offered});
+                Assert(CandidateKnown(45256,true) && !CandidateKnown(45256,false) && !CandidateKnown(830,true),
+                    "the admitted directory supplies high IDs omitted from the bounded hint; exact Kemy negotiation still applies");
                 Negotiate(0x40100u); Assert(Known(830) && Known(831) && Known(832),"same catalog on both sides");
                 Negotiate(0x40300u); Assert(!Known(831),"inactive status must override an otherwise valid row");
             }

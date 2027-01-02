@@ -39,7 +39,7 @@ internal static partial class Program
             int Before(string name) => export.FindIndex(i => i.Operand is MethodReference call && call.Name == name);
             int afterRead = export.FindLastIndex(i =>
                 i.Operand is MethodReference call && call.Name == "MatchesSoloFileSelection");
-            int open = Before("OpenPinnedWorldRead"), publish = Before("PublishNewWorldPack");
+            int open = Before("OpenPinnedWorldRead"), publish = Before("PublishLiveWorldPack");
             Assert(Before("MatchesSoloFileSelection") >= 0 && Before("MatchesSoloFileSelection") < open &&
                 open < afterRead && afterRead < publish && Before("ReadHostSaveBytes") < 0 &&
                 Calls(Method("SavePatches", "OpenPinnedWorldRead"), "SavePatches", "ResolveSlotSavePath"),

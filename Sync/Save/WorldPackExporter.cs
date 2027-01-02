@@ -23,7 +23,69 @@ namespace SailwindCoop.Sync
             Guid ownerPlayerId = default(Guid))
             => ExportSaveToWorldDirectoryAtEpoch(sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, 1UL);
 
-        internal static string PublishNewWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish)
+        internal static string PublishNewWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish) =>
+            PublishNewWorldPackCore(sourceSaveBytes, preferredDestination, worldName, canPublish, null, null);
+
+        internal static string PublishLiveWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish)
+        {
+            var groups = ClientPrefabScanner.Scan();
+            var capabilities = DedicatedModCapabilities.CollectLocalCapabilities(null);
+            var source = ReadTrustedLocalSave(sourceSaveBytes);
+            var savedIds = (source.savedPrefabs ?? new List<SavePrefabData>()).Where(row => row != null).Select(row => row.prefabIndex).ToArray();
+            string[] legacy = ModApi.ModApiRuntime.ImportedLegacyRequirements(savedIds, requireLive: true);
+            return PublishVerifiedLiveWorldPack(sourceSaveBytes, preferredDestination, worldName, canPublish, groups, capabilities, legacy);
+        }
+
+        // Separate the verified live inventory handoff from the ordinary offline converter.
+        // Only owners of actual serialized item IDs become requirements of the pack.
+        internal static string PublishVerifiedLiveWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish,
+            ClientPrefabGroup[] groups, ModCapabilityEntry[] capabilities, string[] legacyRequirements)
+        {
+            var source = ReadTrustedLocalSave(sourceSaveBytes);
+            RequireImportPrefabs(source, groups, null);
+            PrefabInventoryWire.Write(new LiteNetLib.Utils.NetDataWriter(), groups);
+            var needed = new HashSet<int>((source.savedPrefabs ?? new List<SavePrefabData>()).Where(row => row != null)
+                .Select(row => row.prefabIndex).Where(id => !VanillaItemCatalog.Items.ContainsKey(id)));
+            var owners = new List<string>();
+            // ImportedLegacyRequirements(requireLive: true) proved the exact
+            // registered maps from the same saved IDs and live directory. Their
+            // API owner GUID can differ from the loaded BepInEx plugin GUID.
+            var maps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string spec in legacyRequirements ?? Array.Empty<string>())
+            {
+                if (string.IsNullOrWhiteSpace(spec))
+                    throw new InvalidDataException("Missing native item catalog requirement.");
+                ServerModCompatCoordinator.ParseRequiredSpec(spec, out string guid, out string version);
+                if (!ModIdHasher.IsValidModGuid(guid) || !NativeContentAdmission.ReadMapQualifier(version, out uint map, out _) ||
+                    map == 0 || maps.ContainsKey(guid))
+                    throw new InvalidDataException("Invalid native item catalog requirement for " + guid + ".");
+                maps.Add(guid, spec);
+            }
+            foreach (var group in groups.Where(group => group.PrefabIndices.Any(id => needed.Contains(id))))
+            {
+                if (group.OwnerGuid.Length != 0 && !ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(group.OwnerGuid) &&
+                    maps.TryGetValue(group.OwnerGuid, out string qualified))
+                {
+                    owners.Add(qualified);
+                    maps.Remove(group.OwnerGuid);
+                    continue;
+                }
+                var plugin = Array.Find(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                    cap => cap != null && string.Equals(cap.Guid, group.OwnerGuid, StringComparison.OrdinalIgnoreCase));
+                if (group.OwnerGuid.Length == 0 || plugin == null || string.IsNullOrWhiteSpace(plugin.Version) ||
+                    ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(group.OwnerGuid))
+                    throw new InvalidDataException("Cannot identify the installed item mod for prefab #" +
+                        group.PrefabIndices.First(id => needed.Contains(id)) + ". Restore its item catalog before exporting.");
+                owners.Add(plugin.Guid + "@" + plugin.Version);
+            }
+            if (maps.Count != 0)
+                throw new InvalidDataException("The saved native item map does not match the live item catalog. Reload the exact item mods before exporting.");
+            var usedGroups = groups.Where(group => group.PrefabIndices.Any(id => needed.Contains(id))).ToArray();
+            return PublishNewWorldPackCore(sourceSaveBytes, preferredDestination, worldName, canPublish, usedGroups, owners.ToArray());
+        }
+
+        private static string PublishNewWorldPackCore(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish,
+            ClientPrefabGroup[] hostPrefabs, string[] packRequirements)
         {
             if (canPublish == null) throw new ArgumentNullException(nameof(canPublish));
             if (string.IsNullOrWhiteSpace(preferredDestination))
@@ -42,7 +104,8 @@ namespace SailwindCoop.Sync
             // and epoch one are correct for each independently distributable world.
             SaveContainer trustedLocal = ReadTrustedLocalSave(sourceSaveBytes);
             GenerationManifest written = ExportSaveContainerToWorldDirectoryAtEpoch(
-                trustedLocal, sourceSaveBytes, stage, worldName, Guid.Empty, 1UL, privateOwnerTransfer: true);
+                trustedLocal, sourceSaveBytes, stage, worldName, Guid.Empty, 1UL, privateOwnerTransfer: true,
+                hostPrefabs: hostPrefabs, packRequirements: packRequirements);
             string configPath = Path.Combine(stage, "server.config.json");
             if (!CheckpointWriter.TryLoadLatestValidReadOnly(stage, out WorldDatabase state, out _, out GenerationManifest read) ||
                 read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
@@ -167,7 +230,7 @@ namespace SailwindCoop.Sync
 
         internal static GenerationManifest ExportSaveContainerToWorldDirectoryAtEpoch(
             SaveContainer source, byte[] rawSourceBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch,
-            bool privateOwnerTransfer = false, ClientPrefabGroup[] hostPrefabs = null)
+            bool privateOwnerTransfer = false, ClientPrefabGroup[] hostPrefabs = null, string[] packRequirements = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (string.IsNullOrWhiteSpace(targetWorldDir))
@@ -192,8 +255,16 @@ namespace SailwindCoop.Sync
                 fleet, privateOwnerTransfer, Guid.Empty, out byte[] neutralTemplate, () =>
                 {
                     if (!string.IsNullOrWhiteSpace(worldName)) cfg.WorldName = worldName.Trim();
+                    if (packRequirements != null) cfg.RequiredModGuids.AddRange(packRequirements);
                     cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
                 });
+
+            if (packRequirements != null && hostPrefabs.Length != 0)
+            {
+                var authority = new WorldPrefabAuthority(db, cfg, ItemCatalogService.Default, null, null, null);
+                authority.SeedVerifiedPackCatalog(hostPrefabs);
+                authority.Save();
+            }
 
             // Preserve the established generic converter and its public behavior.
             cp.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);

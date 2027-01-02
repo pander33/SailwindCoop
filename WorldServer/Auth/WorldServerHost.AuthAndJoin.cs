@@ -1821,11 +1821,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private const string LegacyCatalogOverflow =
-            "The world's item catalog exceeds the 256 extra prefabs supported for old-character import. " +
-            "Your old character was not imported. Ask the host to reduce the catalog and reconnect.";
 
-        // null means the entire catalog cannot be represented, never an arbitrarily sorted subset.
         private int[] CollectExtraKnownBeltPrefabs(WorldClientSession session)
         {
             var seen = new HashSet<int>();
@@ -1833,7 +1829,7 @@ namespace SailwindCoop.WorldServer
             bool kemy = KemyNavigationWire.AllowsImport(session?.EffectiveModApis);
             void AddExtra(int prefab)
             {
-                if (!Database.AllowsPrefab(prefab) || extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return;
+                if (!Database.AllowsPrefab(prefab)) return;
                 if (KemyNavigationWire.IsPrefab(prefab) && !kemy) return;
                 if (LegacyCharacterImport.IsKnownVanillaPrefab(prefab)) return;
                 if (ItemCatalogService.Default.TryGetItem(prefab, out _)) return;
@@ -1860,8 +1856,16 @@ namespace SailwindCoop.WorldServer
             if (kemy)
                 for (int id = KemyNavigationWire.FirstPrefab; id <= KemyNavigationWire.LastPrefab; id++) AddExtra(id);
             foreach (int id in PrefabAuthority.ExtraSlots) AddExtra(id);
-            if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs) return null;
+            // The wire hint is bounded. An admitted client's own verified directory
+            // supplies the other local IDs; the server still checks every belt row.
             if (extra.Count == 0) return Array.Empty<int>();
+            extra.Sort((a, b) =>
+            {
+                int order = KemyNavigationWire.IsPrefab(b).CompareTo(KemyNavigationWire.IsPrefab(a));
+                return order != 0 ? order : a.CompareTo(b);
+            });
+            if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs)
+                extra.RemoveRange(SpawnOptionsMsg.MaxExtraKnownPrefabs, extra.Count - SpawnOptionsMsg.MaxExtraKnownPrefabs);
             extra.Sort();
             return extra.ToArray();
         }
@@ -1885,12 +1889,12 @@ namespace SailwindCoop.WorldServer
             return new SpawnOptionsMsg
             {
                 CrewMode = 0, DefaultRegion = region, AllowOldCharacters = true,
-                ExtraKnownPrefabs = catalog ?? Array.Empty<int>(),
+                ExtraKnownPrefabs = catalog,
                 Options = new[] { new SpawnOptionDto
                 {
                     OptionId = 1, Kind = SpawnOptionDto.KindEmbeddedHost, Region = region,
                     VesselId = Guid.Empty, BoatIndex = 0, Title = "Join host", CurrencyRegion = region,
-                    Subtitle = catalog == null ? "This world exceeds the 256 extra item limit for old-character import." : "",
+                    Subtitle = "",
                     HullName = EmbeddedLegacyBeltWire.OfferMarker,
                 } },
             };
@@ -2132,7 +2136,7 @@ namespace SailwindCoop.WorldServer
                 DefaultRegion = (byte)Math.Max(0, Math.Min(2, Database.StartRegion)),
                 Options = options.ToArray(),
                 AllowOldCharacters = allowOld,
-                ExtraKnownPrefabs = allowOld ? CollectExtraKnownBeltPrefabs(session) ?? Array.Empty<int>() : Array.Empty<int>(),
+                ExtraKnownPrefabs = allowOld ? CollectExtraKnownBeltPrefabs(session) : Array.Empty<int>(),
             };
         }
 
@@ -2286,13 +2290,13 @@ namespace SailwindCoop.WorldServer
             Vector3? directedEmbeddedFlightFallback = null, AdminFlightGuestSupport? directedEmbeddedFlightSupport = null)
         {
             if (!ContinueEmbeddedReadyJoin(session)) return false;
-            // Even older peers may have prepared a partial legacy payload from the offer.
-            // Never stamp the one-shot ledger if we could not advertise the complete set.
+            // The preview uses the admitted client inventory; server-side import
+            // still validates every item before committing the one-shot ledger.
             if (legacyCharacter != null)
             {
                 bool kemy = KemyNavigationWire.AllowsImport(session.EffectiveModApis);
-                string denied = CollectExtraKnownBeltPrefabs(session) == null ? LegacyCatalogOverflow : null;
-                if (denied == null && !kemy && Array.Exists(legacyCharacter.BeltItems ?? Array.Empty<LegacyBeltItemDto>(),
+                string denied = null;
+                if (!kemy && Array.Exists(legacyCharacter.BeltItems ?? Array.Empty<LegacyBeltItemDto>(),
                     row => row != null && KemyNavigationWire.IsPrefab(row.PrefabIndex)))
                     denied = "The Kemy navigation tools on the old belt need a matching world catalog. No character was imported.";
                 if (denied != null)

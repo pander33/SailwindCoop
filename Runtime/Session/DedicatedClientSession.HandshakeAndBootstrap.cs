@@ -363,7 +363,7 @@ namespace SailwindCoop.Runtime
                     if (spawnOpts.AllowOldCharacters)
                     {
                         PendingLegacyProfile = LegacyGuestCharacter.ReadDefault(
-                            prefab => LegacyGuestCharacter.IsKnownWorldPrefab(spawnOpts, prefab),
+                            prefab => LegacyGuestCharacter.IsKnownAdmittedWorldPrefab(spawnOpts, prefab, _offeredSlots.Contains(prefab)),
                             LegacyGuestCharacter.ResolveUnityItemName);
                         PendingLegacyDecision = PendingLegacyProfile != null &&
                             PendingLegacyProfile.Status != LegacyGuestProfileStatus.Missing

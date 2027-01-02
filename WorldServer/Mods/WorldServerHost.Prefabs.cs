@@ -125,7 +125,9 @@ namespace SailwindCoop.WorldServer
             var summary = string.Join(", ", unknown.GroupBy(i => i.PrefabIndex).Select(g => "#" + g.Key + " x" + g.Count()));
             PrefabLog("[Prefabs] WARNING item_unknown_prefab: " + summary + ". Including descendants: " + hidden.Count +
                 ". Policy: " + Config.OrphanedPrefabPolicy + ".");
-            int room = Config.OrphanedPrefabPolicy == "Warn" ? 0 :
+            if (PrefabAuthority.HasUnresolvedEmptyGroup)
+                PrefabLog("[Prefabs] Empty required catalog may still register items. Holding unknown item trees without quarantine.");
+            int room = Config.OrphanedPrefabPolicy == "Warn" || PrefabAuthority.HasUnresolvedEmptyGroup ? 0 :
                 AdminItemTrash.MaxRows - AdminItemTrash.CountRows(AdminItemTrash.Read(Database));
             int needed = (Database.Sidecars.ContainsKey(AdminItemTrash.Key) ? 0 : 1) +
                 (Database.Sidecars.ContainsKey(EconomyEngine.AdminReceiptHistoryKey) ? 0 : 1);

@@ -17,6 +17,7 @@ internal static partial class Program
         Test("HostThisGame T21: Dedicated config defaults, AllowOldCharacters=false, and owner of own save gets no offer", () => TestLegacyImportEligibilityAndConfig(root));
         Test("HostThisGame T21: five belt items leave no room for Co-op Guide, four do", () => TestLegacyImportBeltOrderWithCoopGuide(root));
         Test("HostThisGame T21: items-catalog.override.json prefabs appear in SpawnOptionsMsg.ExtraKnownPrefabs and import cleanly", () => TestLegacyImportItemCatalogOverrideSync(root));
+        Test("HostThisGame T21: large verified catalog restores vanilla and high-ID old belts", () => TestLargeVerifiedOldBelt(root));
         Test("HostThisGame T21: sidecar limit, embedded origin match, subop 59 WAL item checks, and SingleCrew treasury/currency", () => TestLegacyImportEdgeCasesAndSingleCrew(root));
     }
 
@@ -527,6 +528,38 @@ internal static partial class Program
             CoopGuideScrollPolicy.IsGuide(host.Database.Items[p4.BeltItemIds[2]].PrefabIndex, host.Database.Items[p4.BeltItemIds[2]].Amount) &&
             host.Database.Sidecars.ContainsKey(CoopGuideScrollPolicy.SidecarKey(fourGuest.PlayerId)),
             "four-belt guest receives Co-op Guide in free slot 2 after old items");
+    }
+
+    private static void TestLargeVerifiedOldBelt(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "large-old-belt", ShareMods = false, Port = 0, UseRealStarterWorld = false,
+            RequiredModGuids = new List<string> { RadioGuid } };
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), transport, cfg);
+        ushort last = 45256;
+        var group = new ClientPrefabGroup { OwnerGuid = RadioGuid, OwnerName = "Radio", CatalogDigest = 1234,
+            SampleItemName = "Radio", PrefabIndices = Enumerable.Range(45000, 257).Select(i => (ushort)i).ToArray() };
+        foreach (var pair in new[] { (Session: 701u, Prefab: 53), (Session: 702u, Prefab: (int)last) })
+        {
+            var guest = IdentityCrypto.GenerateIdentity();
+            var payload = SampleLegacyPayload(seed: (byte)pair.Session, emptyBelt: true);
+            payload.BeltItems = new[] { new LegacyBeltItemDto { Slot = 1, PrefabIndex = pair.Prefab,
+                Health = 0.9f, Amount = 1f, IsSold = true, ExtraValues = new float[5] } };
+            AuthenticateModClient(host, transport, pair.Session, guest, "Large Catalog", null, out bool rejected, RadioCaps(),
+                configureSignedHello: (h,a) => { h.SupportsInteractiveSpawn = true; h.ClientPrefabGroups = new[] { group }; },
+                finishScopedBootstrap: () =>
+                {
+                    var offer = transport.Sent.Where(x => x.SessionId == pair.Session).Select(x => x.Msg).OfType<SpawnOptionsMsg>().LastOrDefault();
+                    Assert(offer != null && offer.AllowOldCharacters && offer.ExtraKnownPrefabs.Length == 256 &&
+                        !offer.ExtraKnownPrefabs.Contains(last), "bounded hint omits one already verified ID");
+                    SendModWireMsg(host, pair.Session, new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 0, LegacyCharacter = payload });
+                    SendModWireMsg(host, pair.Session, new ClientBootstrapReadyMsg { SessionId = pair.Session });
+                });
+            Assert(!rejected && host.Database.Players[guest.PlayerId].HasCompletedInitialSpawn,
+                "large catalog must not reject an ordinary character import");
+            uint beltId = host.Database.Players[guest.PlayerId].BeltItemIds[1];
+            Assert(beltId != 0 && host.Database.Items[beltId].PrefabIndex == pair.Prefab, "the admitted belt item is restored");
+        }
     }
 
     private static void TestLegacyImportItemCatalogOverrideSync(string root)

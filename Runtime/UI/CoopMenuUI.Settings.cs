@@ -269,7 +269,7 @@ namespace SailwindCoop.Runtime
                 string outDir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "WorldServerPack");
                 // Export the exact bytes pinned at click, not a later revision of this same save slot.
                 LiveFleetSlots.Capture();
-                string published = WorldPackExporter.PublishNewWorldPack(raw, outDir, "Sailwind Co-op World",
+                string published = WorldPackExporter.PublishLiveWorldPack(raw, outDir, "Sailwind Co-op World",
                     () => MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision));
                 _status = "Exported world pack to BepInEx/" + System.IO.Path.GetFileName(published);
             }
