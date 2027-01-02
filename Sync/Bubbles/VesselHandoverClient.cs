@@ -451,11 +451,12 @@ namespace SailwindCoop.Sync
                 {
                     wait = "deck-ready " + failure;
                     // Selectively retry deck reconciliation when cached evidence becomes stale,
-                    // keeping physics and authority fences intact.
-                    if (Time.unscaledTime >= item.NextReconcileRetryAt)
+                    // without mutating an already-applied paid body and forcing re-staging afterwards.
+                    if (item.Paid?.HasAppliedBody != true && Time.unscaledTime >= item.NextReconcileRetryAt)
                     {
                         item.NextReconcileRetryAt = Time.unscaledTime + 2f;
                         item.ReconciledBoat = null;
+                        item.StagedScopedBody = null;
                     }
                 }
             }

@@ -107,11 +107,26 @@ internal static partial class Program
             SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)soldWithOp, WalletTrade = true });
             SendModWireMsg(host, 80, new WalletDeltaMsg { Seq = 3, Delta = new[] { 5, 0, 0, 0 }, Sale = true, TradeId = Guid.NewGuid(), TradeItems = new[] { soldWithOp } });
 
+            // 5) Returning item sliced inside the previous removal's verdict window keeps operation evidence for the second removal
+            uint revivedSlice = Add(37, 44);
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)revivedSlice });
+            db.Items[revivedSlice].Placement = ItemPlacementKind.WorldShore;
+            db.Items[revivedSlice].TombstoneReason = "";
+            SendModWireMsg(host, 80, new ItemOperationResultMsg
+            {
+                OperationId = 705, Actor = net, Status = ItemOperationBody.Applied,
+                Consumed = new[] { (int)revivedSlice },
+                Created = new[] { new CreatedItemState { LocalId = 2, State = new ItemStateMsg { PrefabIndex = 357 } } },
+            });
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)revivedSlice });
+
             host.TickDiagnostics(host.ClockMs + 3 * WorldServerHost.RemovalVerdictMs);
             Assert(Cause(sliced) == "food_sliced", "operation before despawn classifies food_sliced, got " + Cause(sliced));
             Assert(Cause(soupFood) == "soup_ingredient", "despawn before operation classifies soup_ingredient, got " + Cause(soupFood));
             Assert(Cause(failedOp) == "unknown", "failed operation must not classify removal, got " + Cause(failedOp));
             Assert(Cause(soldWithOp) == "sold", "paid sale keeps priority over operation evidence, got " + Cause(soldWithOp));
+            Assert(Removed().Where(r => Convert.ToInt64(r["itemId"]) == revivedSlice).Select(r => (string)r["cause"]).SequenceEqual(new[] { "returned", "food_sliced" }),
+                "operation evidence for a revived item attaches to the second removal, not the stale returned one");
             var slicedRow = Removed().Single(r => Convert.ToInt64(r["itemId"]) == sliced);
             var createdPrefabs = slicedRow.TryGetValue("createdPrefabs", out object rawPrefabs) && rawPrefabs is System.Collections.IEnumerable seq
                 ? seq.Cast<object>().Select(Convert.ToInt32).ToArray() : Array.Empty<int>();
@@ -133,11 +148,19 @@ internal static partial class Program
                 Stage = PeerJoinStage.WaitingSpawnChoice, ConnectedAtMs = host.ClockMs, SpawnChoiceStartedMs = host.ClockMs,
                 DeferredInitialSpawn = new ScopedInitialSpawn(null, 1UL),
             };
+            var modCheckSession = new WorldClientSession
+            {
+                SessionId = 83, NetId = 0, PendingAuthPlayerId = db.Players.Keys.First(), PendingAuthPlayerName = "Ann",
+                Stage = PeerJoinStage.CheckingMods, ConnectedAtMs = host.ClockMs, ModCheckEnteredMs = host.ClockMs,
+                ModCheckLastProgressMs = host.ClockMs,
+            };
             host.Sessions.ById.Add(idleSession.SessionId, idleSession);
             host.Sessions.ById.Add(queuedSpawnSession.SessionId, queuedSpawnSession);
+            host.Sessions.ById.Add(modCheckSession.SessionId, modCheckSession);
             host.Tick(host.ClockMs + 305_000L);
-            Assert(!host.Sessions.TryGetBySessionId(81, out _) && !host.Sessions.TryGetBySessionId(82, out _),
-                "idle and queued spawn-choice peers were disconnected after 300s");
+            Assert(!host.Sessions.TryGetBySessionId(81, out _) && !host.Sessions.TryGetBySessionId(82, out _) &&
+                !host.Sessions.TryGetBySessionId(83, out _),
+                "idle, queued spawn-choice and stalled mod-check peers were disconnected after deadline");
             Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("player=\"Deciding\"") &&
                 l.Contains("stage=WaitingSpawnChoice") && l.Contains("reason=spawn-choice-timeout") &&
                 l.Contains("deferredSpawn=False") && l.Contains("template=0/")),
@@ -146,6 +169,10 @@ internal static partial class Program
                 l.Contains("stage=WaitingSpawnChoice") && l.Contains("reason=bootstrap-queue-timeout") &&
                 l.Contains("deferredSpawn=True")),
                 "structured JoinTimeout log reports deferred initial spawn queue as bootstrap-queue-timeout");
+            Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("player=\"Ann\"") &&
+                l.Contains("stage=CheckingMods") && l.Contains("reason=mod-check-timeout") &&
+                l.Contains("initialSpawn=True")),
+                "structured JoinTimeout log uses EffectivePlayerName and EffectivePlayerId during CheckingMods");
 
             uint last = Add(16, 20);
             SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)last });
@@ -155,7 +182,7 @@ internal static partial class Program
             var ends = HistoryRows(file).Where(r => (string)r["kind"] == "boat_leader" && Convert.ToInt32(r["boat"]) == ship.BoatIndex).ToArray();
             Assert(ends.Length == 2 && SimpleJson.GetString(ends[1], "to", "?") == "" && SimpleJson.GetString(ends[1], "from", "").StartsWith("Ann "),
                 "a ship nobody simulates any more says so");
-            Assert(Removed().Length == 13 && Cause(last) == "unknown", "a stopping server writes what still waits");
+            Assert(Removed().Length == 15 && Cause(last) == "unknown", "a stopping server writes what still waits");
         }
         finally { host.SimulateCrashDispose(); }
     }

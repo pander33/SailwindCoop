@@ -20,7 +20,6 @@ namespace SailwindCoop.WorldServer
         private sealed class OperationRemovalEvidence
         {
             internal uint ItemId;
-            internal uint BubbleId, BubbleEpoch;
             internal uint OperationId;
             internal Guid ActorId;
             internal string ActorName, Cause;
@@ -32,7 +31,6 @@ namespace SailwindCoop.WorldServer
         {
             internal ItemRecord Item;
             internal uint Neighbour; // an equal item that already lay in the same place
-            internal uint BubbleId, BubbleEpoch;
             internal string Leader, Cause;
             internal float Distance;
             internal long Until, RemovedUtcMs;
@@ -103,8 +101,6 @@ namespace SailwindCoop.WorldServer
                 var ev = new OperationRemovalEvidence
                 {
                     ItemId = itemId,
-                    BubbleId = bubble.BubbleId,
-                    BubbleEpoch = bubble.BubbleEpoch,
                     OperationId = result.OperationId,
                     ActorId = actorId,
                     ActorName = actorName,
@@ -113,8 +109,11 @@ namespace SailwindCoop.WorldServer
                     ExpiresAtMs = expiresAt,
                 };
 
-                int pendingAt = _pendingRemovals.FindLastIndex(p =>
-                    p.Item.ItemId == itemId && p.Operation == null);
+                bool currentlyTombstoned = !Database.Items.TryGetValue(itemId, out var currentItem) ||
+                    currentItem == null || currentItem.Placement == ItemPlacementKind.Tombstone;
+                int pendingAt = currentlyTombstoned
+                    ? _pendingRemovals.FindLastIndex(p => p.Item.ItemId == itemId && p.Operation == null)
+                    : -1;
                 if (pendingAt >= 0)
                 {
                     _pendingRemovals[pendingAt].Operation = ev;
@@ -175,13 +174,10 @@ namespace SailwindCoop.WorldServer
                 else known = item.Placement == ItemPlacementKind.WorldShore;
                 if (known) distance = (leader.Routing.RealPos - at).magnitude;
             }
-            uint bubbleId = bubble?.BubbleId ?? 0u;
-            uint bubbleEpoch = bubble?.BubbleEpoch ?? 0u;
             OperationRemovalEvidence opEvidence = TakeOperationEvidence(item.ItemId);
             _pendingRemovals.Add(new PendingRemoval
             {
                 Item = item.Clone(), Neighbour = LiveTwin(item, 0u)?.ItemId ?? 0u,
-                BubbleId = bubbleId, BubbleEpoch = bubbleEpoch,
                 Leader = SanitizeForLog(leader?.PlayerName), Distance = distance, Cause = cause,
                 Until = ClockMs + RemovalVerdictMs, RemovedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 Operation = opEvidence,

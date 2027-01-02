@@ -2638,10 +2638,11 @@ namespace SailwindCoop.WorldServer
                 var t = timedOut[i];
                 if (_sessionsById.TryGetValue(t.SessionId, out var peer) && peer != null)
                 {
-                    bool initialSpawnDone = peer.PlayerId != Guid.Empty &&
-                        Database.Players.TryGetValue(peer.PlayerId, out var pr) && pr != null &&
+                    Guid effectivePid = peer.EffectivePlayerId;
+                    bool initialSpawnDone = effectivePid != Guid.Empty &&
+                        Database.Players.TryGetValue(effectivePid, out var pr) && pr != null &&
                         pr.HasCompletedInitialSpawn;
-                    EmitLog("[JoinTimeout] player=\"" + SanitizeForLog(peer.PlayerName) + "\" NetId=" + peer.NetId +
+                    EmitLog("[JoinTimeout] player=\"" + SanitizeForLog(peer.EffectivePlayerName) + "\" NetId=" + peer.NetId +
                         " stage=" + t.Stage + " reason=" + t.Reason +
                         " elapsed=" + t.ElapsedMs + "ms budget=" + t.BudgetMs + "ms" +
                         " initialSpawn=" + initialSpawnDone + " deferredSpawn=" + peer.DeferredInitialSpawn.HasValue +

@@ -124,9 +124,11 @@ internal static class M9ClientTelemetryTests
                snap.FormatSummary().Contains("spawnWait=") && snap.FormatSummary().Contains("lastAbandoned("),
             "Sample 2 and abandoned summary mismatch: " + snap.FormatSummary());
 
-        // Attempt 6: abandoned on spawn picker -> LastStage must report "spawn_choice" with live SpawnWaitMs
+        // Attempt 6: abandoned on second spawn-picker round -> accumulates both rounds and reports "spawn_choice"
         tel.BeginJoinAttempt(6L, isEmbedded: false, isReconnect: false);
         clock += 20L; tel.MarkHandshakeAck(6L);
+        clock += 10L; tel.MarkSpawnChoiceStarted(6L);
+        clock += 10L; tel.MarkSpawnChoiceSelected(6L); // rejected by server -> SpawnOptionsMsg resent
         clock += 10L; tel.MarkSpawnChoiceStarted(6L);
         clock += 300000L;
         tel.AbandonJoinAttempt(6L);
@@ -136,9 +138,9 @@ internal static class M9ClientTelemetryTests
                abandonedSpawnChoice.LastAbandoned.Value.LastStage == "spawn_choice" &&
                Approx(abandonedSpawnChoice.LastAbandoned.Value.HandshakeMs, 20.0) &&
                Approx(abandonedSpawnChoice.LastAbandoned.Value.BootstrapMs, 0.0) &&
-               Approx(abandonedSpawnChoice.LastAbandoned.Value.SpawnWaitMs, 300000.0) &&
-               Approx(abandonedSpawnChoice.LastAbandoned.Value.TotalMs, 300030.0),
-            "Abandoned join on spawn picker must report spawn_choice stage and elapsed SpawnWaitMs: " + abandonedSpawnChoice.FormatSummary());
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.SpawnWaitMs, 300010.0) &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.TotalMs, 300050.0),
+            "Abandoned join on retried spawn picker must report spawn_choice stage and accumulated SpawnWaitMs: " + abandonedSpawnChoice.FormatSummary());
 
         // Attempt 7: abandoned after scene load (during catchup) -> LastStage must report "catchup"
         tel.BeginJoinAttempt(7L, isEmbedded: false, isReconnect: false);
