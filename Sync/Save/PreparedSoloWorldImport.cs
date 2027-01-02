@@ -165,6 +165,7 @@ namespace SailwindCoop.Sync
                 var digest = ReadSourceDigest(primary);
                 if (sourcePose != null && !string.Equals(sourcePose.SourceDigest, digest, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The selected slot changed after the owner's pose was saved.");
+                sourcePose?.Prefabs?.RequireMatches(digest, hostAttempt);
                 var preparation = new PreparedSoloWorldImport(primary, identity, owner, selectedSoloStillCurrent,
                     selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware, sourcePose, hostAttempt);
                 preparation.RecheckSelection();
@@ -205,7 +206,7 @@ namespace SailwindCoop.Sync
                     string expectedConfig;
                     var written = _sourcePose != null
                         ? WorldPackExporter.StageVerifiedHostThisGame(trustedLocal, bytes, path,
-                            Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, _sourcePose, out expectedConfig)
+                            Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, _sourcePose, out expectedConfig, _hostAttempt)
                         : _catalogAware
                         ? WorldPackExporter.StageVerifiedPrivateSoloWithCatalog(trustedLocal, bytes, path,
                             Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, out expectedConfig)

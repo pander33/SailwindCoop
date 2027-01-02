@@ -700,6 +700,7 @@ internal static partial class Program
             if (args.Contains("--host-this-game-only"))
             {
                 RunHostThisGameTests(dir);
+                Test("HostThisGame TestHostThisGamePrefabRequirements", () => TestHostThisGamePrefabRequirements(dir));
                 Console.WriteLine("Runtime HostThisGame: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 && _passed > 0 ? 0 : 1;
             }
@@ -3912,6 +3913,7 @@ internal static partial class Program
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
             RunModApiV5Tests();
             RunHostThisGameTests(dir);
+            Test("HostThisGame TestHostThisGamePrefabRequirements", () => TestHostThisGamePrefabRequirements(dir));
             RunEmbarkGuardTests();
             RunSelfUpdateTests(dir);
             RunManagedModTests(dir);

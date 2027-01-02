@@ -292,7 +292,9 @@ namespace SailwindCoop.Runtime
             _lease = lease; _selectionCurrent = selectionCurrent;
             _ownerPin = ownerPin;
             _sourcePose = sourcePose;
-            _hostAttempt = sourcePose != null ? Guid.NewGuid() : Guid.Empty;
+            _hostAttempt = sourcePose?.Prefabs != null && sourcePose.Prefabs.HostAttempt != Guid.Empty
+                ? sourcePose.Prefabs.HostAttempt
+                : sourcePose != null ? Guid.NewGuid() : Guid.Empty;
             _catalogAware = catalogAware;
             _catalogBytes = (byte[])catalogBytes?.Clone();
             Slot = initialSlot >= CoopSettingsLogic.MinSaveSlot && initialSlot <= CoopSettingsLogic.MaxVanillaSaveSlot

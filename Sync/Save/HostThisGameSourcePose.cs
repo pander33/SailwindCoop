@@ -1,11 +1,87 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
+    // Immutable live prefab inventory captured on the main thread before unloading the
+    // confirmed Solo scene. Bound to the exact post-save digest and launch attempt so
+    // background staging never touches Unity or mixes requirements across saves/attempts.
+    internal sealed class HostThisGamePrefabSnapshot
+    {
+        internal readonly string SourceDigest;
+        internal readonly Guid HostAttempt;
+        private readonly int[] _savedNonVanillaIds;
+        private readonly ClientPrefabGroup[] _groups;
+        private readonly ModCapabilityEntry[] _capabilities;
+        private readonly string[] _legacyRequirements;
+
+        private HostThisGamePrefabSnapshot(string sourceDigest, Guid hostAttempt, int[] savedNonVanillaIds,
+            ClientPrefabGroup[] groups, ModCapabilityEntry[] capabilities, string[] legacyRequirements)
+        {
+            SourceDigest = sourceDigest;
+            HostAttempt = hostAttempt;
+            _savedNonVanillaIds = savedNonVanillaIds;
+            _groups = groups;
+            _capabilities = capabilities;
+            _legacyRequirements = legacyRequirements;
+        }
+
+        internal int[] CopySavedNonVanillaIds() => (int[])_savedNonVanillaIds.Clone();
+        internal ClientPrefabGroup[] CopyGroups() => HostedPrefabRequirementPlan.CloneGroups(_groups);
+        internal ModCapabilityEntry[] CopyCapabilities() => HostedPrefabRequirementPlan.CloneCapabilities(_capabilities);
+        internal string[] CopyLegacyRequirements() => (string[])_legacyRequirements.Clone();
+
+        internal static HostThisGamePrefabSnapshot Create(SaveContainer source, string sourceDigest, Guid hostAttempt,
+            ClientPrefabGroup[] groups, ModCapabilityEntry[] capabilities, string[] legacyRequirements)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(sourceDigest) || hostAttempt == Guid.Empty)
+                throw new InvalidDataException("Cannot capture local item mod requirements without a confirmed save and launch attempt.");
+            var clonedGroups = HostedPrefabRequirementPlan.CloneGroups(groups);
+            PrefabInventoryWire.Write(new NetDataWriter(), clonedGroups);
+            var clonedCapabilities = HostedPrefabRequirementPlan.CloneCapabilities(capabilities);
+            var clonedLegacy = legacyRequirements == null || legacyRequirements.Length == 0
+                ? Array.Empty<string>()
+                : (string[])legacyRequirements.Clone();
+            var savedNonVanillaIds = HostedPrefabRequirementPlan.ExtractSavedNonVanillaIds(
+                source.savedPrefabs?.Where(row => row != null).Select(row => row.prefabIndex));
+            return new HostThisGamePrefabSnapshot(sourceDigest, hostAttempt, savedNonVanillaIds,
+                clonedGroups, clonedCapabilities, clonedLegacy);
+        }
+
+        internal static HostThisGamePrefabSnapshot CaptureLive(SaveContainer source, string sourceDigest, Guid hostAttempt)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(sourceDigest) || hostAttempt == Guid.Empty)
+                throw new InvalidDataException("Cannot capture local item mod requirements without a confirmed save and launch attempt.");
+            var groups = ClientPrefabScanner.Scan();
+            var capabilities = DedicatedModCapabilities.CollectLocalCapabilities(null);
+            var savedIds = (source.savedPrefabs ?? new List<SavePrefabData>())
+                .Where(row => row != null).Select(row => row.prefabIndex).ToArray();
+            string[] legacy = ModApi.ModApiRuntime.ImportedLegacyRequirements(savedIds, requireLive: true);
+            return Create(source, sourceDigest, hostAttempt, groups, capabilities, legacy);
+        }
+
+        internal void RequireMatches(string sourceDigest, Guid hostAttempt, SaveContainer source = null)
+        {
+            if (!string.Equals(SourceDigest, sourceDigest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The selected slot changed after local item mod requirements were captured. Hosting stopped; the original save was not replaced.");
+            if (hostAttempt != Guid.Empty && HostAttempt != hostAttempt)
+                throw new InvalidDataException("The captured local item mod requirements do not belong to this host attempt. Hosting stopped; the original save was not replaced.");
+            if (source != null)
+            {
+                var actual = HostedPrefabRequirementPlan.ExtractSavedNonVanillaIds(
+                    source.savedPrefabs?.Where(row => row != null).Select(row => row.prefabIndex));
+                if (!actual.SequenceEqual(_savedNonVanillaIds))
+                    throw new InvalidDataException("The saved item list changed after local item mod requirements were captured. Hosting stopped; the original save was not replaced.");
+            }
+        }
+    }
+
     // One immutable, local-only support anchor for the exact confirmed post-save bytes.
     // The only live scene fact needed is the native hull/body relation and actual embark parent;
     // the position and rotation themselves are derived from SaveObjectData, never a later frame.
@@ -13,6 +89,7 @@ namespace SailwindCoop.Sync
     {
         internal PlayerHomeSoloPin Home { get; set; } // populated synchronously before leaving the confirmed solo scene
         internal uint[] StockFishingHooks { get; set; } // exact post-save live rod IDs; never inferred from tag zero
+        internal HostThisGamePrefabSnapshot Prefabs { get; set; } // immutable live prefab inventory captured before unload
         internal readonly string SourceDigest;
         internal readonly int VesselScene;
         internal readonly Vector3 Position;

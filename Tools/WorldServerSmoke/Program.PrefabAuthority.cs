@@ -716,4 +716,270 @@ internal static partial class Program
                 "reinstalled mod restores complete tree");
         }
     }
+
+    private static void TestHostedCatalogDedicatedReopen(string root)
+    {
+        const string ordinaryGuid = "example.hosted.ordinary";
+        const string ordinaryVersion = "1.2.3";
+        const string apiGuid = "example.hosted.nativeapi";
+        const string apiRegisteredVersion = "2.1";
+        const string apiPluginVersion = "2.1.0";
+        const uint apiMapFingerprint = 0x0000cafeu;
+        const string unusedGuid = "example.hosted.unused";
+        const string contentGuid = "com.pander33.sailwind.heraldchat.content";
+        const int ordinarySavedSlot = 43060, ordinarySiblingSlot = 43061;
+        const int apiSavedSlot = 43070, apiSiblingSlot = 43071;
+        const int contentSlot = 24640, unusedSlot = 43090;
+
+        byte[] catalogBytes = System.Text.Encoding.UTF8.GetBytes(HeraldStarterCatalog);
+        var catalog = WorldContentCatalog.Parse(catalogBytes, ItemCatalogService.Default);
+        string apiMapSpec = NativeContentAdmission.ImportedMapSpec(apiGuid, apiMapFingerprint, apiRegisteredVersion);
+
+        var ordinaryGroup = new ClientPrefabGroup
+        {
+            OwnerGuid = ordinaryGuid, OwnerName = "Ordinary Mod", SampleItemName = "Ordinary Box",
+            CatalogDigest = 0x1122334455667788UL,
+            PrefabIndices = new ushort[] { ordinarySavedSlot, ordinarySiblingSlot }
+        };
+        var apiGroup = new ClientPrefabGroup
+        {
+            OwnerGuid = apiGuid, OwnerName = "Native API Mod", SampleItemName = "API Compass",
+            CatalogDigest = 0x8877665544332211UL,
+            PrefabIndices = new ushort[] { apiSavedSlot, apiSiblingSlot }
+        };
+        var contentGroup = new ClientPrefabGroup
+        {
+            OwnerGuid = contentGuid, OwnerName = "Herald Content", SampleItemName = "Herald Scroll",
+            CatalogDigest = 0x5555555555555555UL,
+            PrefabIndices = new ushort[] { contentSlot }
+        };
+        var unusedGroup = new ClientPrefabGroup
+        {
+            OwnerGuid = unusedGuid, OwnerName = "Unused Mod", SampleItemName = "Unused Lamp",
+            CatalogDigest = 0x9999999999999999UL,
+            PrefabIndices = new ushort[] { unusedSlot }
+        };
+        var allGroups = new[] { ordinaryGroup, apiGroup, contentGroup, unusedGroup };
+        var allCaps = new[]
+        {
+            new ModCapabilityEntry { Guid = ordinaryGuid, Version = ordinaryVersion },
+            new ModCapabilityEntry { Guid = apiGuid, Version = apiPluginVersion },
+            new ModCapabilityEntry { Guid = contentGuid, Version = "1.0.0" },
+            new ModCapabilityEntry { Guid = unusedGuid, Version = "9.9.9" },
+        };
+        var savedIds = new[] { 53, ordinarySavedSlot, apiSavedSlot, contentSlot };
+
+        // Reject malformed, mismatched, and dual-ownership maps before writing anything.
+        bool rejected = false;
+        try
+        {
+            HostedPrefabRequirementPlan.Plan(savedIds, allGroups, allCaps,
+                new[] { NativeContentAdmission.ImportedMapSpec(apiGuid, 0u, apiRegisteredVersion) }, catalog, allowAnonymousLocal: true);
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Assert(rejected, "zero map fingerprint must be rejected");
+
+        rejected = false;
+        try
+        {
+            HostedPrefabRequirementPlan.Plan(savedIds, allGroups, allCaps,
+                new[] { apiMapSpec, NativeContentAdmission.ImportedMapSpec("example.ghost.api", 0x1234u, "1.0") },
+                catalog, allowAnonymousLocal: true);
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Assert(rejected, "unmatched legacy native map must be rejected");
+
+        rejected = false;
+        try
+        {
+            var dualGroup = new ClientPrefabGroup
+            {
+                OwnerGuid = "example.dual.owner", OwnerName = "Dual", SampleItemName = "Stolen Scroll",
+                CatalogDigest = 77UL, PrefabIndices = new ushort[] { contentSlot }
+            };
+            HostedPrefabRequirementPlan.Plan(savedIds, new[] { ordinaryGroup, apiGroup, dualGroup }, allCaps,
+                new[] { apiMapSpec }, catalog, allowAnonymousLocal: true);
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Assert(rejected, "World Content slot claimed by another group must be rejected");
+
+        var plan = HostedPrefabRequirementPlan.Plan(savedIds, allGroups, allCaps, new[] { apiMapSpec }, catalog, allowAnonymousLocal: true);
+        Assert(plan.IsPortable && !plan.HasAnonymousLocalSlots &&
+            plan.Requirements.Length == 2 &&
+            plan.Requirements.Contains(ordinaryGuid + "@" + ordinaryVersion, StringComparer.OrdinalIgnoreCase) &&
+            plan.Requirements.Contains(apiMapSpec, StringComparer.OrdinalIgnoreCase) &&
+            !plan.Requirements.Any(r => r.StartsWith(unusedGuid, StringComparison.OrdinalIgnoreCase)) &&
+            !plan.Requirements.Any(r => r.StartsWith(contentGuid, StringComparison.OrdinalIgnoreCase)) &&
+            !plan.Requirements.Contains(apiGuid + "@" + apiPluginVersion, StringComparer.OrdinalIgnoreCase) &&
+            plan.SeedGroups.Length == 2 &&
+            plan.SeedGroups.Single(g => g.OwnerGuid == ordinaryGuid).PrefabIndices.SequenceEqual(new ushort[] { ordinarySavedSlot, ordinarySiblingSlot }) &&
+            plan.SeedGroups.Single(g => g.OwnerGuid == apiGuid).PrefabIndices.SequenceEqual(new ushort[] { apiSavedSlot, apiSiblingSlot }),
+            "plan must emit full verified groups and unique requirements without duplicating API under DLL version or requiring unused/content mods");
+
+        // Build a real Host This Game genesis with cfg + v1 sidecar + catalog + first generation.
+        var ownerIdentity = IdentityCrypto.GenerateIdentity();
+        Guid worldGuid = Guid.NewGuid();
+        string worldId = worldGuid.ToString("N");
+        var cfg = new ServerConfig
+        {
+            WorldId = worldId,
+            WorldDirectory = ".",
+            WorldName = "Hosted Catalog Reopen",
+            ImportOwnerPlayerId = ownerIdentity.PlayerId,
+            PauseWhenEmpty = true,
+            BackupIntervalMinutes = 60,
+            OrphanedPrefabPolicy = "Trash",
+        };
+        DedicatedGameplayPolicy.Apply(cfg);
+
+        var db = WorldDatabase.CreateDefault(worldId);
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        db.WorldEpoch = 1UL;
+        db.IsNewWorld = false;
+        db.PersistSpawnSidecar();
+        var crate = TrashCrate(db, 70100, Vector3.zero, prefab: 53);
+        var ordinaryItem = TrashCrate(db, 70101, Vector3.zero, crate.ItemId, prefab: ordinarySavedSlot);
+        var apiItem = TrashCrate(db, 70102, Vector3.zero, crate.ItemId, prefab: apiSavedSlot);
+        var contentItem = TrashCrate(db, 70103, Vector3.zero, prefab: contentSlot);
+        var pendingCrew = new CrewRecord
+        {
+            CrewId = Guid.NewGuid(),
+            Name = "Pending import",
+            JoinPolicy = CrewJoinPolicy.InviteOnly,
+            IsExplicitTeam = true,
+        };
+        db.Crews.Add(pendingCrew.CrewId, pendingCrew);
+        var ownerState = new PlayerRecord
+        {
+            PlayerId = ownerIdentity.PlayerId,
+            SupportKind = SupportAnchorKind.Shore,
+            SupportPos = new Vector3(-43645f, 3f, -44054f),
+            SupportRot = Quaternion.identity,
+            SupportSceneKey = "AlAnkh",
+        };
+        VanillaOwnerImport.Capture(db, ownerState, new List<MissionEntry>(), privateWallet: true,
+            pendingAssetCrewId: pendingCrew.CrewId, openOwner: false, hostResume: true);
+        EmbeddedWorldOrigin.RecordNew(db, ownerIdentity.PlayerId, IdentityCrypto.ToHex(ownerIdentity.PublicKey));
+        WorldContentStarterBeltLedger.CaptureSoloEntitlements(db, ownerIdentity.PlayerId, catalog,
+            new Dictionary<string, string> { ["sailwind.world-content.starter-belt." + contentGuid + ".herald-scroll"] = contentSlot.ToString() });
+        HostedPrefabRequirementPlan.ApplyToGenesis(db, cfg, catalog, plan);
+
+        Assert(db.Sidecars.ContainsKey(WorldPrefabAuthority.Key), "genesis must persist world:allowed_prefabs:v1 sidecar");
+        var snapshot = db.CloneSnapshot();
+        string genesisParent = Path.Combine(root, "hosted-genesis-reopen");
+        Directory.CreateDirectory(genesisParent);
+        string stageDir = Path.Combine(genesisParent, CheckpointWriter.WorldPackStagePrefix + worldId);
+        CheckpointWriter.RequireSoloImportPathBudget(stageDir, snapshot);
+        StoppedWorldPackProof.CreateReservedSoloStageDirectory(stageDir);
+        File.WriteAllBytes(Path.Combine(stageDir, CheckpointWriter.WorldPackStageMarker), StoppedWorldPackCopy.NewStageFenceBytes());
+        byte[] templateBytes = System.Text.Encoding.ASCII.GetBytes("hosted-template-fixture");
+        var manifest = CheckpointWriter.WriteFreshSoloImportGenesisWithCatalog(stageDir, snapshot, cfg, templateBytes, catalogBytes, out string configDigest);
+        Assert(manifest.Generation == 1, "expected generation 1 genesis");
+
+        string stageConfigPath = Path.Combine(stageDir, "server.config.json");
+        Assert(string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(stageConfigPath)), configDigest, StringComparison.OrdinalIgnoreCase),
+            "written server.config.json digest must match genesis configDigest");
+        Assert(File.Exists(Path.Combine(stageDir, "generations", "000001", "sidecars", "world.allowed-prefabs-v1.bin")),
+            "generation 1 must materialize world.allowed-prefabs-v1.bin");
+
+        // Copy the genesis artifacts (without offline Solo staging fence) to a standalone Dedicated directory.
+        string dedicatedDir = Path.Combine(root, "dedicated-reopen-" + worldId.Substring(0, 8));
+        void CopyTree(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string file in Directory.GetFiles(src))
+            {
+                string name = Path.GetFileName(file);
+                if (name == CheckpointWriter.WorldPackStageMarker || name == "world.lock") continue;
+                File.Copy(file, Path.Combine(dst, name), overwrite: true);
+            }
+            foreach (string sub in Directory.GetDirectories(src))
+                CopyTree(sub, Path.Combine(dst, Path.GetFileName(sub)));
+        }
+        CopyTree(stageDir, dedicatedDir);
+
+        var startup = PlayableWorldStartup.PrepareDedicated(Path.Combine(dedicatedDir, "server.config.json"),
+            dedicatedDir, dedicatedDir, worldOnly: true);
+        var wire = new ModApiSmokeTransport();
+        using var dedicated = startup.Open(wire);
+        // Before ANY client connects, Dedicated startup must trust the seeded v1 catalog and trash nothing.
+        Assert(dedicated.Config.OrphanedPrefabPolicy == "Trash" &&
+            dedicated.PrefabAuthority.IsCatalogComplete &&
+            dedicated.PrefabAuthority.Hidden.Count == 0 &&
+            AdminItemTrash.Read(dedicated.Database).Count == 0 &&
+            dedicated.Database.AllowsPrefab(ordinarySavedSlot) &&
+            dedicated.Database.AllowsPrefab(ordinarySiblingSlot) &&
+            dedicated.Database.AllowsPrefab(apiSavedSlot) &&
+            dedicated.Database.AllowsPrefab(apiSiblingSlot) &&
+            dedicated.Database.AllowsPrefab(contentSlot) &&
+            !dedicated.Database.AllowsPrefab(unusedSlot) &&
+            dedicated.Database.Items[ordinaryItem.ItemId].Placement != ItemPlacementKind.Tombstone &&
+            dedicated.Database.Items[apiItem.ItemId].Placement != ItemPlacementKind.Tombstone &&
+            dedicated.Database.Items[contentItem.ItemId].Placement != ItemPlacementKind.Tombstone,
+            "Dedicated reopen before first client must admit full ordinary, qualified API, and World Content catalogs with zero Trash");
+
+        // Verify client admission on Dedicated: valid set passes; wrong map, wrong API version, or wrong digest fails.
+        var validApiReg = MakeModRec(apiGuid, ModRequirementPolicy.ClientOptional, prefabFp: apiMapFingerprint, version: apiRegisteredVersion);
+        validApiReg.Flags |= NativeContentAdmission.ExactLegacyMap | NativeContentAdmission.CatalogAware;
+        var contentPkg = catalog.Mods.Values.Single().Registration;
+        var validContentReg = new ModRegistrationRecord
+        {
+            ModGuid = contentPkg.ModGuid, DisplayName = "Herald Content", ModVersion = contentPkg.ModVersion,
+            ModId = contentPkg.ModId, SchemaVersion = contentPkg.SchemaVersion, Requirement = ModRequirementPolicy.WorldCritical,
+            ConfigFingerprint = contentPkg.ConfigFingerprint, PrefabFingerprint = contentPkg.PrefabFingerprint,
+            Flags = ModConsumable.WorldContentRegistrationFlag | NativeContentAdmission.CatalogAware
+        };
+        var clientCaps = new[]
+        {
+            new ModCapabilityEntry { Guid = ordinaryGuid, Version = ordinaryVersion },
+            new ModCapabilityEntry { Guid = apiGuid, Version = apiPluginVersion },
+            new ModCapabilityEntry { Guid = contentGuid, Version = "1.0.0" },
+        };
+        var clientGroups = new[] { ordinaryGroup, apiGroup, contentGroup };
+
+        void ConfigurePeer(HelloExtMsg h, ClientPrefabGroup[] groups)
+        {
+            h.GameBuild = "1.0.5";
+            h.NativeDomains = NativeDomainContract.All;
+            h.DeckCharts = true;
+            h.CompleteNativeConsumption = true;
+            h.SupportsInteractiveSpawn = true;
+            h.NativeWaterReceiptV3 = true;
+            h.CoreFeatures |= ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
+                HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1;
+            h.ClientPrefabGroups = groups;
+        }
+
+        AuthenticateModClient(dedicated, wire, 201, ownerIdentity, "ValidDedicatedPeer",
+            new[] { validApiReg, validContentReg }, out bool peerRejected, clientCaps,
+            extraMode: HelloExtMsg.ModeFlagWorldContent,
+            configureSignedHello: (h, _) => ConfigurePeer(h, clientGroups));
+        Assert(!peerRejected, "Dedicated reopen must admit client with matching ordinary, qualified API (distinct DLL version), and World Content: " +
+            string.Join(" | ", wire.Disconnects.Select(d => d.SessionId + ":" + d.Reason + ":" + d.Detail)));
+
+        var wrongMapReg = validApiReg.Clone();
+        wrongMapReg.PrefabFingerprint = 0x0000bad0u;
+        AuthenticateModClient(dedicated, wire, 202, IdentityCrypto.GenerateIdentity(), "WrongMapPeer",
+            new[] { wrongMapReg, validContentReg }, out peerRejected, clientCaps,
+            extraMode: HelloExtMsg.ModeFlagWorldContent,
+            configureSignedHello: (h, _) => ConfigurePeer(h, clientGroups));
+        Assert(peerRejected, "Dedicated reopen must reject wrong native map fingerprint");
+
+        var wrongApiVersionReg = validApiReg.Clone();
+        wrongApiVersionReg.ModVersion = "2.0";
+        AuthenticateModClient(dedicated, wire, 203, IdentityCrypto.GenerateIdentity(), "WrongApiVersionPeer",
+            new[] { wrongApiVersionReg, validContentReg }, out peerRejected, clientCaps,
+            extraMode: HelloExtMsg.ModeFlagWorldContent,
+            configureSignedHello: (h, _) => ConfigurePeer(h, clientGroups));
+        Assert(peerRejected, "Dedicated reopen must reject wrong registered API version");
+
+        var wrongDigestGroup = HostedPrefabRequirementPlan.CloneGroup(ordinaryGroup);
+        wrongDigestGroup.CatalogDigest ^= 1UL;
+        AuthenticateModClient(dedicated, wire, 204, IdentityCrypto.GenerateIdentity(), "WrongDigestPeer",
+            new[] { validApiReg, validContentReg }, out peerRejected, clientCaps,
+            extraMode: HelloExtMsg.ModeFlagWorldContent,
+            configureSignedHello: (h, _) => ConfigurePeer(h, new[] { wrongDigestGroup, apiGroup, contentGroup }));
+        Assert(peerRejected, "Dedicated reopen must reject changed ordinary prefab catalog digest");
+    }
 }

@@ -561,6 +561,7 @@ namespace SailwindCoop.Runtime
             private readonly bool _guestsStartInHostCrew;
             private readonly bool _optionsValid;
             private readonly HostThisGameLink _link;
+            private readonly Guid _hostAttempt = Guid.NewGuid();
             private EmbeddedHostController.OwnerLink _acceptedOwner;
             private SaveContainer _personal;
             private HostThisGameSourcePose _sourcePose;
@@ -654,6 +655,12 @@ namespace SailwindCoop.Runtime
                     _sourcePose.StockFishingHooks = BetterFishingSwapLureClient.CaptureNativeStockHooks(_personal);
                     ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: true);
                     _prefabApproval = ModApiRuntime.CaptureHostThisGamePrefabApproval(_personal);
+                    _sourcePose.Prefabs = HostThisGamePrefabSnapshot.CaptureLive(_personal, _sourceDigest, _hostAttempt);
+                    var previewCatalog = _scope.CatalogBytes == null ? null : WorldContentCatalog.Parse(_scope.CatalogBytes, ItemCatalogService.Default);
+                    HostedPrefabRequirementPlan.Plan(
+                        _personal.savedPrefabs?.Where(row => row != null).Select(row => row.prefabIndex),
+                        _sourcePose.Prefabs.CopyGroups(), _sourcePose.Prefabs.CopyCapabilities(),
+                        _sourcePose.Prefabs.CopyLegacyRequirements(), previewCatalog, allowAnonymousLocal: true);
                 }
                 return true;
             }
