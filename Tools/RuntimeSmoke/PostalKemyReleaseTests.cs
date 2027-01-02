@@ -85,6 +85,19 @@ internal static partial class Program
                 "an unknown filter is left alone");
         });
 
+        Test("Postal Expansion: Harmony resolves the board postfix with only the UI instance", () => WithRuntimeAssembly(asm =>
+        {
+            const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+            var compat = asm.GetType("SailwindCoop.Sync.PostalExpansionCompat", true);
+            // Use the adapter's own factory and the game's HarmonyX, not GetMethod with a signature:
+            // a name-only lookup can reject multiple overloads before the hook is ever installed.
+            var hook = (HarmonyMethod)compat.GetMethod("Callback", hidden).Invoke(null, new object[] { "BoardChanged" });
+            var ui = Assembly.Load("Assembly-CSharp").GetType("MissionListUI", true);
+            var expected = compat.GetMethod("BoardChanged", hidden, null, new[] { ui }, null);
+            Assert(expected != null && hook.method == expected && hook.method.GetParameters()[0].Name == "__instance" &&
+                hook.after.Contains("com.DogEggz.postalexpansion"), "wrong board hook signature or vendor patch order");
+        }));
+
         string vendor = Environment.GetEnvironmentVariable(VendorModsVariable);
         if (string.IsNullOrEmpty(vendor))
         {
@@ -112,6 +125,25 @@ internal static partial class Program
         Assert(absent.Length == 0, "missing: " + string.Join(", ", absent));
         Assert((vendor.GetType("PostalExpansion.PostalItemKinds") != null) ==
             (compat.GetField("_goodJoining", hidden).GetValue(null) != null), "a parcel cannot be given its mail kind");
+        // Resolve the production catalog against the real game and vendor assemblies. Only
+        // detouring the resolved methods is replaced: their native Unity calls need the game.
+        var captured = new List<string>();
+        void Record(string kind, MethodInfo target, HarmonyMethod hook) =>
+            captured.Add(target.DeclaringType.Name + "." + target.Name + "(" +
+                string.Join(",", target.GetParameters().Select(p => p.ParameterType.Name)) + ") " + kind + " " + hook.method.Name);
+        var sync = compat.GetField("_syncEnabled", hidden);
+        sync.SetValue(null, true); // Init enables sync after the Bind above has no missing members.
+        compat.GetMethod("RegisterHooks", hidden).Invoke(null, new object[] {
+            (Action<MethodInfo, HarmonyMethod>)((target, hook) => Record("postfix", target, hook)),
+            (Action<MethodInfo, HarmonyMethod>)((target, hook) => Record("prefix", target, hook)) });
+        Assert((bool)sync.GetValue(null) && captured.Count == 6 && new HashSet<string>(captured).SetEquals(new[] {
+            "MissionListUI.EnablePortMissionUI(Mission[],Transform,PortDude) postfix BoardChanged",
+            "MissionListUI.ResetPage() postfix BoardChanged",
+            "MissionListUI.ChangePage(Int32) postfix BoardChanged",
+            "MissionDetailsUI.ClickButton() postfix OfferClicked",
+            "Good.Deliver() prefix BeforeLetterDelivery",
+            "LetterDeliveryArea.TryDeliver() prefix BeforeDropOff",
+        }), "incomplete Postal hooks: " + string.Join("; ", captured));
         foreach (bool anonymous in new[] { false, true })
         {
             var property = (PropertyInfo)layoutType.GetField(anonymous ? "_anonymous" : "_registered", hidden).GetValue(layout);

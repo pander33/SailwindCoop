@@ -174,23 +174,27 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<uint, PendingLetter> PendingLetters = new Dictionary<uint, PendingLetter>();
         private static readonly Dictionary<Component, DropOffWait> _dropOffWait = new Dictionary<Component, DropOffWait>();
 
-        internal static void ApplyPatches(Harmony harmony)
+        internal static void ApplyPatches(Harmony harmony) => RegisterHooks(
+            (target, hook) => harmony.Patch(target, postfix: hook),
+            (target, hook) => harmony.Patch(target, prefix: hook));
+
+        private static void RegisterHooks(Action<MethodInfo, HarmonyMethod> addPostfix, Action<MethodInfo, HarmonyMethod> addPrefix)
         {
             if (!_syncEnabled) return;
             var hooks = new PatchHookCatalog();
             hooks.Install(typeof(MissionListUI), nameof(MissionListUI.EnablePortMissionUI),
                 new[] { typeof(Mission[]), typeof(Transform), typeof(PortDude) },
-                target => harmony.Patch(target, postfix: Callback(nameof(BoardChanged))));
+                target => addPostfix(target, Callback(nameof(BoardChanged))));
             hooks.Install(typeof(MissionListUI), nameof(MissionListUI.ResetPage), Type.EmptyTypes,
-                target => harmony.Patch(target, postfix: Callback(nameof(BoardChanged))));
+                target => addPostfix(target, Callback(nameof(BoardChanged))));
             hooks.Install(typeof(MissionListUI), nameof(MissionListUI.ChangePage), new[] { typeof(int) },
-                target => harmony.Patch(target, postfix: Callback(nameof(BoardChanged))));
+                target => addPostfix(target, Callback(nameof(BoardChanged))));
             hooks.Install(typeof(MissionDetailsUI), nameof(MissionDetailsUI.ClickButton), Type.EmptyTypes,
-                target => harmony.Patch(target, postfix: Callback(nameof(OfferClicked))));
+                target => addPostfix(target, Callback(nameof(OfferClicked))));
             hooks.Install(typeof(Good), nameof(Good.Deliver), Type.EmptyTypes,
-                target => harmony.Patch(target, prefix: Callback(nameof(BeforeLetterDelivery))));
+                target => addPrefix(target, Callback(nameof(BeforeLetterDelivery))));
             hooks.Install(_deliveryArea, "TryDeliver", Type.EmptyTypes,
-                target => harmony.Patch(target, prefix: Callback(nameof(BeforeDropOff))));
+                target => addPrefix(target, Callback(nameof(BeforeDropOff))));
             if (hooks.Installed != hooks.Total) _syncEnabled = false;
             PatchHealth.Report("Postal Expansion", hooks);
         }
@@ -202,18 +206,18 @@ namespace SailwindCoop.Sync
         // The journal asks again when the offer is accepted; this also covers a refusal.
         private static void OfferClicked() => PatchGuard.Run(() => RefreshGuestBoard(force: true), Report);
 
-        private static void BoardChanged(MissionListUI __instance) => BoardChanged(__instance, force: false);
+        private static void BoardChanged(MissionListUI __instance) => RequestGuestBoard(__instance, force: false);
 
-        private static void BoardChanged(MissionListUI __instance, bool force)
+        private static void RequestGuestBoard(MissionListUI ui, bool force)
         {
             if (!GuestBoard || !GameState.inPortMissionList) return;
             PatchGuard.Run(() =>
             {
-                var board = Traverse.Create(__instance);
+                var board = Traverse.Create(ui);
                 var port = board.Field("currentPortDude").GetValue<PortDude>()?.GetPort();
                 if (port == null) return;
                 int page = board.Field("currentPage").GetValue<int>();
-                byte tab = CurrentTab(__instance.worldMissions);
+                byte tab = CurrentTab(ui.worldMissions);
                 int frame = SafeFrameCount();
                 uint leaderNetId = CoopBehaviour.Instance?.Authority?.LeaderNetId ?? 0u;
                 if (!force && _pendingBoard != null && frame >= 0 && _pendingBoardFrame == frame &&
@@ -411,7 +415,7 @@ namespace SailwindCoop.Sync
 
         private static void RefreshGuestBoard(bool force)
         {
-            if (MissionListUI.instance != null) BoardChanged(MissionListUI.instance, force);
+            if (MissionListUI.instance != null) RequestGuestBoard(MissionListUI.instance, force);
         }
 
         internal static bool IsLetterMission(Mission mission)
