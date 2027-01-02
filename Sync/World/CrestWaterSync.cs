@@ -131,10 +131,14 @@ namespace SailwindCoop.Sync
 
         /// <summary>Нужен только ради <c>Clock.ServerTick</c> — см. поправку на возраст снапшота.</summary>
         private readonly NetClock _clock;
+        private readonly Func<Net.INetMessage> _buildLegacyWaveBase;
+        private readonly Action<Exception> _reportWavePhaseError;
 
         public CrestWaterSync(NetClock clock)
         {
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            _buildLegacyWaveBase = TryBuildLegacyWaveBase;
+            _reportWavePhaseError = ReportWavePhaseError;
         }
 
         private Runtime.CoopLog.Repeat _installReport;
@@ -730,6 +734,34 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
+        private Net.INetMessage TryBuildLegacyWaveBase() =>
+            TryBuildWaveBaseMessage(forceBuild: true, out Net.WavePhasesMsg msg, out _) ? msg : null;
+
+        private void ReportWavePhaseError(Exception e) =>
+            Plugin.Logger.ReportError("[CrestWaterSync] Could not send wave phases",
+                                      e.Message, ref _phaseReport);
+
+        internal static bool TrySendLegacyWaveBase<TMessage>(float now, ref float phaseSendStamp,
+            Func<TMessage> build, Action<TMessage, LiteNetLib.DeliveryMethod> send,
+            Action<Exception> onError)
+            where TMessage : class
+        {
+            if (send == null || now - phaseSendStamp < PhaseResendSec) return false;
+            try
+            {
+                TMessage msg = build != null ? build() : null;
+                if (msg == null) return false;
+                send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                phaseSendStamp = now;
+                return true;
+            }
+            catch (Exception e)
+            {
+                onError?.Invoke(e);
+                return false;
+            }
+        }
+
         /// <summary>Хост / BubbleLeader, раз в кадр: переотправить фазы, если пора.</summary>
         public void TickHost(Action<Net.INetMessage, LiteNetLib.DeliveryMethod> send)
         {
@@ -746,28 +778,18 @@ namespace SailwindCoop.Sync
                 }
                 catch (Exception e)
                 {
-                    Plugin.Logger.ReportError("[CrestWaterSync] Could not send wave phases",
-                                              e.Message, ref _phaseReport);
+                    ReportWavePhaseError(e);
                 }
                 return;
             }
             if (_autonomousTime && _installed)
                 AdvanceAutonomousClock();
             if (send == null) return;
-            if (Time.unscaledTime - _phaseSendStamp < PhaseResendSec) return;
+            float now = Time.unscaledTime;
+            if (now - _phaseSendStamp < PhaseResendSec) return;
             var updater = Updater();
             if (updater == null) return;
-            _phaseSendStamp = Time.unscaledTime;
-            try
-            {
-                if (!TryBuildWaveBaseMessage(forceBuild: true, out Net.WavePhasesMsg msg, out _)) return;
-                send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.ReportError("[CrestWaterSync] Could not send wave phases",
-                                          e.Message, ref _phaseReport);
-            }
+            TrySendLegacyWaveBase(now, ref _phaseSendStamp, _buildLegacyWaveBase, send, _reportWavePhaseError);
         }
 
         /// <summary>Клиент: принять фазы хоста.</summary>
@@ -895,9 +917,11 @@ namespace SailwindCoop.Sync
         /// уже сдвинутого массива), а когда он успел встать на место. Мир хоста в это время стоит
         /// (<see cref="JoinPause.HoldToSettle"/>), и фазы уходят до снятия этой паузы.
         /// </summary>
+        internal static float StampForJumpResend(float now) => now - PhaseResendSec + JumpResendSec;
+
         public void OnHostOriginJump()
         {
-            _phaseSendStamp = Time.unscaledTime - PhaseResendSec + JumpResendSec;
+            _phaseSendStamp = StampForJumpResend(Time.unscaledTime);
         }
 
         /// <summary>Schedules an immediate wave-phase broadcast on the next tick (e.g. exiting blackout cruise).</summary>

@@ -847,6 +847,7 @@ internal static partial class Program
             Test("Recreated ocean requires qualification before replay", TestCrestRecreatedRenderer);
             Test("Live merge checks differences in wave shape, not just clock", TestCrestLiveMergeSurface);
             Test(nameof(TestMergeToleranceAndSpectrumSeed), TestMergeToleranceAndSpectrumSeed);
+            Test(nameof(TestFailedLegacyBaseRetry), TestFailedLegacyBaseRetry);
             Test("Interrupted Crest merge preserves displayed surface awaiting a third route", TestCrestInterruptedMerge);
             Test("Extended prewarm is negotiated only where consumed", TestCrestExtendedPrewarmNegotiation);
             if (args.Contains("--crest-clock-only"))

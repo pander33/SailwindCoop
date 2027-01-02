@@ -216,6 +216,132 @@ internal static partial class Program
         Assert(!Merge(0f), "sub-visible weights cannot expose a clock jump");
     }
 
+    private static void TestFailedLegacyBaseRetry()
+    {
+        AuditCrestReplayFix("CrestWaterSync", "TickHost", "TrySendLegacyWaveBase");
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var water = plugin.MainModule.Types.Single(t => t.Name == "CrestWaterSync");
+            var tickHost = water.Methods.Single(m => m.Name == "TickHost");
+            var instrs = tickHost.Body.Instructions;
+            int stampWrites = instrs.Count(i =>
+                i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                i.Operand is FieldReference fr && fr.Name == "_phaseSendStamp");
+            Assert(stampWrites == 1,
+                "TickHost must only write _phaseSendStamp inline on the unified path after build, never prematurely on the legacy path");
+            int unifiedBuildIdx = instrs.TakeWhile(i =>
+                !(i.Operand is MethodReference mr && mr.Name == "TryBuildWaveBaseMessage")).Count();
+            int unifiedWriteIdx = instrs.TakeWhile(i =>
+                !(i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld && i.Operand is FieldReference fr && fr.Name == "_phaseSendStamp")).Count();
+            Assert(unifiedBuildIdx < unifiedWriteIdx && unifiedWriteIdx < instrs.Count,
+                "unified TickHost path preserves updating _phaseSendStamp only after TryBuildWaveBaseMessage succeeds");
+            var helper = water.Methods.Single(m => m.Name == "TrySendLegacyWaveBase");
+            var hInstrs = helper.Body.Instructions;
+            int sendIdx = hInstrs.TakeWhile(i =>
+                !(i.Operand is MethodReference mr && mr.Name == "Invoke" && mr.DeclaringType.Name.StartsWith("Action`2"))).Count();
+            int refWriteIdx = hInstrs.TakeWhile(i => i.OpCode != Mono.Cecil.Cil.OpCodes.Stind_R4).Count();
+            Assert(sendIdx < refWriteIdx && refWriteIdx < hInstrs.Count,
+                "legacy base helper must update phaseSendStamp after handing the packet to send");
+            var reportErr = water.Methods.Single(m => m.Name == "ReportWavePhaseError");
+            Assert(reportErr.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ReportError"),
+                "legacy base send errors must flow through rate-limited CoopLog.ReportError");
+        }
+
+        WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var sync = asm.GetType("SailwindCoop.Sync.CrestWaterSync", true);
+            var trySend = sync.GetMethod("TrySendLegacyWaveBase", flags).MakeGenericMethod(typeof(object));
+            var jumpStamp = sync.GetMethod("StampForJumpResend", flags);
+
+            bool InvokeSend(float now, ref float stamp, System.Func<object> build,
+                System.Action<object, LiteNetLib.DeliveryMethod> send, System.Action<System.Exception> onError)
+            {
+                var args = new object[] { now, stamp, build, send, onError };
+                bool ok = (bool)trySend.Invoke(null, args);
+                stamp = (float)args[1];
+                return ok;
+            }
+
+            float stamp = float.NegativeInfinity;
+            int buildCalls = 0, sentCount = 0;
+            LiteNetLib.DeliveryMethod lastMethod = LiteNetLib.DeliveryMethod.Unreliable;
+            object packet = new object();
+            System.Action<object, LiteNetLib.DeliveryMethod> sendOk = (m, dm) => { sentCount++; lastMethod = dm; };
+
+            // Failed build (shift / render-shedding / unready deps) keeps deadline overdue.
+            Assert(!InvokeSend(20f, ref stamp, () => { buildCalls++; return null; }, sendOk, null) &&
+                buildCalls == 1 && sentCount == 0 && float.IsNegativeInfinity(stamp),
+                "failed legacy build must not advance _phaseSendStamp");
+
+            // Next permitted frame immediately retries and succeeds.
+            Assert(InvokeSend(20.016f, ref stamp, () => { buildCalls++; return packet; }, sendOk, null) &&
+                buildCalls == 2 && sentCount == 1 && lastMethod == LiteNetLib.DeliveryMethod.ReliableOrdered &&
+                stamp == 20.016f,
+                "next permitted frame must immediately retry and stamp after send");
+
+            // 5-second interval preserved after a successful send.
+            Assert(!InvokeSend(25.0f, ref stamp, () => { buildCalls++; return packet; }, sendOk, null) &&
+                buildCalls == 2 && sentCount == 1 && stamp == 20.016f,
+                "5-second legacy resend interval must be preserved");
+            Assert(!InvokeSend(25.016f, ref stamp, () => { buildCalls++; return null; }, sendOk, null) &&
+                buildCalls == 3 && sentCount == 1 && stamp == 20.016f,
+                "overdue build failure after 5s keeps stamp overdue");
+            Assert(InvokeSend(25.032f, ref stamp, () => { buildCalls++; return packet; }, sendOk, null) &&
+                buildCalls == 4 && sentCount == 2 && stamp == 25.032f,
+                "subsequent frame succeeds once dependencies are ready");
+
+            // Jump-triggered faster resend (1s) preserved and retries cleanly if blocked on the first due frame.
+            stamp = (float)jumpStamp.Invoke(null, new object[] { 30f });
+            Assert(!InvokeSend(30.9f, ref stamp, () => { buildCalls++; return packet; }, sendOk, null) &&
+                buildCalls == 4 && sentCount == 2,
+                "jump resend must still wait JumpResendSec before triggering");
+            Assert(!InvokeSend(31.0f, ref stamp, () => { buildCalls++; return null; }, sendOk, null) &&
+                buildCalls == 5 && sentCount == 2 && stamp == 26f,
+                "blocked jump resend keeps deadline overdue");
+            Assert(InvokeSend(31.016f, ref stamp, () => { buildCalls++; return packet; }, sendOk, null) &&
+                buildCalls == 6 && sentCount == 3 && stamp == 31.016f,
+                "next frame completes jump resend and stamps");
+
+            // Exceptions in build or send keep stamp overdue and rate-limit error logs via CoopLog.ReportError.
+            var coopLogType = asm.GetType("SailwindCoop.Runtime.CoopLog", true);
+            var repeatType = coopLogType.GetNestedType("Repeat", System.Reflection.BindingFlags.Public);
+            var reportError = coopLogType.GetMethod("ReportError");
+            var logSource = new BepInEx.Logging.ManualLogSource("CrestLegacyRetrySmoke");
+            int emittedErrors = 0;
+            logSource.LogEvent += (_, __) => emittedErrors++;
+            object coopLog = System.Activator.CreateInstance(coopLogType, logSource, true);
+            object repeat = System.Activator.CreateInstance(repeatType);
+            System.Action<System.Exception> onError = e =>
+            {
+                var rArgs = new object[] { "[CrestWaterSync] Could not send wave phases", e.Message, repeat };
+                reportError.Invoke(coopLog, rArgs);
+                repeat = rArgs[2];
+            };
+
+            for (int i = 0; i < 6; i++)
+            {
+                Assert(!InvokeSend(37f + i * 0.016f, ref stamp,
+                    () => throw new System.InvalidOperationException("boom"), sendOk, onError) &&
+                    stamp == 31.016f,
+                    "build exception must keep stamp overdue and route to error handler");
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                Assert(!InvokeSend(37.2f + i * 0.016f, ref stamp, () => packet,
+                    (_, __) => throw new System.InvalidOperationException("send failed"), onError) &&
+                    stamp == 31.016f,
+                    "send exception must keep stamp overdue so packet is retried");
+            }
+            int occurrences = (int)repeatType.GetProperty("Occurrences").GetValue(repeat);
+            Assert(occurrences == 10 && emittedErrors == 3,
+                "repeated legacy send exceptions must be rate-limited by CoopLog.ReportError");
+            Assert(InvokeSend(37.5f, ref stamp, () => packet, sendOk, onError) &&
+                sentCount == 4 && stamp == 37.5f,
+                "recovery after transient exception sends immediately and updates stamp");
+        });
+    }
+
     private static void TestCrestInterruptedMerge()
     {
         var buffer = new CrestWaveReplayBuffer();
