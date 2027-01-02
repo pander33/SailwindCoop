@@ -25,6 +25,8 @@ namespace SailwindCoop.Sync
         private static Type _stateType;
         private static MethodInfo _of, _set, _encode, _decode, _key;
         private static FieldInfo _current, _committed, _pending;
+        private static FieldInfo _colorSource, _baseColor, _repaint, _paintCanvas, _canvasMat, _canvasTwin;
+        private static MethodInfo _isEmptyPaint;
         private static bool _receivedBaseline;
         private static readonly Dictionary<string, string> Paint = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, Sail> Installed = new Dictionary<string, Sail>(StringComparer.Ordinal);
@@ -63,6 +65,8 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             _adapterReady = false;
+            _colorSource = _baseColor = _repaint = _paintCanvas = _canvasMat = _canvasTwin = null;
+            _isEmptyPaint = null;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info.Instance == null) return;
             var asm = info.Instance.GetType().Assembly;
             var emblem = asm.GetType("SailEmblems.SailEmblem", true);
@@ -79,10 +83,71 @@ namespace SailwindCoop.Sync
             if (_of == null || _set == null || _current?.FieldType != _stateType || _committed?.FieldType != _stateType || _encode == null ||
                 _decode == null || _key == null || _pending == null || !typeof(IDictionary).IsAssignableFrom(_pending.FieldType))
                 throw new MissingMemberException("Sail Emblems' committed paint contract changed.");
+            // Local color integration is independent of session negotiation. This private
+            // presentation contract is qualified against Sail Emblems 1.2.2 only.
+            try
+            {
+                if (info.Metadata.Version == new Version(1, 2, 2) && asm.GetName().Version == new Version(1, 2, 2, 0))
+                {
+                    _colorSource = AccessTools.Field(emblem, "source");
+                    _baseColor = AccessTools.Field(emblem, "sailColor");
+                    _repaint = AccessTools.Field(emblem, "repaint");
+                    _paintCanvas = AccessTools.Field(emblem, "pc");
+                    _canvasMat = AccessTools.Field(_paintCanvas?.FieldType, "Mat");
+                    _canvasTwin = AccessTools.Field(_paintCanvas?.FieldType, "Twin");
+                    _isEmptyPaint = AccessTools.PropertyGetter(_stateType, "IsEmpty");
+                }
+            }
+            catch (Exception e) { Warn("bind optional furled color contract", e); }
             _adapterReady = true;
             Plugin.Logger.LogInfo("[SailCustomization] Ready for Sail Customization " + info.Metadata.Version);
         }
 
+        // 1.2.2 Recoloured reads ClothSlot.OnCloth and returns on the native placeholder.
+        // Refresh/LateUpdate consumes repaint against its own source and writes Worn (the
+        // stored unfurled material while furled). Never tint the vendor's baked canvas,
+        // take ownership of its material, or create an emblem just to change a color.
+        internal static bool TryRecolorFurledEmblem(Sail sail, Material worn, Color color, out Material nextWorn)
+        {
+            nextWorn = worn;
+            bool ownsWorn = false;
+            if (_colorSource?.FieldType != typeof(Material) || _baseColor?.FieldType != typeof(Color) ||
+                _repaint?.FieldType != typeof(bool) || _canvasMat?.FieldType != typeof(Material) ||
+                _canvasTwin?.FieldType != typeof(Material) || _isEmptyPaint == null || worn == null ||
+                worn == Refs.emptyMaterial) return false;
+            try
+            {
+                var emblem = _of.Invoke(null, new object[] { sail, false }) as UnityEngine.Object;
+                if (emblem == null || (bool)_isEmptyPaint.Invoke(_current.GetValue(emblem), null)) return false;
+                var canvas = _paintCanvas.GetValue(emblem);
+                var mat = canvas != null ? _canvasMat.GetValue(canvas) as Material : null;
+                var twin = canvas != null ? _canvasTwin.GetValue(canvas) as Material : null;
+                var source = _colorSource.GetValue(emblem) as Material;
+                if (source == null || source == Refs.emptyMaterial || source == mat || source == twin) return false;
+                // Verify the exact representation of this sail, not ownership of
+                // the base material: Refresh can copy a shared renderer reference into source.
+                ownsWorn = worn == source || worn == mat || worn == twin ||
+                    (mat != null && mat.mainTexture != null && worn.mainTexture == mat.mainTexture) ||
+                    (twin != null && twin.mainTexture != null && worn.mainTexture == twin.mainTexture);
+                if (!ownsWorn) return false;
+                if (source.HasProperty("_Color"))
+                {
+                    var writable = SailColorLifecyclePatches.ResolvePrivateEmblemSource(sail, source, worn, out var projectedWorn);
+                    // The vendor retains this private base for TakeOff and later paint jobs.
+                    // Never destroy or modify its prior foreign source. Reuse an already
+                    // owned base on subsequent recolors; cleaning up the sail releases it.
+                    if (writable != source) _colorSource.SetValue(emblem, writable);
+                    nextWorn = projectedWorn;
+                    writable.color = color;
+                }
+                _baseColor.SetValue(emblem, color);
+                _repaint.SetValue(emblem, true);
+                return true;
+            }
+            // An optional repaint fault must not fall through to tinting an already
+            // identified baked canvas. Keep the vendor representation intact.
+            catch (Exception e) { Warn("repaint furled sail", e); return ownsWorn; }
+        }
         public static void Tick()
         {
             if (!Active || CoopBehaviour.Instance?.PlayingCoop != true) return;

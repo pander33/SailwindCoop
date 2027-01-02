@@ -48,6 +48,7 @@ int CountEmptyInstances()
 
 int emptyBefore = CountEmptyInstances();
 GameObject sailAObj = null, sailBObj = null;
+Material foreignCanvas = null;
 try
 {
     sailAObj = UnityEngine.Object.Instantiate(prefab);
@@ -98,6 +99,17 @@ try
     if (sailB.cloth.GetComponent<Renderer>().sharedMaterial.color != colors[1])
         throw new Exception("Sail B color changed after second furl/unfurl cycle.");
 
+    // A renderer installed by a tint/paint mod may deliberately use a non-palette
+    // color or a baked white canvas. A subsequent Unfurl must respect that material.
+    furlM.Invoke(reefA, null);
+    foreignCanvas = new Material(prefabClothMat);
+    foreignCanvas.color = new Color(0.37f, 0.63f, 0.89f, 1f);
+    var expectedForeignColor = foreignCanvas.color;
+    unfurledF.SetValue(reefA, foreignCanvas);
+    unfurlM.Invoke(reefA, null);
+    if (sailA.cloth.GetComponent<Renderer>().sharedMaterial != foreignCanvas || foreignCanvas.color != expectedForeignColor)
+        throw new Exception("Unfurl changed another mod's canvas or tint.");
+
     // 4. Verify DestroyImmediate triggers SailMaterialOwner cleanup (no leaked materials).
     var aClothMat = sailA.cloth.GetComponent<Renderer>().sharedMaterial;
     var aFurledMat = reefA.furledSail.sharedMaterial;
@@ -112,4 +124,5 @@ finally
 {
     if (sailAObj != null) UnityEngine.Object.DestroyImmediate(sailAObj);
     if (sailBObj != null) UnityEngine.Object.DestroyImmediate(sailBObj);
+    if (foreignCanvas != null) UnityEngine.Object.DestroyImmediate(foreignCanvas);
 }

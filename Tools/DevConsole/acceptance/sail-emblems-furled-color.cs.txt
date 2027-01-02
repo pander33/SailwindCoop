@@ -1,0 +1,101 @@
+// Run only with Sail Emblems 1.2.2 at the title screen of an isolated acceptance copy.
+// Real vendor field/binding fixture: verifies the repaint request reaches the private owner
+// without changing its baked canvas. A separate two-client sail test must inspect actual artwork.
+if (GameState.playing || !System.Text.RegularExpressions.Regex.IsMatch(Application.productName, "^Sw[0-9a-f]{5}[A-E]$") ||
+    System.IO.Path.GetFileName(Application.persistentDataPath) != Application.productName || !PrefabsDirectory.instance)
+    throw new InvalidOperationException("Requires an isolated acceptance copy at the title screen.");
+
+var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+var bfs = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+System.Reflection.Assembly vendor = null;
+foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+    if (asm.GetName().Name == "SailEmblems") { vendor = asm; break; }
+if (vendor == null || vendor.GetName().Version != new Version(1,2,2,0)) throw new Exception("Requires Sail Emblems 1.2.2.");
+var emblemType = vendor.GetType("SailEmblems.SailEmblem", true);
+var stateType = vendor.GetType("SailEmblems.EmblemState", true);
+GameObject prefab = null;
+var colors = PrefabsDirectory.instance.sailColors;
+int target = -1;
+for (int i = 0; i < colors.Length; i++)
+    if (colors[i] != Color.white && colors[i] != colors[0]) { target = i; break; }
+if (target < 0) throw new Exception("Need a distinct nonwhite palette color.");
+foreach (var candidate in PrefabsDirectory.instance.sails)
+    if (candidate != null && candidate.GetComponent<Sail>()?.cloth != null && candidate.GetComponent<ReefEffectAnimUniversal>()?.furledSail != null)
+    { prefab = candidate; break; }
+if (prefab == null) throw new Exception("Need a native sail template.");
+GameObject root = null, second = null; Material source = null, baked = null;
+try
+{
+    root = UnityEngine.Object.Instantiate(prefab);
+    var sail = root.GetComponent<Sail>();
+    var reef = root.GetComponent<ReefEffectAnimUniversal>();
+    var cloth = sail.cloth.GetComponent<Renderer>();
+    typeof(ReefEffectAnimUniversal).GetField("sail", bf).SetValue(reef, sail);
+    reef.debugToggleCloth = true;
+    sail.ChangeSailColor(0);
+    var initial = cloth.sharedMaterial;
+    var emblem = emblemType.GetMethod("Of", bfs).Invoke(null, new object[] { sail, true });
+    var slotField = emblemType.GetField("slot", bf);
+    slotField.SetValue(emblem, slotField.FieldType.GetMethod("Of", bfs).Invoke(null, new object[] { sail }));
+    var state = Activator.CreateInstance(stateType);
+    stateType.GetField("Id", bf).SetValue(state, "fixture");
+    emblemType.GetField("State", bf).SetValue(emblem, state);
+    var pcField = emblemType.GetField("pc", bf);
+    var canvas = pcField.GetValue(emblem);
+    source = new Material(initial);
+    Color sharedColor = source.color;
+    second = UnityEngine.Object.Instantiate(prefab);
+    var otherCloth = second.GetComponent<Sail>().cloth.GetComponent<Renderer>();
+    otherCloth.sharedMaterial = source;
+    baked = new Material(initial); baked.color = Color.white;
+    pcField.FieldType.GetField("Mat", bf).SetValue(canvas, baked);
+    emblemType.GetField("source", bf).SetValue(emblem, source);
+    var saved = typeof(ReefEffectAnimUniversal).GetField("unfurledMaterial", bf);
+    var isFurled = typeof(ReefEffectAnimUniversal).GetField("isFurled", bf);
+    saved.SetValue(reef, baked); isFurled.SetValue(reef, true); cloth.sharedMaterial = Refs.emptyMaterial;
+    emblemType.GetField("repaint", bf).SetValue(emblem, false);
+    sail.ChangeSailColor(target);
+    var sourceField = emblemType.GetField("source", bf);
+    var privateSource = sourceField.GetValue(emblem) as Material;
+    if (!(bool)emblemType.GetField("repaint", bf).GetValue(emblem) ||
+        (Color)emblemType.GetField("sailColor", bf).GetValue(emblem) != colors[target] ||
+        privateSource == null || privateSource == source || privateSource.color != colors[target])
+        throw new Exception("Vendor owner did not receive a private new-color source and repaint.");
+    if (source.color != sharedColor || otherCloth.sharedMaterial != source || otherCloth.sharedMaterial.color != sharedColor)
+        throw new Exception("A recolor mutated the base material of sail B.");
+    if (baked.color != Color.white || (Material)saved.GetValue(reef) != baked || cloth.sharedMaterial != Refs.emptyMaterial)
+        throw new Exception("Furled color change modified the baked material or placeholder.");
+    sail.ChangeSailColor(target);
+    if ((Material)sourceField.GetValue(emblem) != privateSource) throw new Exception("Repeated color allocated another private base.");
+    var furl = typeof(ReefEffectAnimUniversal).GetMethod("Furl", bf);
+    var unfurl = typeof(ReefEffectAnimUniversal).GetMethod("Unfurl", bf);
+    unfurl.Invoke(reef, null);
+    if (cloth.sharedMaterial != baked || baked.color != Color.white)
+        throw new Exception("Unfurl tinted/replaced the baked canvas.");
+    // Native TakeOff must restore the private source, not retint the shared original.
+    isFurled.SetValue(reef, true); saved.SetValue(reef, baked); cloth.sharedMaterial = Refs.emptyMaterial;
+    emblemType.GetField("State", bf).SetValue(emblem, Activator.CreateInstance(stateType));
+    emblemType.GetMethod("Refresh", bf).Invoke(emblem, null);
+    if ((Material)saved.GetValue(reef) != privateSource || source.color != sharedColor)
+        throw new Exception("Vendor TakeOff did not restore the private source.");
+    unfurl.Invoke(reef, null);
+    if (cloth.sharedMaterial != privateSource || privateSource.color != colors[target])
+        throw new Exception("Private source was unavailable after removing the emblem.");
+    // Simulate a later foreign rebind while a paint job is pending (no baked material).
+    emblemType.GetField("State", bf).SetValue(emblem, state);
+    sourceField.SetValue(emblem, source);
+    isFurled.SetValue(reef, true); saved.SetValue(reef, source); cloth.sharedMaterial = Refs.emptyMaterial;
+    sail.ChangeSailColor(target);
+    var nextSource = sourceField.GetValue(emblem) as Material;
+    if (nextSource == null || nextSource == privateSource || nextSource == source ||
+        (Material)saved.GetValue(reef) != nextSource || source.color != sharedColor)
+        throw new Exception("Pending paint did not detach both references after a foreign rebind.");
+    return "PASS Sail Emblems 1.2.2 repaint; two sails share source safely; TakeOff and pending base rebind";
+}
+finally
+{
+    if (root != null) UnityEngine.Object.DestroyImmediate(root);
+    if (second != null) UnityEngine.Object.DestroyImmediate(second);
+    if (source != null) UnityEngine.Object.DestroyImmediate(source);
+    if (baked != null) UnityEngine.Object.DestroyImmediate(baked);
+}

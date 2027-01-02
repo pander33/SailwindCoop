@@ -1,7 +1,7 @@
 // devrun.ps1 -File Tools/DevConsole/acceptance/rope-materials.cs.txt
 // Run at the title screen of a disposable prepare-acceptance-copies build.
 // Verifies independent UV offsets for simultaneous GPButtonRopeWinch and
-// MooringRopeLengthAdjuster activity via MaterialPropertyBlock, and 0 pullMaterial
+// MooringRopeLengthAdjuster activity, preserving foreign property blocks, and 0 pullMaterial
 // leaks from MooringRopeLengthAdjuster.Awake().
 if (GameState.playing || !System.Text.RegularExpressions.Regex.IsMatch(Application.productName, "^Sw[0-9a-f]{5}[A-E]$") ||
     System.IO.Path.GetFileName(Application.persistentDataPath) != Application.productName)
@@ -33,6 +33,10 @@ float origLen1 = w1.rope.currentLength, origLen2 = w2.rope.currentLength;
 bool origClick1 = (bool)isClickedF.GetValue(w1), origClick2 = (bool)isClickedF.GetValue(w2);
 var sharedBefore1 = lr1.sharedMaterial;
 var sharedBefore2 = lr2.sharedMaterial;
+var originalBlock = new MaterialPropertyBlock(); lr1.GetPropertyBlock(originalBlock);
+var foreignBlock = new MaterialPropertyBlock(); lr1.GetPropertyBlock(foreignBlock);
+foreignBlock.SetFloat("_CoopForeignProof", 3f); lr1.SetPropertyBlock(foreignBlock);
+GameObject copiedRope = null; Material foreignReplacement = null;
 try
 {
     w1.rope.currentLength = 1.2f;
@@ -43,36 +47,53 @@ try
     updateMatM.Invoke(w2, null);
 
     var b1 = new MaterialPropertyBlock();
-    var b2 = new MaterialPropertyBlock();
     lr1.GetPropertyBlock(b1);
-    lr2.GetPropertyBlock(b2);
-    float off1 = b1.GetVector("_MainTex_ST").z;
-    float off2 = b2.GetVector("_MainTex_ST").z;
+    if (b1.GetFloat("_CoopForeignProof") != 3f)
+        throw new Exception("Winch animation overwrote an existing foreign property.");
+    float off1 = lr1.sharedMaterial.mainTextureOffset.x;
+    float off2 = lr2.sharedMaterial.mainTextureOffset.x;
     if (Mathf.Abs(off1 - 12f) > 0.01f || Mathf.Abs(off2 - 34.5f) > 0.01f)
         throw new Exception($"Winch UV offsets interfered: off1={off1}, off2={off2}");
-    if (lr1.sharedMaterial != sharedBefore1 || lr2.sharedMaterial != sharedBefore2)
-        throw new Exception("Winch switched sharedMaterial instead of using MaterialPropertyBlock.");
+    if (lr1.sharedMaterial == lr2.sharedMaterial || lr1.sharedMaterial == sharedBefore1 || lr2.sharedMaterial == sharedBefore2)
+        throw new Exception("Winches must own independent temporary UV materials.");
 
-    // Release and confirm property block clears
+    var ropeIsoType = typeof(CoopBehaviour).Assembly.GetType("SailwindCoop.Sync.RopeMaterialIsolationPatches", true);
+    copiedRope = new GameObject("copied rope visual");
+    copiedRope.SetActive(false);
+    var copiedLr = copiedRope.AddComponent<LineRenderer>();
+    copiedLr.sharedMaterial = lr1.sharedMaterial;
+    ropeIsoType.GetMethod("RestoreInheritedUnder", bfs).Invoke(null, new object[] { copiedRope });
+    if (copiedLr.sharedMaterial != sharedBefore1) throw new Exception("Copied rope retained a foreign temporary material.");
+
+    // Another mod may update a property or swap its material while a rope is active.
+    b1.SetFloat("_CoopForeignProof", 7f);
+    lr1.SetPropertyBlock(b1);
+    foreignReplacement = new Material(sharedBefore2);
+    lr2.sharedMaterial = foreignReplacement;
     isClickedF.SetValue(w1, false);
     isClickedF.SetValue(w2, false);
     updateMatM.Invoke(w1, null);
     updateMatM.Invoke(w2, null);
     lr1.GetPropertyBlock(b1);
-    if (!b1.isEmpty) throw new Exception("Winch property block was not cleared on release.");
+    if (b1.GetFloat("_CoopForeignProof") != 7f || lr1.sharedMaterial != sharedBefore1 || lr2.sharedMaterial != foreignReplacement)
+        throw new Exception("Winch release lost an intervening foreign property or material change.");
 
-    // Also verify RopeMaterialIsolationPatches.Clear() resets live overrides (in-place disconnect case).
+    // Clear must also release an active lease, without touching the foreign block.
     isClickedF.SetValue(w1, true);
     updateMatM.Invoke(w1, null);
-    var ropeIsoType = typeof(CoopBehaviour).Assembly.GetType("SailwindCoop.Sync.RopeMaterialIsolationPatches", true);
     ropeIsoType.GetMethod("Clear", bfs).Invoke(null, null);
     lr1.GetPropertyBlock(b1);
-    if (!b1.isEmpty) throw new Exception("RopeMaterialIsolationPatches.Clear() did not reset active LineRenderer property block.");
+    if (b1.GetFloat("_CoopForeignProof") != 7f || lr1.sharedMaterial != sharedBefore1)
+        throw new Exception("RopeMaterialIsolationPatches.Clear() lost foreign data or retained its material.");
     isClickedF.SetValue(w1, false);
     updateMatM.Invoke(w1, null);
 }
 finally
 {
+    lr1.SetPropertyBlock(originalBlock);
+    if (copiedRope != null) UnityEngine.Object.DestroyImmediate(copiedRope);
+    lr2.sharedMaterial = sharedBefore2;
+    if (foreignReplacement != null) UnityEngine.Object.DestroyImmediate(foreignReplacement);
     w1.rope.currentLength = origLen1;
     w2.rope.currentLength = origLen2;
     isClickedF.SetValue(w1, origClick1);
@@ -115,4 +136,4 @@ if (adjLr.sharedMaterial != adjDefBefore)
 var resetMethod = typeof(MooringSync).GetMethod("ResetAdjusterVisual", bfs);
 resetMethod.Invoke(null, new object[] { sampleAdj });
 
-return "PASS independent winch UV property blocks, adjuster Awake non-leak, adjuster OnPickup/ResetAdjusterVisual isolation";
+return "PASS independent winch UV materials and preserved foreign properties, adjuster Awake non-leak, adjuster OnPickup/ResetAdjusterVisual isolation";

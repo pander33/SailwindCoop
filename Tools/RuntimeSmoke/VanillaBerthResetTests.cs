@@ -90,8 +90,9 @@ internal static class VanillaBerthResetTests
             // Sail color lifecycle and rope material isolation hooks
             Require(Method(sailPatches, "PreChangeSailColor") != null &&
                     Method(sailPatches, "PostChangeSailColor") != null &&
+                    Method(sailPatches, "PreFurl") != null &&
                     Method(sailPatches, "PostFurl") != null &&
-                    Method(sailPatches, "PostUnfurl") != null,
+                    !sailPatches.Methods.Any(m => m.Name == "PostUnfurl" && Calls(m, "set_color")),
                 "SailColorLifecyclePatches hooks missing");
             Require(Method(ropePatches, "PreWinchUpdateMaterial") != null &&
                     Method(ropePatches, "PreWinchAttachToController") != null &&
@@ -101,7 +102,7 @@ internal static class VanillaBerthResetTests
                     Method(ropePatches, "PostAdjusterUpdate") != null,
                 "RopeMaterialIsolationPatches hooks missing");
             Require(Calls(Method(mooringSync, "ResetAdjusterVisual"), "ClearRendererOverride"),
-                "MooringSync.ResetAdjusterVisual must clear rope property-block overrides");
+                "MooringSync.ResetAdjusterVisual must release the temporary owned rope UV material");
             Require(coop.Methods.Any(m => m.HasBody && (Calls(m, "Apply") || m.Body.Instructions.Any(i =>
                     i.Operand is MethodReference mr && mr.DeclaringType.Name == "SailColorLifecyclePatches" && mr.Name == "Apply"))) &&
                     coop.Methods.Any(m => m.HasBody && m.Body.Instructions.Any(i =>

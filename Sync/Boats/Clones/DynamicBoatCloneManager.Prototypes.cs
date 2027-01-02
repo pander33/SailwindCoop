@@ -347,6 +347,7 @@ namespace SailwindCoop.Sync
                         ?? (hasMooringSet ? targetMoorings.mooringSet.transform : FindSiblingRopeParent(targetMoorings, targetBody.transform))
                         ?? targetBody.transform;
                     GameObject dupRopeObj = UnityEngine.Object.Instantiate(ropeObj, targetParent);
+                    RopeMaterialIsolationPatches.RestoreInheritedUnder(dupRopeObj);
                     dupRopeObj.name = cloneSceneIndex > 0 ? (ropeObj.name + "_CoopClone_" + cloneSceneIndex) : ropeObj.name;
                     if (bodyTransformMap != null)
                         MapHierarchyRecursive(ropeObj.transform, dupRopeObj.transform, bodyTransformMap);

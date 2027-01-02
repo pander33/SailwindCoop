@@ -11,6 +11,7 @@ namespace SailwindCoop.Sync
         internal static void PreparePrototype(GameObject protoBody, GameObject templateBody)
         {
             if (protoBody == null) return;
+            RopeMaterialIsolationPatches.RestoreInheritedUnder(protoBody);
             BoatClonePaint.StripInherited(protoBody);
             BoatCloneDirt.StripInherited(protoBody);
             SailColorLifecyclePatches.StripInheritedUnder(protoBody);
@@ -22,6 +23,7 @@ namespace SailwindCoop.Sync
         internal static void PrepareClone(GameObject clonedBody, GameObject templateBody, bool fromPrototype)
         {
             if (clonedBody == null) return;
+            RopeMaterialIsolationPatches.RestoreInheritedUnder(clonedBody);
             BoatClonePaint.StripInherited(clonedBody);
             BoatCloneDirt.StripInherited(clonedBody);
             SailColorLifecyclePatches.StripInheritedUnder(clonedBody);

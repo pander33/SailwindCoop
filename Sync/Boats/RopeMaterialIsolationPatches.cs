@@ -9,14 +9,58 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Isolates per-rope UV animation for GPButtonRopeWinch and MooringRopeLengthAdjuster using
-    /// MaterialPropertyBlock (_MainTex_ST) on the shared Standard rope material, and stops
+    /// short-lived, explicitly owned UV material copies, leaving foreign property blocks untouched, and stops
     /// MooringRopeLengthAdjuster.Awake() from leaking a new static pullMaterial on every boat clone.
     /// </summary>
     internal static class RopeMaterialIsolationPatches
     {
         private static readonly int MainTexStId = Shader.PropertyToID("_MainTex_ST");
-        private static readonly MaterialPropertyBlock ScratchBlock = new MaterialPropertyBlock();
-        private static readonly Dictionary<int, LineRenderer> OverriddenRenderers = new Dictionary<int, LineRenderer>();
+        // Unity 2019 cannot remove a single property from a MaterialPropertyBlock or
+        // enumerate foreign properties. A bounded active lease avoids corrupting those
+        // blocks (including writes made during the interaction) and avoids static UV sharing.
+        private static readonly Dictionary<int, RopeUvLease> OverriddenRenderers = new Dictionary<int, RopeUvLease>();
+        private static readonly Dictionary<Material, Material> AnimatedSources = new Dictionary<Material, Material>();
+
+        private sealed class RopeUvLease
+        {
+            internal LineRenderer Renderer;
+            internal Material Source, Owned;
+            internal RopeUvOwner Owner;
+
+            internal void Release()
+            {
+                AnimatedSources.Remove(Owned);
+                try
+                {
+                    if (Renderer != null && Renderer.sharedMaterial == Owned)
+                        Renderer.sharedMaterial = Source;
+                }
+                finally { if (Owned != null) UnityEngine.Object.Destroy(Owned); }
+            }
+        }
+
+        // Native or modded rope renderers can also be destroyed outside clone teardown.
+        // The nonserialized id is deliberately rebound only by a real active lease.
+        internal sealed class RopeUvOwner : MonoBehaviour
+        {
+            private int _id;
+            internal bool Matches(int id) => _id == id;
+            internal void Bind(int id) => _id = id;
+            private void OnDisable() => ReleaseOwned();
+            private void OnDestroy() => ReleaseOwned();
+            private void ReleaseOwned()
+            {
+                try
+                {
+                    if (OverriddenRenderers.TryGetValue(_id, out var lease) && ReferenceEquals(lease.Owner, this))
+                    {
+                        OverriddenRenderers.Remove(_id);
+                        lease.Release();
+                    }
+                }
+                catch (Exception e) { Report(e); }
+            }
+        }
         private static bool _usedVanillaWinchFallback;
 
         private static readonly AccessTools.FieldRef<GPButtonRopeWinch, LineRenderer> WinchRopeEffectRef =
@@ -133,21 +177,18 @@ namespace SailwindCoop.Sync
                     var mat = lr.sharedMaterial;
                     if (mat == null || !mat.HasProperty(MainTexStId))
                     {
+                        ClearRendererOverride(lr);
                         _usedVanillaWinchFallback = true;
                         return true;
                     }
 
                     Vector4 st = mat.GetVector(MainTexStId);
                     st.z = __instance.rope.currentLength * 10f;
-                    ScratchBlock.Clear();
-                    lr.GetPropertyBlock(ScratchBlock);
-                    ScratchBlock.SetVector(MainTexStId, st);
-                    lr.SetPropertyBlock(ScratchBlock);
-                    OverriddenRenderers[id] = lr;
+                    ApplyUv(lr, st);
                 }
-                else if (OverriddenRenderers.Remove(id))
+                else if (OverriddenRenderers.ContainsKey(id))
                 {
-                    lr.SetPropertyBlock(null);
+                    ClearRendererOverride(lr);
                 }
                 else if (_usedVanillaWinchFallback)
                 {
@@ -234,9 +275,9 @@ namespace SailwindCoop.Sync
                 int id = lr.GetInstanceID();
                 if (__instance.held != null)
                 {
-                    if (__instance.boatAttachment == null || __instance.mooringRope == null) return;
+                    if (__instance.boatAttachment == null || __instance.mooringRope == null) { ClearRendererOverride(lr); return; }
                     var mat = lr.sharedMaterial;
-                    if (mat == null || !mat.HasProperty(MainTexStId)) return;
+                    if (mat == null || !mat.HasProperty(MainTexStId)) { ClearRendererOverride(lr); return; }
 
                     float num = Vector3.SqrMagnitude(__instance.transform.position - __instance.boatAttachment.position) * 6f;
                     Vector4 st = new Vector4(
@@ -244,28 +285,73 @@ namespace SailwindCoop.Sync
                         0.44f,
                         num * -0.002f + __instance.mooringRope.currentRopeLengthSquared * 15f,
                         0f);
-                    ScratchBlock.Clear();
-                    lr.GetPropertyBlock(ScratchBlock);
-                    ScratchBlock.SetVector(MainTexStId, st);
-                    lr.SetPropertyBlock(ScratchBlock);
-                    OverriddenRenderers[id] = lr;
+                    ApplyUv(lr, st);
                 }
                 else if (OverriddenRenderers.ContainsKey(id) && !ReadAdjusterReturning(__instance))
                 {
-                    OverriddenRenderers.Remove(id);
-                    lr.SetPropertyBlock(null);
+                    ClearRendererOverride(lr);
                 }
             }
             catch (Exception e) { Report(e); }
         }
 
+        private static void ApplyUv(LineRenderer lr, Vector4 st)
+        {
+            int id = lr.GetInstanceID();
+            if (OverriddenRenderers.TryGetValue(id, out var lease) &&
+                (lease.Renderer != lr || lease.Owned == null || lr.sharedMaterial != lease.Owned))
+            {
+                OverriddenRenderers.Remove(id);
+                lease.Release();
+                lease = null;
+            }
+            if (lease == null)
+            {
+                var source = lr.sharedMaterial;
+                if (source != null && AnimatedSources.TryGetValue(source, out var original)) source = original;
+                if (source == null || !source.HasProperty(MainTexStId)) return;
+                RopeUvOwner owner = null;
+                foreach (var candidate in lr.GetComponents<RopeUvOwner>())
+                    if (candidate.Matches(id) || candidate.Matches(0)) { owner = candidate; break; }
+                if (owner == null) owner = lr.gameObject.AddComponent<RopeUvOwner>();
+                owner.Bind(id);
+                var owned = new Material(source);
+                lease = new RopeUvLease { Renderer = lr, Source = source, Owned = owned, Owner = owner };
+                try
+                {
+                    AnimatedSources.Add(owned, source);
+                    OverriddenRenderers.Add(id, lease);
+                    lr.sharedMaterial = owned;
+                }
+                catch
+                {
+                    OverriddenRenderers.Remove(id);
+                    lease.Release();
+                    throw;
+                }
+            }
+            lease.Owned.mainTextureScale = new Vector2(st.x, st.y);
+            lease.Owned.mainTextureOffset = new Vector2(st.z, st.w);
+        }
+
         internal static void ClearRendererOverride(LineRenderer lr)
         {
             if (lr == null) return;
-            if (OverriddenRenderers.Remove(lr.GetInstanceID()))
-                lr.SetPropertyBlock(null);
+            int id = lr.GetInstanceID();
+            if (!OverriddenRenderers.TryGetValue(id, out var lease)) return;
+            OverriddenRenderers.Remove(id);
+            lease.Release();
         }
 
+        // Inactive prototypes and clones copy serialized renderer materials. Do not retain
+        // a temporary material that will be destroyed when the source rope is released.
+        internal static void RestoreInheritedUnder(GameObject root)
+        {
+            if (root == null || AnimatedSources.Count == 0) return;
+            foreach (var lr in root.GetComponentsInChildren<LineRenderer>(true))
+                if (lr != null && lr.sharedMaterial != null && AnimatedSources.TryGetValue(lr.sharedMaterial, out var source))
+                    lr.sharedMaterial = source;
+        }
         internal static void ClearOverridesUnder(GameObject root)
         {
             if (root == null || OverriddenRenderers.Count == 0) return;
@@ -277,12 +363,13 @@ namespace SailwindCoop.Sync
         {
             _usedVanillaWinchFallback = false;
             if (OverriddenRenderers.Count == 0) return;
-            foreach (var lr in OverriddenRenderers.Values)
+            foreach (var lease in OverriddenRenderers.Values)
             {
-                try { if (lr != null) lr.SetPropertyBlock(null); }
+                try { lease.Release(); }
                 catch (Exception e) { Report(e); }
             }
             OverriddenRenderers.Clear();
+            AnimatedSources.Clear();
         }
     }
 }
