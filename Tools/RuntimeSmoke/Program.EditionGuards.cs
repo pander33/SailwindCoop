@@ -52,5 +52,13 @@ internal static partial class Program
             Assert((Text(value) >= 0) == full, edition + " command text " + value);
         Assert(code.Any(i => i.Operand is MethodReference m && (m.Name == "AbortAllUploads" || m.Name == "Invalidate")) == full,
             edition + " transfer cancellation");
+
+        var prefabOffer = host.Methods.Single(m => m.Name == "PrefabOffer");
+        var offerCode = prefabOffer.Body.Instructions;
+        Assert(offerCode.Any(i => i.Operand is MethodReference m && m.Name == "AccumulateCatalogTotals") == full,
+            edition + " PrefabOffer total recalculation helper");
+        var sharing = module.GetType("SailwindCoop.WorldServer.ServerModSharing");
+        Assert(sharing.Methods.Any(m => m.Name == "AccumulateCatalogTotals") == full,
+            edition + " ServerModSharing.AccumulateCatalogTotals presence");
     }
 }

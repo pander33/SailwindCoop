@@ -844,7 +844,7 @@ namespace SailwindCoop.WorldServer
             };
         }
 
-        private static void AccumulateCatalogTotals(ModEntry entry, ref int totalFiles, ref long totalBytes)
+        internal static void AccumulateCatalogTotals(ModEntry entry, ref int totalFiles, ref long totalBytes)
         {
             if (entry == null || entry.Files == null) return;
             totalFiles += entry.Files.Length;

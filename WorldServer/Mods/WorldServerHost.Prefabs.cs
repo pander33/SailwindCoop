@@ -40,7 +40,7 @@ namespace SailwindCoop.WorldServer
         // see the same plugin as both an installation candidate and a prohibited mod.
         internal static ServerModCatalogSnapshot PrefabOffer(ServerModCatalogSnapshot catalog, HashSet<string> offenders)
         {
-            if (offenders.Count == 0) return catalog;
+            if (catalog == null || catalog.Entries == null || offenders == null || offenders.Count == 0) return catalog;
             var indices = Enumerable.Range(0, catalog.Entries.Length).Where(i =>
                 catalog.Entries[i]?.Plugins?.Any(p => p?.Guid != null && offenders.Contains(p.Guid.Trim())) != true).ToArray();
             if (indices.Length == catalog.Entries.Length) return catalog;
@@ -49,8 +49,10 @@ namespace SailwindCoop.WorldServer
             // File requests use manifest indices, even after removing a middle entry.
             if (catalog.Items?.Length == catalog.Entries.Length)
                 offer.Items = indices.Select(i => catalog.Items[i]).ToArray();
-            offer.TotalFiles = catalog.TotalFiles;
-            offer.TotalBytes = catalog.TotalBytes;
+            offer.TotalFiles = 0;
+            offer.TotalBytes = 0L;
+            for (int i = 0; i < offer.Entries.Length; i++)
+                ServerModSharing.AccumulateCatalogTotals(offer.Entries[i], ref offer.TotalFiles, ref offer.TotalBytes);
 #endif
             return offer;
         }
