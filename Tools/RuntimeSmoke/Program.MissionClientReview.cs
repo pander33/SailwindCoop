@@ -78,16 +78,19 @@ internal static partial class Program
             var onAuth = Find("PostalExpansionCompat", "OnAuthorityChanged");
             var onReplaced = Find("PostalExpansionCompat", "OnLeaderReplaced");
             var onCrew = Find("PostalExpansionCompat", "OnCrewRosterChanged");
+            var resetPostal = Find("PostalExpansionCompat", "Reset");
             Assert(Calls(guestBoard, "IsLeaderInSameCrew") &&
                 Calls(beforeDropOff, "get_PostalSessionActive") && Calls(beforeLetter, "get_PostalSessionActive") &&
                 beforeDropOff.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_dropOffWait") &&
+                beforeDropOff.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_closedNotice") &&
+                resetPostal.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastCrewRosterGuestBoard") &&
                 Calls(isSpecialMail, "IsUnclassifiedPostalMailPrefab") && Calls(isSpecialMail, "TryDescribe") &&
                 Calls(ignoreDeadline, "IsSpecialMail") &&
                 Calls(onAuth, "RefreshBoardForCurrentRole") && Calls(onReplaced, "RefreshBoardForCurrentRole") &&
                 Calls(onCrew, "RefreshBoardForCurrentRole") &&
                 WithNested(asm.MainModule.Types.Single(t => t.Name == "CoopBehaviour")).SelectMany(t => t.Methods)
                     .Any(m => m.HasBody && Calls(m, "OnCrewRosterChanged")),
-                "foreign-crew bubble members keep their own Postal board, authority/crew changes refresh the open board, drop-offs back off refusals, and broken reflection shields mail prefabs");
+                "foreign-crew bubble members keep their own Postal board, authority/crew changes refresh the open board, drop-offs back off refusals until exit/reset, and broken reflection shields mail prefabs");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
             var quietBoard = Find("MissionPatches", "SyncMissionButtons");
             var repaint = Find("MarketSync", "PaintOffices");
@@ -155,6 +158,14 @@ internal static partial class Program
                 !(bool)trackerType.GetMethod("Tracks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                     .Invoke(tracker, new object[] { expressMail }),
                 "active special mail on the same route does not block ordinary mail canonical accept or collide with Tracks()");
+            var postalType = asm.GetType("SailwindCoop.Sync.PostalExpansionCompat", true);
+            const System.Reflection.BindingFlags hiddenStatic = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var lastGuest = postalType.GetField("_lastCrewRosterGuestBoard", hiddenStatic);
+            lastGuest.SetValue(null, true);
+            postalType.GetMethod("Reset", hiddenStatic).Invoke(null, null);
+            Assert(lastGuest.GetValue(null) == null, "Reset clears cached GuestBoard crew-roster state across sessions");
+            postalType.GetMethod("OnCrewRosterChanged", hiddenStatic).Invoke(null, null);
+            Assert(lastGuest.GetValue(null) == null, "OnCrewRosterChanged does not poison cached GuestBoard state during bootstrap (!PlayingCoop)");
         });
     }
 }

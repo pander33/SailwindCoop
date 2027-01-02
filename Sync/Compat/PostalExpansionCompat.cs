@@ -154,6 +154,7 @@ namespace SailwindCoop.Sync
             SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         private static PostalBoardRequestMsg _pendingBoard;
         private static int _pendingBoardFrame = -1;
+        private static uint _pendingBoardLeaderNetId;
         private static bool? _lastCrewRosterGuestBoard;
         private const float PendingLetterTimeoutSeconds = 15f;
         private const float DropOffRetryCooldownSeconds = 5f;
@@ -199,9 +200,11 @@ namespace SailwindCoop.Sync
 
         // Taking an offer makes the mod redraw this machine's own list, which is not the simulator's.
         // The journal asks again when the offer is accepted; this also covers a refusal.
-        private static void OfferClicked() => PatchGuard.Run(RefreshGuestBoard, Report);
+        private static void OfferClicked() => PatchGuard.Run(() => RefreshGuestBoard(force: true), Report);
 
-        private static void BoardChanged(MissionListUI __instance)
+        private static void BoardChanged(MissionListUI __instance) => BoardChanged(__instance, force: false);
+
+        private static void BoardChanged(MissionListUI __instance, bool force)
         {
             if (!GuestBoard || !GameState.inPortMissionList) return;
             PatchGuard.Run(() =>
@@ -212,7 +215,9 @@ namespace SailwindCoop.Sync
                 int page = board.Field("currentPage").GetValue<int>();
                 byte tab = CurrentTab(__instance.worldMissions);
                 int frame = SafeFrameCount();
-                if (_pendingBoard != null && frame >= 0 && _pendingBoardFrame == frame &&
+                uint leaderNetId = CoopBehaviour.Instance?.Authority?.LeaderNetId ?? 0u;
+                if (!force && _pendingBoard != null && frame >= 0 && _pendingBoardFrame == frame &&
+                    _pendingBoardLeaderNetId == leaderNetId &&
                     _pendingBoard.Port == port.portIndex && _pendingBoard.Page == page && _pendingBoard.Tab == tab)
                     return;
                 _pendingBoard = new PostalBoardRequestMsg
@@ -221,6 +226,8 @@ namespace SailwindCoop.Sync
                     Page = page, Tab = tab,
                 };
                 _pendingBoardFrame = frame;
+                _pendingBoardLeaderNetId = leaderNetId;
+                _lastCrewRosterGuestBoard = true;
                 SessionGateway.SendMod(_pendingBoard, ModFeatures.PostalExpansion, DeliveryMethod.ReliableOrdered);
             }, Report);
         }
@@ -323,6 +330,8 @@ namespace SailwindCoop.Sync
         {
             _pendingBoard = null;
             _pendingBoardFrame = -1;
+            _pendingBoardLeaderNetId = 0u;
+            _lastCrewRosterGuestBoard = null;
             PendingLetters.Clear();
             _dropOffWait.Clear();
         }
@@ -334,6 +343,11 @@ namespace SailwindCoop.Sync
 
         internal static void OnCrewRosterChanged()
         {
+            if (CoopBehaviour.Instance?.PlayingCoop != true)
+            {
+                Reset();
+                return;
+            }
             bool current = GuestBoard;
             if (_lastCrewRosterGuestBoard.HasValue && _lastCrewRosterGuestBoard.Value == current) return;
             RefreshBoardForCurrentRole(closeOfferDetails: true);
@@ -341,11 +355,25 @@ namespace SailwindCoop.Sync
 
         private static void RefreshBoardForCurrentRole(bool closeOfferDetails)
         {
-            Reset();
+            if (CoopBehaviour.Instance?.PlayingCoop != true)
+            {
+                Reset();
+                return;
+            }
             bool guest = GuestBoard;
+            int frame = SafeFrameCount();
+            uint leaderNetId = CoopBehaviour.Instance?.Authority?.LeaderNetId ?? 0u;
+            bool keepSameFrameBoard = guest && _pendingBoard != null && frame >= 0 &&
+                _pendingBoardFrame == frame && leaderNetId != 0u && _pendingBoardLeaderNetId == leaderNetId;
+            if (!keepSameFrameBoard) Reset();
+            else
+            {
+                PendingLetters.Clear();
+                _dropOffWait.Clear();
+            }
             _lastCrewRosterGuestBoard = guest;
             if (!SyncEnabled) return;
-            if (closeOfferDetails) CloseOpenOfferDetails();
+            if (closeOfferDetails && !keepSameFrameBoard) CloseOpenOfferDetails();
             if (guest) RefreshGuestBoard();
             else if (GameState.inPortMissionList && !ReferenceEquals(MissionListUI.instance, null) && MissionListUI.instance != null)
                 RefreshOwnBoard(MissionListUI.instance);
@@ -379,9 +407,11 @@ namespace SailwindCoop.Sync
         }
 
         // A newer request replaces an unanswered one: its answer predates the change.
-        internal static void RefreshGuestBoard()
+        internal static void RefreshGuestBoard() => RefreshGuestBoard(force: false);
+
+        private static void RefreshGuestBoard(bool force)
         {
-            if (MissionListUI.instance != null) BoardChanged(MissionListUI.instance);
+            if (MissionListUI.instance != null) BoardChanged(MissionListUI.instance, force);
         }
 
         internal static bool IsLetterMission(Mission mission)
@@ -427,7 +457,7 @@ namespace SailwindCoop.Sync
                 float now = SafeRealtime();
                 if (_dropOffWait.TryGetValue(__instance, out var wait))
                 {
-                    if (ReferenceEquals(wait.Letter, letter))
+                    if (ReferenceEquals(wait.Letter, letter) && (bool)_closedNotice.GetValue(__instance))
                     {
                         if (wait.HoldUntilAuthorityChange || now < wait.RetryAt) return false;
                     }
