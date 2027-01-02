@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
         private uint _lastRevision;
         private bool _haveRevision;
         private bool _handConfirmed;
+        private bool _expired;
 
         // A new leader has no remote holder in its physics snapshot. Re-establish the
         // existing hand through the normal authenticated pickup/denial exchange.
@@ -31,6 +32,7 @@ namespace SailwindCoop.Sync
         public void Begin(uint request)
         {
             _pending = request;
+            _expired = false;
             if (request != 0) _pendingSince = Clock();
         }
 
@@ -38,7 +40,21 @@ namespace SailwindCoop.Sync
         {
             if (_pending == 0 || Clock() - _pendingSince < PendingTimeoutMs) return;
             _pending = 0;
+            _expired = true;
         }
+
+        internal bool ConsumePendingExpiry()
+        {
+            Expire();
+            bool timedOut = _expired;
+            _expired = false;
+            return timedOut;
+        }
+
+        // Recover a failed drop only from a new authoritative indication that
+        // the simulator still sees this local hand. Never release another person's anchor.
+        internal bool NeedsDrop(bool held, bool follows, uint local, uint owner) =>
+            !held && follows && local != 0 && owner == local && !HasPending;
 
         internal bool IsPickupDenied(uint requester, uint request, uint local, uint owner)
         {
@@ -48,16 +64,20 @@ namespace SailwindCoop.Sync
 
         internal static bool MayChangeHolder(uint actor, uint owner) => actor != 0 && (owner == 0 || owner == actor);
 
+        internal static bool MayApplyRequest(uint actor, uint owner, bool held) =>
+            // A retried drop of an already free anchor is receipt-only, never a second throw.
+            actor != 0 && (held ? owner == 0 || owner == actor : owner == actor);
+
         public bool Receive(uint revision, uint requester, uint request, uint localPlayer)
         {
             Expire();
+            if (_haveRevision && unchecked((int)(revision - _lastRevision)) <= 0) return false;
             if (_pending != 0)
             {
                 if (requester != localPlayer || request != _pending) return false;
                 _pending = 0;
             }
             // Millisecond host ticks can coincide for a reply and a periodic snapshot.
-            if (_haveRevision && unchecked((int)(revision - _lastRevision)) <= 0) return false;
             _lastRevision = revision;
             _haveRevision = true;
             return true;

@@ -306,6 +306,8 @@ internal static partial class Program
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));
+        Test("Anchor state route proves producer scope and reliable lease on relay", () => TestAnchorRoute(tempRoot));
+                Test("Anchor state route also fences the negotiated non-scoped world", () => TestLegacyAnchorRoute(tempRoot));
         Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
         Test("Dedicated telemetry retains a bounded tick window independent of lifetime peaks", TestTickWindowTelemetry);
         Test("Catch-up mailbox telemetry observes pending messages and oldest backlog age without consuming them", TestCatchUpQueueTelemetry);
@@ -869,6 +871,8 @@ internal static partial class Program
             }
             if (args.Contains("--scoped-item-streams-only"))
             {
+                Test("Anchor state route proves producer scope and reliable lease on relay", () => TestAnchorRoute(tempRoot));
+                Test("Anchor state route also fences the negotiated non-scoped world", () => TestLegacyAnchorRoute(tempRoot));
                 Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }

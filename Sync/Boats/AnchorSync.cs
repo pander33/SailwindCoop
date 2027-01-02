@@ -30,6 +30,8 @@ namespace SailwindCoop.Sync
         private static uint _nextRequest; // Do not reuse a pending id after a hull rebind.
         private float _sendTimer;
         private float _carryStart;
+        private AnchorLoadWindow _load;
+        private bool _projectedLoad;
         private bool _slaved, _previousKinematic, _previousTrigger;
         private RigidbodyInterpolation _previousInterpolation;
         private CoordFrame _frame, _lastFrame, _reqLastFrame;
@@ -111,7 +113,7 @@ namespace SailwindCoop.Sync
             bool simulates = SessionGateway.SimulatesBoat(_boatId);
             if (SessionGateway.DrivesRemoteBoat(_boatId))
             {
-                if (!_resyncRetry.IsArmed && !_slave.HasData) _resyncRetry.Arm();
+                if (_gate.ConsumePendingExpiry() || (!_resyncRetry.IsArmed && !_slave.HasData)) _resyncRetry.Arm();
                 AskResync(dt);
             }
             else _resyncRetry.Reset();
@@ -156,6 +158,12 @@ namespace SailwindCoop.Sync
                 bool remote = SessionGateway.DrivesRemoteBoat(_boatId);
                 bool reattach = _gate.NeedsPickup(held, remote && SessionGateway.IsDedicatedPlaying);
                 if (held && remote) SendRequest(true, reattach);
+                else if (_gate.NeedsDrop(held, remote, SessionGateway.LocalNetId(), _holder))
+                {
+                    _holder = 0; // No blind replay; another retry needs fresh authoritative evidence.
+                    SendRequest(false, true);
+                    EnsureSlaved(false);
+                }
             }
         }
 
@@ -178,7 +186,7 @@ namespace SailwindCoop.Sync
             _hasRemoteRopeLength = false;
             _sentReqNonZeroVel = false;
             _remotePoseTick = long.MinValue;
-            _slave.Clear(); _haveFrame = false; _haveLast = false; _haveReqLast = false;
+            ClearPlayback(); _haveFrame = false; _haveLast = false; _haveReqLast = false;
             // The game's ReleaseAnchor gives the dug-in drag only to an anchor torn out of the
             // ground; carried, it melts in ExtraFixedUpdate, which runs for a local hand.
             bool wasSet = _anchor.IsSet();
@@ -213,12 +221,13 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null) { ForAnchor(anchor)?.NotifyDropCore(anchor, throwVelocity); return; }
             if (!Connected || anchor != _anchor || LocalHeld) return;
+            ClearReleasedOutline();
             _holder = 0;
             _remoteHeldPose = null;
             _hasRemoteRopeLength = false;
             _sentReqNonZeroVel = false;
             _remotePoseTick = long.MinValue;
-            _slave.Clear(); _haveFrame = false; _haveLast = false;
+            ClearPlayback(); _haveFrame = false; _haveLast = false;
             ForgetGround();
             if (_collider != null) _collider.isTrigger = false;
             if (SessionGateway.SimulatesBoat(_boatId))
@@ -645,12 +654,44 @@ namespace SailwindCoop.Sync
 
         // Vanilla rewrites kinematic/trigger/interpolation each fixed step and can set the anchor.
         // Let it run for a local hand and for free host physics; remote copies are driven here.
-        public bool SuppressPhysics(Anchor anchor)
+        public bool SuppressPhysics(Anchor anchor) => SuppressPhysics(anchor, observeNativeStep: false);
+
+        // A compatibility query is read-only. Only the actual native fixed-step prefix
+        // samples the preceding completed step, without looking up the hull a second time.
+        internal bool SuppressPhysics(Anchor anchor, bool observeNativeStep)
         {
             if (!Connected) return false;
-            if (_fleet != null) return ForAnchor(anchor)?.SuppressPhysics(anchor) ?? false;
-            return anchor == _anchor && !LocalHeld &&
-                (!SessionGateway.SimulatesBoat(_boatId) || _holder != 0 || HooksHangMoreCompat.IsAttached(anchor));
+            if (_fleet != null) return ForAnchor(anchor)?.SuppressPhysics(anchor, observeNativeStep) ?? false;
+            if (anchor != _anchor) return false;
+            bool held = LocalHeld;
+            bool simulates = SessionGateway.SimulatesBoat(_boatId);
+            bool suppressed = !held && (!simulates || _holder != 0 || HooksHangMoreCompat.IsAttached(anchor));
+            if (observeNativeStep)
+            {
+                if (suppressed) ClearReleasedOutline();
+                else _projectedLoad = false; // Native owns this step (including a predicted local hand).
+                if (simulates && !suppressed && !held && _rope != null && anchor.IsSet())
+                    _load.Observe(_rope.currentResistance, _rope.canPull);
+                else
+                    _load = default;
+            }
+            return suppressed;
+        }
+
+        // Vanilla clears just its red tension warning at the start of ExtraFixedUpdate.
+        // On replicas that step is skipped; never change hover, the outline component or a local hand.
+        private void ClearReleasedOutline()
+        {
+            if (_anchor != null && !LocalHeld) _anchor.enableRedOutline = false;
+        }
+
+        private void ResetLoad(bool becomingPassive = false)
+        {
+            _load = default;
+            if ((_projectedLoad || becomingPassive) && _rope != null && !LocalHeld)
+                _rope.currentResistance = 0f;
+            _projectedLoad = false;
+            ClearReleasedOutline();
         }
 
         private void SendRequest(bool held, bool transition, Vector3 throwVelocity = default(Vector3))
@@ -734,11 +775,10 @@ namespace SailwindCoop.Sync
             uint myNetId = SessionGateway.LocalNetId();
             if (actor == 0) return;
             uint currentHolder = LocalHeld ? myNetId : _holder;
-            if (!AnchorStateGate.MayChangeHolder(actor, currentHolder))
+            if (!AnchorStateGate.MayApplyRequest(actor, currentHolder, msg.Held))
             {
-                // Both locally and remotely held anchors have an exclusive holder. In a
-                // simultaneous pickup, only the first accepted request wins; a late drop
-                // from the losing hand cannot release the winner's anchor.
+                // A late drop from another hand or a retry after the first drop
+                // completed can receive current state, but cannot move the anchor.
                 if (msg.RequestId != 0)
                 {
                     var reply = CaptureState();
@@ -779,7 +819,7 @@ namespace SailwindCoop.Sync
             {
                 MeltCarriedDrag();
             }
-            if (handChanged || !msg.Held) { _slave.Clear(); _haveFrame = false; _haveLast = false; }
+            if (handChanged || !msg.Held) { ClearPlayback(); _haveFrame = false; _haveLast = false; }
             Buffer(msg.Tick, msg.Frame, msg.Pos, msg.Rot, msg.Vel);
             EnsureSlaved(msg.Held);
             if (!msg.Held)
@@ -793,6 +833,7 @@ namespace SailwindCoop.Sync
                 // Echo the final requested pose in the reply, not the previous interpolated host pose.
                 var reply = CaptureState();
                 reply.Frame = msg.Frame; reply.Pos = msg.Pos; reply.Rot = msg.Rot; reply.Vel = msg.Vel;
+                QualifyFreeState(reply); // The unheld ACK must not undo capture's cable guard.
                 reply.RequesterNetId = actor; reply.RequestId = msg.RequestId;
                 SessionGateway.Send(reply, DeliveryMethod.ReliableOrdered);
                 Plugin.Logger.LogInfo("[AnchorSync] request boat=" + _boatId + " actor=" + actor + " held=" + msg.Held + " request=" + msg.RequestId);
@@ -830,7 +871,8 @@ namespace SailwindCoop.Sync
             state.RequesterNetId = 0;
             state.RequestId = 0;
             state.Set = _anchor.IsSet();
-            state.CanPull = _rope.canPull;
+            state.Resistance = _load.Snapshot(state.Set ? _rope.currentResistance : 0f, _rope.canPull,
+                _sentState?.Resistance ?? float.NaN, !assignRevision && state.Set && holder == 0, out state.CanPull);
             state.HolderNetId = holder;
             state.RopeLength = holder != 0 && holder != myNetId && _hasRemoteRopeLength ? _remoteTargetRopeLength : _rope.currentLength;
             if (holder != 0 && holder != myNetId && _remoteHeldPose != null)
@@ -869,7 +911,27 @@ namespace SailwindCoop.Sync
             state.Pos = pos;
             state.Rot = world ? _anchor.transform.rotation : Quaternion.Inverse(_boat.rotation) * _anchor.transform.rotation;
             state.Vel = vel;
+            // Validate at the simulator: cable length, fairlead and anchor are from the
+            // same physics sample. A legitimate delayed world-space tow must not be
+            // measured against the follower's currently *rendered* hull.
+            QualifyFreeState(state);
             if (assignRevision) state.Revision = _revision = SessionCounters.NextRevision();
+        }
+
+        private void QualifyFreeState(AnchorStateMsg state)
+        {
+            if (state.HolderNetId != 0 || state.Set || HooksHangMoreCompat.IsAttached(_anchor) ||
+                _boat == null || _rope.joint == null || _rope.joint.connectedBody == null) return;
+            Vector3 sample = state.Frame == CoordFrame.Boat ? _boat.TransformPoint(state.Pos) : CoordSpace.RealToLocal(state.Pos);
+            Quaternion worldRot = state.Frame == CoordFrame.Boat ? _boat.rotation * state.Rot : state.Rot;
+            if (TryComputeHawseWorldPos(_boat, _rope, _rope.joint, worldRot, out Vector3 hawse) &&
+                FreeAnchorPlayback.OutsideCable((sample - hawse).sqrMagnitude, state.RopeLength, _rope.maxLength))
+            {
+                state.Frame = CoordFrame.Boat;
+                state.Pos = _boat.InverseTransformPoint(hawse);
+                state.Rot = Quaternion.Inverse(_boat.rotation) * worldRot;
+                state.Vel = Vector3.zero;
+            }
         }
 
         private void SendState(bool reliable = false)
@@ -920,7 +982,8 @@ namespace SailwindCoop.Sync
                 {
                     if (c._boatId == tr.BoatIndex)
                     {
-                        c._slave.Clear();
+                        c.ResetLoad(becomingPassive: true);
+                        c.ClearPlayback();
                         c._haveFrame = false;
                         c._resyncRetry.Reset();
                         break;
@@ -959,6 +1022,7 @@ namespace SailwindCoop.Sync
 
         private void ResetForSlaveTransition()
         {
+            ResetLoad(becomingPassive: !SessionGateway.SimulatesBoat(_boatId));
             _gate = new AnchorStateGate();
             _resyncRetry.Arm();
             _holder = LocalHeld ? SessionGateway.LocalNetId() : 0u;
@@ -974,10 +1038,48 @@ namespace SailwindCoop.Sync
             _haveLast = false;
             _haveReqLast = false;
             _remotePoseTick = long.MinValue;
-            _slave.Clear();
+            ClearPlayback();
         }
 
-        /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
+        /// <summary>Invalidate a single hull's volatile anchor stream on change of writer.</summary>
+        internal void ForgetRemoteWriter(ushort boat, bool resetBoatPoseReadiness = true)
+        {
+            if (_fleet == null) return;
+            foreach (var c in _fleet.Existing)
+                if (c._boatId == boat)
+                {
+                    if (SessionGateway.SimulatesBoat(boat))
+                    {
+                        // Only the stream mark changed. Never clear a simulator's real remote hand.
+                        c._stream.Reset();
+                        c._sentState = null;
+                    }
+                    else
+                    {
+                        c.ResetForSlaveTransition();
+                        if (resetBoatPoseReadiness)
+                            Runtime.CoopBehaviour.Instance?.Boats?.ResetRemotePoseReadiness(boat);
+                    }
+                    return;
+                }
+        }
+
+        // A newly usable route or genuinely reopened fence may arrive after the
+        // first-send/resync budget was spent. This is not a handover: preserve
+        // the current exact pending pickup/drop and its authoritative holder.
+        internal void RefreshAnchorBaseline(ushort boat, bool writer)
+        {
+            if (_fleet == null) return;
+            foreach (var c in _fleet.Existing)
+                if (c._boatId == boat)
+                {
+                    if (writer) c._stream.Reset();
+                    else c._resyncRetry.Arm();
+                    return;
+                }
+        }
+
+        /// <summary>Allow resync requests again after bubble/leader transitions.</summary>
         public void ResetClientResync()
         {
             if (_fleet != null)
@@ -996,6 +1098,7 @@ namespace SailwindCoop.Sync
         private static bool Changed(AnchorStateMsg a, AnchorStateMsg b)
         {
             if (a == null || a.Frame != b.Frame || a.Set != b.Set || a.CanPull != b.CanPull ||
+                AnchorLoadWindow.LoadChanged(a.Resistance, b.Resistance) ||
                 a.HolderNetId != b.HolderNetId || Mathf.Abs(a.RopeLength - b.RopeLength) > 1e-4f)
                 return true;
             bool unheld = a.HolderNetId == 0 && b.HolderNetId == 0;
@@ -1026,13 +1129,13 @@ namespace SailwindCoop.Sync
                 // reply to the pending pickup may retract that predicted hand.
                 if (!rejectedPickup || !CancelDeniedPickup()) return;
             }
-            // The winch here takes no pull while canPull is false, and only Anchor.ExtraFixedUpdate
-            // writes it — suppressed on a client (SuppressPhysics). Without the host's value the
-            // client's flag stayed as loaded and the crew could not weigh the anchor.
+            // The simulator supplies the native pair. The winch still owns input, rotation and payout.
             _rope.canPull = msg.CanPull;
+            _rope.currentResistance = msg.Resistance;
+            _projectedLoad = true;
             bool changed = _holder != msg.HolderNetId;
             _holder = msg.HolderNetId;
-            if (changed) { _slave.Clear(); _haveFrame = false; }
+            if (changed) { ClearPlayback(); _haveFrame = false; }
             EnsureSlaved(_holder != 0);
             // Free-anchor payout belongs to ControlsSync (which protects a locally held winch).
             if (_holder != 0)
@@ -1050,34 +1153,8 @@ namespace SailwindCoop.Sync
                 }
             }
             MirrorSet(msg.Set);
-            bool clamped = false;
-            CoordFrame bufferedFrame = msg.Frame;
-            Vector3 bufferedPos = msg.Pos;
-            Quaternion bufferedRot = msg.Rot;
-            Vector3 bufferedVel = msg.Vel;
-            if (_holder == 0 && !msg.Set && !HooksHangMoreCompat.IsAttached(_anchor) &&
-                _boat != null && _rope != null && _rope.joint != null && _rope.joint.connectedBody != null)
-            {
-                float maxLen = _rope.maxLength > 0.1f ? _rope.maxLength : 50f;
-                float allowed = msg.RopeLength <= 0.001f ? 2.5f : Mathf.Clamp01(msg.RopeLength) * maxLen + 4f;
-                Quaternion worldRot = msg.Frame == CoordFrame.Boat ? _boat.rotation * msg.Rot : msg.Rot;
-                if (TryComputeHawseWorldPos(_boat, _rope, _rope.joint, worldRot, out Vector3 hawseWorld))
-                {
-                    Vector3 sampleWorld = msg.Frame == CoordFrame.Boat
-                        ? _boat.TransformPoint(msg.Pos)
-                        : CoordSpace.RealToLocal(msg.Pos);
-                    if ((sampleWorld - hawseWorld).sqrMagnitude > allowed * allowed)
-                    {
-                        bufferedFrame = CoordFrame.Boat;
-                        bufferedPos = _boat.InverseTransformPoint(hawseWorld);
-                        bufferedRot = Quaternion.Inverse(_boat.rotation) * worldRot;
-                        bufferedVel = Vector3.zero;
-                        clamped = true;
-                    }
-                }
-            }
-            _resyncRetry.ObserveSample(usable: !clamped);
-            Buffer(msg.Tick, bufferedFrame, bufferedPos, bufferedRot, bufferedVel);
+            _resyncRetry.ObserveSample(usable: true);
+            Buffer(msg.Tick, msg.Frame, msg.Pos, msg.Rot, msg.Vel);
             if (rejectedPickup) _slave.ApplyAt(_anchor.transform, msg.Tick);
         }
 
@@ -1088,6 +1165,7 @@ namespace SailwindCoop.Sync
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 pointer.DropItem();
             if (LocalHeld) return false;
+            ClearReleasedOutline();
             _sentRequest = null;
             _sentReqNonZeroVel = _haveReqLast = false;
             ForgetGround();
@@ -1123,6 +1201,13 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[AnchorSync] Не удалось установить set лодки " + _boatId + ": " + e.Message); }
         }
 
+        private FreeAnchorPlayback _freePlayback;
+        private void ClearPlayback()
+        {
+            _slave.Clear();
+            _freePlayback = default;
+        }
+
         private void Buffer(long tick, CoordFrame frame, Vector3 pos, Quaternion rot, Vector3 vel)
         {
             if (!_haveFrame || _frame != frame)
@@ -1144,7 +1229,18 @@ namespace SailwindCoop.Sync
             _slave.InterpDelayMs = simulates ? 0f : 100f;
             EnsureSlaved(_holder != 0);
             double localNow = _clock.LocalTimeMs;
-            PlayerSync.ApplyCarriedPose(_slave, _anchor.transform, _holder, localNow, localNow + _clock.OffsetMs);
+            double serverNow = localNow + _clock.OffsetMs;
+            if (!simulates && _holder == 0)
+            {
+                var boats = Runtime.CoopBehaviour.Instance?.Boats;
+                double hullTick = 0;
+                bool fresh = boats != null && boats.HasAppliedRemotePose(_boatId) && boats.TryGetRenderTick(_boatId, out hullTick);
+                double tick = _freePlayback.Select(fresh, hullTick, serverNow - _slave.InterpDelayMs, out bool prune);
+                if (prune) _slave.ApplyAt(_anchor.transform, tick);
+                else _slave.PreviewAt(_anchor.transform, tick);
+                return;
+            }
+            PlayerSync.ApplyCarriedPose(_slave, _anchor.transform, _holder, localNow, serverNow);
         }
 
         private void EnsureSlaved(bool held)
@@ -1165,7 +1261,7 @@ namespace SailwindCoop.Sync
             if (_body != null) { _body.isKinematic = _previousKinematic; _body.interpolation = _previousInterpolation; }
             if (_collider != null) _collider.isTrigger = _previousTrigger;
             _slaved = false;
-            _slave.Clear(); _haveFrame = false;
+            ClearPlayback(); _haveFrame = false;
         }
 
         public void ClearRemoteActor(uint actor)
@@ -1198,6 +1294,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_boatId != boat) return;
+            ResetLoad();
             if (_slaved)
             {
                 // Preserve authoritative kinematic state set by handover before RestoreSlaved resets it.
@@ -1221,12 +1318,13 @@ namespace SailwindCoop.Sync
             _sentStateNonZeroVel = false;
             _remotePoseTick = long.MinValue;
             _remoteTargetRopeLength = 0f;
-            _slave.Clear();
+            ClearPlayback();
         }
 
         public void Clear()
         {
             if (_fleet != null) { _fleet.Clear(); return; }
+            ResetLoad();
             _gate = new AnchorStateGate();
             _holder = 0;
             _remoteHeldPose = null;

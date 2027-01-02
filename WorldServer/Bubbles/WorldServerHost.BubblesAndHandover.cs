@@ -931,6 +931,9 @@ namespace SailwindCoop.WorldServer
                 ModFeatures producers = ModCompat != null && _sessionsByNetId.TryGetValue(tr.LeaderNetId, out WorldClientSession producer)
                     ? producer.ModFeatures & BubbleAssignMsg.ProducerMask : ModFeatures.None;
                 bool sentBubbleColdWake = coldBoatIndicesByBubbleId.TryGetValue(tr.BubbleId, out HashSet<ushort> coldSentSet);
+                Clusterer.CurrentBubbles.TryGetValue(tr.BubbleId, out var assignBubble);
+                uint[] anchorGrants = Array.ConvertAll(tr.SimulatedBoatIndices ?? Array.Empty<ushort>(),
+                    boat => AnchorGrant(assignBubble, boat, RequiresScopedAuthorityV1 && DeckFenceActive(boat)));
                 for (int m = 0; m < tr.MemberNetIds.Length; m++)
                 {
                     uint netId = tr.MemberNetIds[m];
@@ -981,6 +984,7 @@ namespace SailwindCoop.WorldServer
                         BubbleEpoch = tr.BubbleEpoch,
                         LeaderNetId = tr.LeaderNetId,
                         Reason = tr.Reason,
+                        AnchorTransfers = anchorGrants,
                         MemberNetIds = tr.MemberNetIds,
                         SimulatedBoatIndices = isLeader ? tr.SimulatedBoatIndices : Array.Empty<ushort>(),
                         SlavedBoatIndices = isLeader ? Array.Empty<ushort>() : tr.SimulatedBoatIndices,

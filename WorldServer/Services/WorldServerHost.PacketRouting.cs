@@ -65,25 +65,27 @@ namespace SailwindCoop.WorldServer
                 // validation and public projection of the native inner message.
             }
 
-            // Accept only the negotiated item family in the client-to-server
+            // Accept only the negotiated instrument family or current anchor state in the client-to-server
             // form of this envelope. The actual connection, never a claimed
             // sender or stale bubble lease, supplies its authority.
             if (type == MsgType.RelayStampedEnvelope && ScopedItemStreams.ClaimsStream(payload))
             {
-                if (!session.Routing.SupportsScopedItemStreams || session.Stage != PeerJoinStage.Playing ||
+                if (session.Stage != PeerJoinStage.Playing ||
                     (method != DeliveryMethod.ReliableOrdered && method != DeliveryMethod.Unreliable) ||
                     (channel != PeerExt.InteractiveChannel && !(channel == PeerExt.BulkStateChannel && method == DeliveryMethod.ReliableOrdered)) ||
                     !ScopedItemStreams.TryUnwrap(payload, out uint itemScopeBubble, out uint itemScopeEpoch, out uint itemScopeSender,
                         out MsgType itemStreamKind, out var itemStreamBody) ||
+                    (itemStreamKind != MsgType.AnchorState && !session.Routing.SupportsScopedItemStreams) ||
                     itemScopeBubble != session.Routing.BubbleId || itemScopeEpoch != session.Routing.BubbleEpoch ||
                     itemScopeSender != session.NetId || !Clusterer.CurrentBubbles.TryGetValue(itemScopeBubble, out var itemStreamBubble) ||
                     itemStreamBubble.BubbleEpoch != itemScopeEpoch || !itemStreamBubble.MemberNetIds.Contains(itemScopeSender) ||
-                    ScopedItemStreams.IsState(itemStreamKind) != (itemStreamBubble.LeaderNetId == itemScopeSender))
+                    ScopedItemStreams.IsOriginState(itemStreamKind) != (itemStreamBubble.LeaderNetId == itemScopeSender) ||
+                    (itemStreamKind == MsgType.AnchorState && !IsCurrentAnchorOrigin(session, itemStreamBubble, itemStreamBody)))
                     return;
                 type = itemStreamKind;
                 payload = itemStreamBody;
             }
-            else if (session.Routing.SupportsScopedItemStreams && ScopedItemStreams.IsStream(type))
+            else if (type == MsgType.AnchorState || (session.Routing.SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)))
                 return; // Do not fall back to unstamped traffic after negotiation.
 
             if (DeckChartsEnabled && (type == MsgType.ChartRequest || type == MsgType.ChartState)) return;
@@ -798,7 +800,7 @@ namespace SailwindCoop.WorldServer
                         stateBubble != null &&
                         stateBubble.LeaderNetId == session.NetId)
                     {
-                        if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                        if (RequiresScopedAuthorityV1 && type != MsgType.AnchorState && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
                             return;
                         if (type == MsgType.EnvState || type == MsgType.WavePhases)
                         {
@@ -970,6 +972,9 @@ namespace SailwindCoop.WorldServer
                     else if (type == MsgType.BoatState)
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: static peer => peer.SupportsStampedBoatState);
+                    else if (type == MsgType.AnchorState)
+                        Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
+                            method, excludeNetId: 0u, stampFor: static _ => true);
                     else if (ScopedItemStreams.IsState(type))
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: static peer => peer.SupportsScopedItemStreams);

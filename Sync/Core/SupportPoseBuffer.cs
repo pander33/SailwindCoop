@@ -133,7 +133,13 @@ namespace SailwindCoop.Sync
             }
             return true;
         }
-        internal void ApplyAt(Transform target, double tick, NetTransform carrier = null)
+        internal void ApplyAt(Transform target, double tick, NetTransform carrier = null) =>
+            ApplyAtCore(target, tick, carrier, prune: true);
+
+        // A temporary clock is allowed to display, but not retire, a newer support frame.
+        internal void PreviewAt(Transform target, double tick) => ApplyAtCore(target, tick, null, prune: false);
+
+        private void ApplyAtCore(Transform target, double tick, NetTransform carrier, bool prune)
         {
             if (_segments.Count == 0) return;
             int index = 0;
@@ -144,6 +150,14 @@ namespace SailwindCoop.Sync
             if (next == null || !next.Resolve() ||
                 !current.Net.TryApplyTransition(target, next.Net, current.Last.Tick, next.First.Tick, tick, carrier))
                 current.Net.ApplyAt(target, tick, carrier);
+            if (!prune)
+            {
+                // Keep fallback memory bounded by the same 128-sample reorder history.
+                int stale = 0;
+                while (stale + 1 < _segments.Count && _segments[stale + 1].First.Tick <= _history[0].Tick) stale++;
+                if (stale > 0) _segments.RemoveRange(0, stale);
+                return;
+            }
             if (index > 0) _segments.RemoveRange(0, index);
             _history.Prune((long)System.Math.Floor(tick));
         }

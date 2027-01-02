@@ -87,6 +87,8 @@ internal static partial class Program
 
     private static void RunAuthoritativeCargoTests(string dir)
     {
+        RunDeckRangeAndReleaseTests();
+        RunScopedCargoFreezeTests();
         RunCargoReceiptProjectionTests(dir);
         RunModBulkTradeBookTests();
         string game = ResolveGameRootDir(FindRepoRoot());

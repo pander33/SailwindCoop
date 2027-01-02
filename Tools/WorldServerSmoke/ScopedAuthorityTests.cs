@@ -399,13 +399,24 @@ internal static partial class Program
         ScopedSend(host, sid, proof);
         Assert(ScopedSent(wire, sid, ScopedAuthorityOp.LeaseGranted).Length == 1 &&
             DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 0, "paid grant waits for activation");
+        int WriterCuts() => wire.Sent.Count(p => p.SessionId == sid && p.Msg is BubbleControlEnvelopeMsg d &&
+            DeckFenceWire.TryReadFenceState(d, out var f) && f.BoatIndex == lease.Boat &&
+            f.BubbleId == lease.Bubble && f.BubbleEpoch == lease.Epoch && f.Generation == lease.Generation &&
+            f.AuthorityTransfer == lease.Transfer && p.Method == DeliveryMethod.ReliableOrdered);
+        int announced = WriterCuts();
+        Assert(announced == 1, "paid writer route announced on the reliable cut before any hull pose");
+        ScopedSend(host, sid, proof);
+        Assert(ScopedSent(wire, sid, ScopedAuthorityOp.LeaseGranted).Length == 2 &&
+            WriterCuts() == announced, "pending paid proof replay reissues only the grant, not the current cut");
         void Pose() => ScopedSend(host, sid, new BoatStateMsg { BoatIndex = lease.Boat, Tick = 5002,
             RealPos = snap.RealPos, Rot = snap.Rot }, stamps: new[] { new ScopedPoseStamp(lease) });
         Pose();
         Assert(DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 1, "paid pose opens deck");
         ScopedSend(host, sid, proof);
         Pose();
-        Assert(DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 1, "paid repeat cannot re-arm deck");
+        Assert(DeckUnfences(wire, sid, ship, lease.Bubble, lease.Epoch) == 1 && WriterCuts() == announced + 1 &&
+            ScopedSent(wire, sid, ScopedAuthorityOp.LeaseGranted).Length == 3,
+            "paid repeat cannot re-arm deck and still reissues the exact grant");
     }
 
     private static void TestScopedJoinAndLease(string root)

@@ -116,6 +116,7 @@
     <Compile Include="..\..\Sync\Boats\BilgeWaterVisualMath.cs" Link="BilgeWaterVisualMath.cs" />
     <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
+    <Compile Include="..\..\Sync\Boats\FreeAnchorPlayback.cs" Link="FreeAnchorPlayback.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorShipyardPolicy.cs" Link="AnchorShipyardPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorShipyardBranch.cs" Link="AnchorShipyardBranch.cs" />
     <Compile Include="..\..\Sync\Boats\EmbarkMembershipTracker.cs" Link="EmbarkMembershipTracker.cs" />

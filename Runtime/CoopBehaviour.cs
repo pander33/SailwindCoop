@@ -470,6 +470,7 @@ namespace SailwindCoop.Runtime
                 Voice?.OnPeerRemoved(netId);
                 Items?.ClearRemoteActor(netId);
                 Interactions?.ClearForceActor(netId);
+                Shipyard?.ForgetDeferredAnchorRequests(netId);
                 Anchor?.ClearRemoteActor(netId);
                 Mooring?.ClearRemoteActor(netId);
                 WindTotem?.ClearRemoteActor(netId);

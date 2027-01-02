@@ -12,6 +12,16 @@ internal static partial class Program
 {
     private static void RunAnchorCompatibilityTests(string[] args)
     {
+        Test("Anchor tension: native hand/drop entry points and passive winch projection", VerifyAnchorTensionEntryPoints);
+        Test("Anchor tension: shipped handleless winch consumes 0, 32 and 49 units of native load",
+            VerifyNativeAnchorWinchInput);
+        Test("Anchor tension: stationary winch load, phase and terminal reliable zero", VerifyAnchorTensionSamples);
+        Test("Anchor baseline is reannounced on new grant and reopened deck without resetting pending hand", VerifyAnchorGrantBaseline);
+        Test("Anchor roster changes preserve the retained hull pose readiness", VerifyAnchorRosterReadiness);
+        Test("Anchor drop retry and stale matching receipts retain their correlation", VerifyAnchorDropRetry);
+        Test("Free anchor playback and the deferred game dispatcher use the checked path", VerifyAnchorProductionEntry);
+        Test("Deferred anchor requests cannot outlive their requester or writer route", VerifyDeferredAnchorRequests);
+        Test("Free anchor playback follows the current hull without rewinding or consuming an unqualified fallback", VerifyFreeAnchorPlayback);
         Test("Shipyard permits only the edited, locally simulated co-op anchor; pier preview preserves all anchors",
             VerifyAnchorShipyardPolicy);
         Test("The shipyard branch suppresses only the rejected anchor's native diagnostic and reset",
@@ -24,6 +34,388 @@ internal static partial class Program
         if (!string.IsNullOrEmpty(crew))
             Test("Virtual Crew 0.4.3: shipped transpiler and native anchor shipyard gate compose in either order",
                 () => VerifyVirtualCrewAnchorChain(crew));
+    }
+
+    private static void VerifyAnchorGrantBaseline()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            Type Get(string name)=>assembly.GetType("SailwindCoop."+name,true);
+            object Uninitialized(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            FieldInfo Field(object o,string name)=>o.GetType().GetField(name,members);
+            void Set(object o,string name,object value)=>Field(o,name).SetValue(o,value);
+            object Call(object o,string name,params object[] args)=>o.GetType().GetMethods(members)
+                .Single(x=>x.Name==name && x.GetParameters().Length==args.Length).Invoke(o,args);
+            var anchorType=Get("Sync.AnchorSync");
+            var child=Uninitialized(anchorType); var fleetOwner=Uninitialized(anchorType);
+            var fleet=Uninitialized(Field(fleetOwner,"_fleet").FieldType);
+            var list=(System.Collections.IList)Activator.CreateInstance(Field(fleet,"_existing").FieldType);
+            list.Add(child); Set(fleet,"_existing",list);Set(fleetOwner,"_fleet",fleet);
+            const ushort boat=101;Set(child,"_boatId",boat);
+            var stream=Activator.CreateInstance(Field(child,"_stream").FieldType,true);
+            Set(child,"_stream",stream);
+            var gate=Activator.CreateInstance(Field(child,"_gate").FieldType,true);
+            Set(child,"_gate",gate); Set(child,"_holder",3u);
+            Call(gate,"Begin",55u);
+            var coopType=Get("Runtime.CoopBehaviour");
+            var instance=coopType.GetField("<Instance>k__BackingField",BindingFlags.Static|BindingFlags.NonPublic);
+            var previous=instance.GetValue(null);
+            var coop=Uninitialized(coopType);Set(coop,"<Anchor>k__BackingField",fleetOwner);
+            instance.SetValue(null,coop);
+            try
+            {
+                object NewSession(out object auth)
+                {
+                    var session=Uninitialized(Get("Runtime.DedicatedClientSession"));
+                    auth=Activator.CreateInstance(Field(session,"_authority").FieldType,true);
+                    Set(session,"_authority",auth);
+                    Set(session,"_anchorTransfers",Activator.CreateInstance(Field(session,"_anchorTransfers").FieldType));
+                    Set(coop,"<Authority>k__BackingField",auth);
+                    return session;
+                }
+                object Assign(bool writer,uint transfer,bool fenced)
+                {
+                    var assign=Activator.CreateInstance(Get("Net.BubbleAssignMsg"));
+                    Set(assign,"SimulatedBoatIndices",writer?new[]{boat}:Array.Empty<ushort>());
+                    Set(assign,"SlavedBoatIndices",writer?Array.Empty<ushort>():new[]{boat});
+                    Set(assign,"AnchorTransfers",new[]{transfer});
+                    Set(assign,"FencedBoatIndices",fenced?new[]{boat}:Array.Empty<ushort>());
+                    return assign;
+                }
+                void Install(object session,object auth,bool writer,uint transfer,bool fenced,bool changed)
+                {
+                    Call(auth,"ApplyBubbleAssign",4u,5u,2u,writer?2u:3u,
+                        writer?new[]{boat}:Array.Empty<ushort>(),writer?Array.Empty<ushort>():new[]{boat},true);
+                    Call(session,"InstallAnchorAssignment",Assign(writer,transfer,fenced),changed);
+                }
+                string Next()=>Call(stream,"Next",false).ToString();
+                Assert(Next()=="Reliable" && Next()=="None","simulate activation's already-marked baseline before grant installed");
+                var nonScoped=NewSession(out var a);
+                Install(nonScoped,a,true,7,false,true);
+                Assert(Next()=="Reliable","initial non-scoped assignment must reannounce the baseline that activation could not send");
+                Install(nonScoped,a,true,7,false,false);
+                Assert(Next()=="None","identical assignment must not spam baseline");
+
+                var scoped=NewSession(out var b);
+                Set(scoped,"<SupportsScopedAuthorityV1>k__BackingField",true);
+                Install(scoped,b,false,0,true,true);
+                var retryField=Field(child,"_resyncRetry");
+                void Exhaust()
+                {
+                    object retry=retryField.GetValue(child);Call(retry,"Arm");
+                    for(int i=0;i<6;i++)Assert((bool)Call(retry,"ShouldSendNow",1f,.75f,6),"retry budget");
+                    Assert(!(bool)Call(retry,"ShouldSendNow",1f,.75f,6),"budget fully exhausted");
+                    retryField.SetValue(child,retry);
+                }
+                int Attempts()=> (int)retryField.FieldType.GetProperty("Attempts").GetValue(retryField.GetValue(child));
+                object Fence(uint transfer,bool fenced)=>Activator.CreateInstance(Get("Net.DeckFenceStateFrame"),members,null,
+                    new object[]{4u,5u,boat,1u,fenced,transfer},null);
+                Exhaust();
+                Call(scoped,"ObserveAnchorFence",Fence(77u,true));
+                Assert(Attempts()==0,"late scoped grant must rearm exhausted follower");
+                Exhaust();
+                Call(scoped,"ObserveAnchorFence",Fence(77u,false));
+                Assert(Attempts()==0,"same-transfer deck opening must rearm follower");
+                Exhaust();
+                Call(scoped,"ObserveAnchorFence",Fence(77u,false));
+                Assert(Attempts()==6,"duplicate open frame must not reset the retry budget");
+                Exhaust();
+                Install(scoped,b,false,77,true,false);
+                Install(scoped,b,false,77,false,false);
+                Assert(Attempts()==0,"assignment can also communicate an actual deck reopening");
+                Assert(ReferenceEquals(Field(child,"_gate").GetValue(child),gate) &&
+                    (bool)gate.GetType().GetProperty("HasPending").GetValue(gate) &&
+                    (uint)Field(child,"_holder").GetValue(child)==3u,
+                    "baseline recovery must not replace the exact local hand/ACK");
+            }
+            finally { instance.SetValue(null,previous); }
+        });
+    }
+
+    private static void VerifyAnchorRosterReadiness()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            Type Get(string name)=>assembly.GetType("SailwindCoop."+name,true);
+            object Uninitialized(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            FieldInfo Field(object o,string name)=>o.GetType().GetField(name,members);
+            void Set(object o,string name,object value)=>Field(o,name).SetValue(o,value);
+            object Call(object o,string name,params object[] args)=>o.GetType().GetMethods(members)
+                .Single(x=>x.Name==name && x.GetParameters().Length==args.Length).Invoke(o,args);
+            const ushort boat=101, neighbour=102;
+            var fleetOwner=Uninitialized(Get("Sync.AnchorSync"));
+            var child=Uninitialized(fleetOwner.GetType());
+            var fleet=Uninitialized(Field(fleetOwner,"_fleet").FieldType);
+            var anchors=(System.Collections.IList)Activator.CreateInstance(Field(fleet,"_existing").FieldType);
+            anchors.Add(child);Set(fleet,"_existing",anchors);Set(fleetOwner,"_fleet",fleet);
+            Set(child,"_boatId",boat);
+            Set(child,"_stream",Activator.CreateInstance(Field(child,"_stream").FieldType,true));
+            Set(child,"_slave",Activator.CreateInstance(Field(child,"_slave").FieldType,true));
+            var boats=Uninitialized(Get("Sync.BoatSync"));
+            var clientBoats=(System.Collections.IDictionary)Activator.CreateInstance(Field(boats,"_clientBoats").FieldType);
+            Set(boats,"_clientBoats",clientBoats);
+            var hull=Uninitialized(boats.GetType().GetNestedType("ClientBoat",BindingFlags.NonPublic));
+            clientBoats.Add(boat,hull);
+            var poseField=Field(hull,"RemotePose");
+            bool Ready()=>(bool)poseField.FieldType.GetProperty("Ready",members).GetValue(poseField.GetValue(hull));
+            void MakeReady()
+            {
+                var pose=Activator.CreateInstance(poseField.FieldType);
+                Call(pose,"Receive",100L);Call(pose,"Receive",101L);Call(pose,"Placed",101d);
+                poseField.SetValue(hull,pose);Assert(Ready(),"two placed samples make this exact hull ready");
+            }
+            var coopType=Get("Runtime.CoopBehaviour");
+            var instance=coopType.GetField("<Instance>k__BackingField",BindingFlags.Static|BindingFlags.NonPublic);
+            var previous=instance.GetValue(null);
+            var coop=Uninitialized(coopType);Set(coop,"<Anchor>k__BackingField",fleetOwner);Set(coop,"<Boats>k__BackingField",boats);
+            var session=Uninitialized(Get("Runtime.DedicatedClientSession"));
+            var authority=Activator.CreateInstance(Field(session,"_authority").FieldType,true);
+            Set(session,"_authority",authority);Set(coop,"<Authority>k__BackingField",authority);
+            Set(session,"_anchorTransfers",Activator.CreateInstance(Field(session,"_anchorTransfers").FieldType));
+            instance.SetValue(null,coop);
+            try
+            {
+                void Install(uint revision,ushort[] slaved,uint epoch,bool routeChanged)
+                {
+                    var assign=Activator.CreateInstance(Get("Net.BubbleAssignMsg"));
+                    Set(assign,"SimulatedBoatIndices",Array.Empty<ushort>());Set(assign,"SlavedBoatIndices",slaved);
+                    Set(assign,"AnchorTransfers",slaved.Select(_=>revision).ToArray());Set(assign,"FencedBoatIndices",Array.Empty<ushort>());
+                    Call(authority,"ApplyBubbleAssign",4u,epoch,2u,3u,Array.Empty<ushort>(),slaved,true);
+                    Call(session,"InstallAnchorAssignment",assign,routeChanged);
+                }
+                Install(7,new[]{boat},5,true);MakeReady();
+                // The non-scoped grant is the whole roster revision, not this hull's local writer.
+                Install(8,new[]{boat,neighbour},5,false);
+                Assert(Ready(),"another hull joining must not clear applied remote pose of a retained hull, including a suspended pier preview");
+                Install(9,new[]{boat},5,false);
+                Assert(Ready(),"another hull leaving must not clear the retained hull pose");
+                Install(10,new[]{boat},6,true);
+                Assert(!Ready(),"real route replacement invalidates the hull's pose readiness");
+                MakeReady();Set(session,"<SupportsScopedAuthorityV1>k__BackingField",true);
+                Install(11,new[]{boat},6,false);
+                Assert(!Ready(),"actual scoped writer transfer still resets hull pose readiness");
+            }
+            finally { instance.SetValue(null,previous); }
+        });
+    }
+
+    private static void VerifyAnchorDropRetry()
+    {
+        var clock=AnchorStateGate.Clock; long now=1000;
+        AnchorStateGate.Clock=()=>now;
+        try
+        {
+            var gate=new AnchorStateGate();
+            Assert(gate.Receive(8,0,0,3),"initial owner state");
+            gate.Begin(42);
+            Assert(!gate.Receive(7,3,42,3) && gate.HasPending,
+                "an obsolete revision must not close even a matching pending request");
+            Assert(gate.Receive(9,3,42,3) && !gate.HasPending,"the actual reply closes it");
+            gate.Begin(43);
+            now+=AnchorStateGate.PendingTimeoutMs;
+            Assert(gate.ConsumePendingExpiry() && !gate.ConsumePendingExpiry(),"one expiry rearms bounded resync");
+            Assert(gate.Receive(10,0,0,3) && gate.NeedsDrop(false,true,3,3),"fresh authoritative own-holder baseline reveals the failed drop");
+            Assert(!gate.NeedsDrop(false,true,3,4) && !gate.NeedsDrop(true,true,3,3) &&
+                !gate.NeedsDrop(false,false,3,3),"no fabricated drop on another hand, actual hand or lost route");
+            gate.Begin(44);
+            Assert(!gate.NeedsDrop(false,true,3,3) && !gate.Receive(11,3,43,3),"retry waits only for its own receipt");
+            Assert(gate.Receive(12,3,44,3),"fresh correlated release completes");
+            Assert(AnchorStateGate.MayApplyRequest(3,3,false) && AnchorStateGate.MayApplyRequest(3,0,true) &&
+                !AnchorStateGate.MayApplyRequest(3,0,false) && !AnchorStateGate.MayApplyRequest(3,4,false),
+                "only a current hand can release; duplicate drops return current state without rethrow");
+        }
+        finally { AnchorStateGate.Clock=clock; }
+    }
+
+    private static void VerifyAnchorProductionEntry()
+    {
+        using (var plugin=AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var types=plugin.MainModule.Types;
+            MethodDefinition Find(string type,string method)=>types.Single(t=>t.Name==type).Methods.Single(m=>m.Name==method);
+            string[] Calls(string type,string method)=>Find(type,method).Body.Instructions.Where(i=>i.Operand is MethodReference)
+                .Select(i=>((MethodReference)i.Operand).Name).ToArray();
+            var cap=Calls("AnchorSync","CaptureStateInto");var receive=Calls("AnchorSync","OnAnchorState");
+            var playback=Calls("AnchorSync","ApplyRemote");var dispatch=Calls("CoopBehaviour","OnGameMessage");
+            int check=Array.IndexOf(dispatch,"IsCurrentAnchorWriter"), def=Array.IndexOf(dispatch,"Defer"),
+                generation=Array.IndexOf(dispatch,"IsCurrentAnchorRoute");
+            var qualify=Calls("AnchorSync","QualifyFreeState");
+            var requests=Calls("AnchorSync","OnAnchorRequest");
+            Assert(requests.Contains("MayApplyRequest"),"duplicate drop is guarded before simulator mutates the body");
+            Assert(cap.Contains("QualifyFreeState") && requests.Contains("QualifyFreeState") &&
+                qualify.Contains("OutsideCable") && qualify.Contains("TryComputeHawseWorldPos") &&
+                !receive.Contains("TryComputeHawseWorldPos"),"one simulator-side cable guard covers snapshots AND drop ACKs, not delayed rendered hulls");
+            Assert(new[]{"HasAppliedRemotePose","TryGetRenderTick","Select","ApplyAt","PreviewAt","ApplyCarriedPose"}.All(playback.Contains),
+                "free display consumes the qualified boat clock; a hand still uses the avatar path");
+            Assert(check>=0 && def>check && generation>def && Array.IndexOf(dispatch,"OnAnchorState")>generation,
+                "original writer checked before defer, then current generation before application (including replay)");
+        }
+    }
+
+    private static void VerifyDeferredAnchorRequests()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            const BindingFlags stat=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+            Type Get(string name)=>assembly.GetType("SailwindCoop."+name,true);
+            object Stub(Type type)=>System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            FieldInfo Field(object o,string name)=>o.GetType().GetField(name,members);
+            void Set(object o,string name,object value)=>Field(o,name).SetValue(o,value);
+            object Call(object o,string name,params object[] args)=>o.GetType().GetMethods(members)
+                .Single(x=>x.Name==name && x.GetParameters().Length==args.Length).Invoke(o,args);
+            var auth=Activator.CreateInstance(Get("Sync.CoopSessionContext"));
+            var session=Stub(Get("Runtime.DedicatedClientSession"));
+            Set(session,"_authority",auth);
+            Set(session,"_anchorTransfers",Activator.CreateInstance(Field(session,"_anchorTransfers").FieldType));
+            Set(session,"_joinAttempt",Activator.CreateInstance(Field(session,"_joinAttempt").FieldType,members,null,
+                new object[]{new Func<double>(()=>0d)},null));
+            Call(Field(session,"_joinAttempt").GetValue(session),"Begin");
+            Set(session,"<State>k__BackingField",Enum.Parse(Get("Runtime.DedicatedClientState"),"Playing"));
+            var bubbles=Activator.CreateInstance(Get("Sync.BubbleClientController"),new[]{auth,null});
+            Set(session,"<Bubbles>k__BackingField",bubbles);
+            var known=Field(bubbles,"_currentMembers").GetValue(bubbles);
+            var coopType=Get("Runtime.CoopBehaviour");
+            var coop=Stub(coopType);
+            Set(coop,"<Dedicated>k__BackingField",session);
+            Set(coop,"<Authority>k__BackingField",auth);
+            var coopInstance=coopType.GetField("<Instance>k__BackingField",stat);
+            var priorCoop=coopInstance.GetValue(null);
+            coopInstance.SetValue(null,coop);
+            var yardType=Get("Sync.ShipyardSync");
+            var yardInstance=yardType.GetProperty("Instance",stat);
+            var priorYard=yardInstance.GetValue(null);
+            var bookType=Get("Net.BoatGenerationBook");
+            var book=bookType.GetField("Session",stat).GetValue(null);
+            try
+            {
+                const ushort boat=601;
+                const uint actor=3,other=4;
+                var yard=Activator.CreateInstance(yardType);
+                var hull=Activator.CreateInstance(yardType.GetNestedType("Hull",BindingFlags.NonPublic),true);
+                Set(hull,"Id",boat);Set(hull,"Editing",true);
+                ((System.Collections.IDictionary)Field(yard,"_hulls").GetValue(yard)).Add(boat,hull);
+                Set(coop,"<Shipyard>k__BackingField",yard);
+                var queue=Field(yard,"_waiting").GetValue(yard);
+                var anchor=Get("Net.AnchorRequestMsg");
+                var kind=Enum.Parse(Get("Net.MsgType"),"AnchorRequest");
+                void Assign(uint epoch,uint transfer)
+                {
+                    Call(auth,"ApplyBubbleAssign",11u,epoch,2u,2u,new[]{boat},Array.Empty<ushort>(),true);
+                    var assign=Activator.CreateInstance(Get("Net.BubbleAssignMsg"));
+                    Set(assign,"SimulatedBoatIndices",new[]{boat});Set(assign,"SlavedBoatIndices",Array.Empty<ushort>());
+                    Set(assign,"AnchorTransfers",new[]{transfer});Set(assign,"FencedBoatIndices",Array.Empty<ushort>());
+                    Call(session,"InstallAnchorAssignment",assign,false);
+                }
+                void Enqueue(uint sender,uint request,bool held=true)
+                {
+                    // The Windows smoke runner cannot invoke Unity Time.frameCount. Use the same
+                    // production Defer queue via its future-layout barrier, then install the layout
+                    // while the preview is still open; TakeReady supplies the scene-free thaw.
+                    Call(book,"Set",boat,0u);
+                    Set(bubbles,"<CurrentEnvelopeSenderNetId>k__BackingField",sender);
+                    var message=Activator.CreateInstance(anchor);
+                    Set(message,"BoatIndex",boat);Set(message,"Generation",1u);
+                    Set(message,"Held",held);Set(message,"RequestId",request);
+                    Assert((bool)Call(yard,"Defer",kind,message,null),"preview must defer this command");
+                }
+                System.Collections.IList Ready()
+                {
+                    Call(book,"Set",boat,1u);
+                    return (System.Collections.IList)Call(queue,"TakeReady",book,new Func<ushort,bool>(_=>false));
+                }
+                int Count()=> (int)queue.GetType().GetProperty("Count").GetValue(queue);
+                Call(known,"Add",actor);Call(known,"Add",other);Assign(5u,7u);
+                Enqueue(actor,1);Enqueue(other,2);
+                Assert(Count()==2,"both original hand requests have arrived");
+                Call(book,"Set",boat,1u);
+                Assert(((System.Collections.IList)Call(queue,"TakeReady",book,new Func<ushort,bool>(_=>true))).Count==0 && Count()==2,
+                    "both commands remain suspended after layout arrival");
+                Call(known,"Remove",actor);
+                var forget=yardType.GetMethod("ForgetDeferredAnchorRequests",members);
+                forget?.Invoke(yard,new object[]{actor});
+                Call(known,"Add",actor); // rejoining a still-open preview cannot revive the old hand.
+                Set(hull,"Editing",false);
+                var ready=Ready();
+                Assert(ready.Count==1 && (uint)Field(ready[0],"EnvelopeSenderNetId").GetValue(ready[0])==other,
+                    "same-generation cancel must keep only the current crew's command");
+                bool Current(object packet)=>(bool)Call(yard,"IsCurrentDeferredAnchorRequest",packet);
+                Assert(Current(ready[0]),"another current member's command still passes");
+                Set(hull,"Editing",true);Enqueue(other,3,false);
+                Call(known,"Remove",other);
+                Assert(!Current(Ready()[0]),"even without callback delivery a departed sender fails revalidation");
+                Call(known,"Add",other);Enqueue(other,4,false);Assign(6u,7u);
+                Assert(!Current(Ready()[0]),"an epoch turnover invalidates the old route");
+                Enqueue(other,5,false);Assign(6u,8u);
+                Assert(!Current(Ready()[0]),"same epoch but different writer grant invalidates the old route");
+                Enqueue(other,6,false);
+                Assert(Current(Ready()[0]),"a fresh current release still uses the normal request path");
+                Enqueue(actor,12);
+                var control=Activator.CreateInstance(Get("Net.WheelLockRequestMsg"));
+                Set(control,"BoatIndex",boat);Set(control,"Generation",1u);
+                Assert((bool)Call(yard,"Defer",Enum.Parse(Get("Net.MsgType"),"WheelLockRequest"),control,null),
+                    "unrelated layout request also waits");
+                forget.Invoke(yard,new object[]{actor});
+                var otherPackets=Ready();
+                Assert(otherPackets.Count==1 && Field(otherPackets[0],"Message").GetValue(otherPackets[0])==control && Current(otherPackets[0]),
+                    "the targeted departure purge does not modify existing non-anchor replay");
+
+                Set(session,"<SupportsScopedAuthorityV1>k__BackingField",true);
+                Call(auth,"ConfigureScopedLeases",true,null);
+                Enqueue(actor,7);
+                Assert(!Current(Ready()[0]),"a pending scoped lease cannot admit deferred physical commands");
+                var leaseType=Get("Sync.LocalScopedVesselLease");
+                var vessel=Guid.NewGuid();
+                void Grant(uint transfer,uint gen)
+                {
+                    var lease=Activator.CreateInstance(leaseType,members,null,
+                        new object[]{vessel,boat,gen,11u,6u,transfer},null);
+                    Call(auth,"RecordActivatedScopedLease",lease);
+                }
+                Grant(9u,1u);Enqueue(actor,8);
+                Assert(!Current(Ready()[0]),"a lease for a different cut cannot inherit the queued request");
+                Grant(8u,2u);Enqueue(actor,9);
+                Assert(!Current(Ready()[0]),"a lease for a different hull generation cannot inherit the queued request");
+                Grant(8u,1u);Enqueue(actor,10);
+                Assert(Current(Ready()[0]),"the original exact scoped grant admits the current member's command");
+                Enqueue(actor,11);
+                Set(Field(session,"_joinAttempt").GetValue(session),"<Ticket>k__BackingField",2L);
+                Assert(!Current(Ready()[0]),"a retained queue cannot cross a new join attempt");
+            }
+            finally
+            {
+                yardInstance.SetValue(null,priorYard);
+                coopInstance.SetValue(null,priorCoop);
+            }
+        });
+        using(var plugin=AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var yard=plugin.MainModule.Types.Single(t=>t.Name=="ShipyardSync");
+            var coop=plugin.MainModule.Types.Single(t=>t.Name=="CoopBehaviour");
+            bool Calls(MethodDefinition method,string name)=>method.HasBody && method.Body.Instructions.Any(i=>i.Operand is MethodReference called && called.Name==name);
+            IEnumerable<MethodDefinition> Methods(TypeDefinition t)=>t.Methods.Concat(t.NestedTypes.SelectMany(Methods));
+            Assert(Calls(yard.Methods.Single(m=>m.Name=="Defer"),"TryCaptureDeferredAnchorRequest") &&
+                Calls(yard.Methods.Single(m=>m.Name=="Tick"),"IsCurrentDeferredAnchorRequest") &&
+                Methods(coop).Any(m=>Calls(m,"ForgetDeferredAnchorRequests") && Calls(m,"ClearRemoteActor")),
+                "the production queue captures, validates and removes the original request, rather than only testing a helper");
+            Assert(Calls(coop.Methods.Single(m=>m.Name=="OnGameMessage"),"HasMember"),
+                "immediate old anchor requests also require their original actor to be current");
+        }
+    }
+
+    private static void VerifyFreeAnchorPlayback()
+    {
+        var cursor=new FreeAnchorPlayback();
+        double Pick(bool fresh,double hull,double fallback,out bool prune) =>
+            cursor.Select(fresh,hull,fallback,out prune);
+        Assert(Pick(false,0,1200,out bool commit)==1200 && !commit,"fallback previews without discard");
+        Assert(Pick(true,730,1250,out commit)==1200 && !commit,"lower adaptive clock must neither rewind nor prune");
+        Assert(Pick(true,1234.5,1600,out commit)==1234.5 && commit,"follow the precise hull render tick, not fixed 100 ms delay");
+        Assert(Pick(false,0,1201,out commit)==1234.5 && !commit,"brief clock loss cannot rewind");
+        bool Outside(float separation,float paid,float max) => FreeAnchorPlayback.OutsideCable(separation*separation,paid,max);
+        Assert(!Outside(35f,.7f,50f) && Outside(90f,.7f,50f) && Outside(3f,0f,50f),"legal tow vs impossible or stowed anchor");
     }
 
     private static void VerifyVirtualCrewAnchorChain(string crew)

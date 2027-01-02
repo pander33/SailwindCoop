@@ -711,13 +711,17 @@ namespace SailwindCoop.Sync
                     var proxy = item.GetItemRigidbody();
                     if (proxy == null) continue;
                     ComputeProxyPoseForItem(item, out Vector3 pos, out Quaternion rot);
-                    proxy.transform.SetPositionAndRotation(pos, rot);
+                    var proxyTransform = proxy.transform;
+                    if (!restoreVelocity || (proxyTransform.position-pos).sqrMagnitude > 1e-8f ||
+                        Quaternion.Angle(proxyTransform.rotation,rot) > 0.01f)
+                        proxyTransform.SetPositionAndRotation(pos, rot);
                     var rb = proxy.GetBody();
                     if (!restoreVelocity || rb == null) continue;
+                    if (!rb.isKinematic && pose.LinearVel.sqrMagnitude == 0f && pose.AngularVel.sqrMagnitude == 0f && rb.IsSleeping())
+                        continue; // a zero handoff is not a new drop; do not wake by writing zero to a sleeping body
                     if (rb.isKinematic)
                     {
-                        if (!LeaderPromotionPhysicsPolicy.HasHandoverVelocity(
-                                pose.LinearVel.sqrMagnitude, pose.AngularVel.sqrMagnitude))
+                        if (!LeaderPromotionPhysicsPolicy.HasHandoverVelocity(pose.LinearVel.sqrMagnitude, pose.AngularVel.sqrMagnitude))
                             continue;
                         if (!CanUnlockHandoverVelocityBody(item, proxy))
                             continue;
@@ -738,6 +742,7 @@ namespace SailwindCoop.Sync
             if (proxy.debugForceKinematic || Debugger.debugForceKinematicBoat) return false;
             if (proxy.GetComponentInChildren<Collider>() == null) return false;
             ReadItemRigidbodyKinematicGuards(proxy, out bool outOfRange, out _);
+            outOfRange = EffectiveOutOfRange(item, proxy, outOfRange);
             return LeaderPromotionPhysicsPolicy.CanMakeDynamicForHandoverVelocity(
                 sold: item.sold,
                 nailed: item.nailed,
@@ -751,9 +756,9 @@ namespace SailwindCoop.Sync
                 playing: GameState.playing,
                 currentlyLoading: GameState.currentlyLoading,
                 recovering: GameState.recovering,
-                sleeping: GameState.sleeping,
-                inBed: GameState.inBed != null,
-                inShipyard: GameState.currentShipyard != null,
+                sleeping: GameState.sleeping || SleepPhysics.FreezeCargoActive,
+                inBed: ScopedCargoFreeze.BedFreeze(item),
+                inShipyard: ScopedCargoFreeze.ShipyardFreeze(item),
                 kinematicItemsTimer: Debugger.kinematicItemsTimer,
                 outOfRange: outOfRange);
         }
@@ -774,6 +779,7 @@ namespace SailwindCoop.Sync
                 // so vanilla ItemRigidbody.FixedUpdate() enforces all vanilla guards;
                 // moving handover items are selectively unlocked in ApplyHandoverDeckItems below.
                 SetPuppet(item, false, releaseToVanilla: true);
+                RefreshNativeDeckRange(item, irb);
             }
             ApplyHandoverDeckItems(boat, poses, out _, restoreVelocity: true);
             QueueDeferredManifest();
@@ -942,6 +948,7 @@ namespace SailwindCoop.Sync
 
         public void OnVesselTransition(in VesselTransition tr)
         {
+            if (tr.From != tr.To || tr.LeaderChanged || tr.HandoverPendingOnServer) CancelDeferredDeckVelocity(tr.BoatIndex);
             if (tr.To == VesselAuthorityMode.Unmanaged)
             {
                 foreach (var pair in new List<KeyValuePair<ShipItem, ushort>>(_pendingPickupReassert))
@@ -1002,6 +1009,8 @@ namespace SailwindCoop.Sync
         internal void OnServerDeckFenceChanged(ushort boatIndex, uint bubbleId, uint bubbleEpoch, bool fenced)
         {
             var auth = Runtime.CoopBehaviour.Instance?.Authority;
+            if (fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
+                CancelDeferredDeckVelocity(boatIndex);
             if (!fenced && auth != null && auth.ActiveBubbleId == bubbleId && auth.ActiveBubbleEpoch == bubbleEpoch)
                 FlushDeferredRejectedDrops(boatIndex);
         }

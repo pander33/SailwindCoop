@@ -697,6 +697,12 @@ internal static partial class Program
                 Console.WriteLine("Atomic checkout: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--cargo-freeze-only"))
+            {
+                RunScopedCargoFreezeTests();
+                Console.WriteLine("Runtime scoped cargo freeze: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--authoritative-cargo-only"))
             {
                 RunAuthoritativeCargoTests(dir);
@@ -4184,12 +4190,15 @@ internal static partial class Program
                 "ItemSync.Tick must drive ItemStreamPolicy.EvaluateHostTick and zero ItemStateMsg.Vel on reliable settle");
 
             var isRestingDrift = items.Methods.Single(m => m.Name == "IsRestingDriftCandidate");
-            Assert(isRestingDrift.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "itemRigidbodyC") &&
+            var freeCandidate = items.Methods.Single(m => m.Name == "IsLoosePhysicsCandidate");
+            Assert(isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLoosePhysicsCandidate") &&
                    !isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetItemRigidbody") &&
-                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasResolvedSharedDeckPlacement") &&
-                   isRestingDrift.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "NativeContainerReplica") &&
-                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsAttached") &&
-                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsHung") &&
+                   freeCandidate.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "itemRigidbodyC") &&
+                   !freeCandidate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetItemRigidbody") &&
+                   freeCandidate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasResolvedSharedDeckPlacement") &&
+                   freeCandidate.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "NativeContainerReplica") &&
+                   freeCandidate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsAttached") &&
+                   freeCandidate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsHung") &&
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ReadItemRigidbodyKinematicGuards") &&
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
                        gim.Name == "GetComponent" && gim.GenericArguments.Any(a => a.Name == "MeshCollider")),

@@ -499,7 +499,7 @@ internal static class HandoffProductionTests
                 var anchor = plugin.MainModule.Types.Single(t => t.Name == "AnchorSync");
                 var receive = anchor.Methods.Single(m => m.Name == "OnAnchorState");
                 var cancel = anchor.Methods.Single(m => m.Name == "CancelDeniedPickup");
-                assert(Calls(anchor.Methods.Single(m => m.Name == "OnAnchorRequest"), "MayChangeHolder") &&
+                assert(Calls(anchor.Methods.Single(m => m.Name == "OnAnchorRequest"), "MayApplyRequest") &&
                     Calls(receive, "IsPickupDenied") && Calls(receive, "CancelDeniedPickup") &&
                     Calls(cancel, "GetHeldItem") && Calls(cancel, "Begin") && Calls(cancel, "DropItem"),
                     "authoritative denial can still leave a ghost hand or echo a drop");

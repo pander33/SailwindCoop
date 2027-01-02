@@ -369,10 +369,12 @@ internal static partial class Program
                 Calls(Find("CoopMenuUI", "Snapshot"), "CoopBehaviour", "DedicatedAdminStatus") &&
                 Calls(Find("DedicatedClientSession", "HandleWorldAdminReply"), "DedicatedAdminReplyHistory", "CompleteCommand"),
                 "F8 and native pause menus must use live request state from the ordered reply");
+            int activeProtocolVersion = (int)plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.Protocol")
+                .Fields.Single(f => f.Name == "Version" && f.HasConstant).Constant;
             Assert(Calls(Find("CoopReport", "Build"), "CoopReport", "ActiveProtocolVersion") &&
                 Calls(Find("WaterDump", "Write"), "CoopReport", "ActiveProtocolVersion") &&
                 Find("CoopReport", "ActiveProtocolVersion").Body.Instructions.Any(i =>
-                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 162),
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == activeProtocolVersion),
                 "both reports must use the active mode rather than always reporting Dedicated");
         }
     }

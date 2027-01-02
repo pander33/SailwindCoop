@@ -537,6 +537,7 @@ namespace SailwindCoop.Sync
             if (proxy.debugForceKinematic || Debugger.debugForceKinematicBoat) return false;
             if (proxy.GetComponentInChildren<Collider>() == null) return false;
             ReadItemRigidbodyKinematicGuards(proxy, out bool outOfRange, out _);
+            outOfRange = EffectiveOutOfRange(item, proxy, outOfRange);
             return LeaderPromotionPhysicsPolicy.CanMakeDynamicForHandoverVelocity(
                 sold: item.sold,
                 nailed: item.nailed,
@@ -551,8 +552,8 @@ namespace SailwindCoop.Sync
                 currentlyLoading: GameState.currentlyLoading,
                 recovering: GameState.recovering,
                 sleeping: GameState.sleeping || SleepPhysics.FreezeCargoActive,
-                inBed: GameState.inBed != null,
-                inShipyard: GameState.currentShipyard != null,
+                inBed: ScopedCargoFreeze.BedFreeze(item),
+                inShipyard: ScopedCargoFreeze.ShipyardFreeze(item),
                 kinematicItemsTimer: Debugger.kinematicItemsTimer,
                 outOfRange: outOfRange);
         }
@@ -1037,7 +1038,8 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static void EnterFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason)
+        private static void EnterFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason,
+            ushort acceptedDropBoat = BoatLocator.NoBoat)
         {
             if (ItemComponents.InStove(item)) return;   // a delayed drop of a log that was put into a stove meanwhile
             if (EnterCrateContents(item, reason)) return;
@@ -1054,7 +1056,7 @@ namespace SailwindCoop.Sync
             // Boat-frame wire velocity is in boat-local axes; the proxy body simulates in the boat's
             // static walk copy, so map the direction into that frame's axes.
             if (frame == CoordFrame.Boat) vel = BoatToProxyAxes(item, vel);
-            MoveProxyToItem(item, kinematic: false, vel);
+            MoveProxyToItem(item, kinematic: false, vel, acceptedDropBoat: frame == CoordFrame.Boat ? acceptedDropBoat : BoatLocator.NoBoat);
             if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
             {
                 entry.WasActive = true;
@@ -1239,7 +1241,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void ScheduleFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason)
+        private void ScheduleFreeDynamic(ShipItem item, CoordFrame frame, ushort expectedBoat, Vector3 pos, Quaternion rot,
+            Vector3 vel, string reason, ulong preDropPlacementObservation)
         {
             if (ItemComponents.InStove(item)) return;
             if (EnterCrateContents(item, reason)) return;
@@ -1249,6 +1252,12 @@ namespace SailwindCoop.Sync
                 CancelPendingDynamic(item);
                 if (frame == CoordFrame.World)
                     EnsureWorldParentState(item);
+                if (!_byItem.TryGetValue(item,out var identity) || !IsCurrentItemEntry(identity)) return;
+                ulong world = Runtime.CoopBehaviour.Instance?.Dedicated?.WorldEpoch ?? 0;
+                bool haveRoute=TryCaptureDropRoute(item,frame,expectedBoat,out _,out var scope);
+                bool haveWitness=haveRoute && DropProjectionReady(item,frame,expectedBoat);
+                var gate=new PendingDeckReleaseGate(haveWitness);
+                if(!haveRoute) gate.RetireRoute();
                 if (!LocalHand(item))
                     item.held = null;
                 if (item is ShipItemBroom) ClearRemoteBroomState(item);
@@ -1264,6 +1273,16 @@ namespace SailwindCoop.Sync
                     Vel = vel,
                     ReleaseAt = Time.time + 0.15f,
                     Reason = reason,
+                    Entry = identity,
+                    Scope = scope,
+                    World = world,
+                    AcceptedRevision = GetTrackedRevision(identity.InstanceId),
+                    PreDropPlacementObservation = preDropPlacementObservation,
+                    Boat = expectedBoat,
+                    Pos = pos,
+                    Rot = rot,
+                    Gate = gate,
+                    RetryAt = Time.unscaledTime+0.15f,
                 });
                 if (_byItem.TryGetValue(item, out var entry))
                 {
@@ -1780,7 +1799,7 @@ namespace SailwindCoop.Sync
             new ConditionalWeakTable<Rigidbody, CargoCollisionMode>();
 
         private static bool HoldsSleepingCargo(ShipItem item)
-            => (GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive) &&
+            => ScopedCargoFreeze.CargoSleeping(item) &&
                SleepSync.Instance?.Connected == true &&
                item != null && item.held == null && item.currentActualBoat != null && IsCargo(item);
 
@@ -2047,7 +2066,7 @@ namespace SailwindCoop.Sync
                 cargoPort: hasEntry ? CargoPortOf(upper) : -1))
                 return;
 
-            bool gameSleeping = GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive;
+            bool gameSleeping = ScopedCargoFreeze.CargoSleeping(upper);
             if (SupportWakePolicy.ShouldDeferWakeForSleep(gameSleeping, HoldsSleepingCargo(upper)))
             {
                 FreezeCargoBody(body, deferRelease: true);
@@ -2058,10 +2077,11 @@ namespace SailwindCoop.Sync
             if (body.isKinematic)
             {
                 ReadItemRigidbodyKinematicGuards(irb, out bool outOfRange, out float fixedFramesSinceSpawn);
+                outOfRange = EffectiveOutOfRange(upper, irb, outOfRange);
                 bool canUnlock = SupportWakePolicy.CanUnlockKinematicBody(
                     playing: GameState.playing,
                     recovering: GameState.recovering,
-                    inShipyard: GameState.currentShipyard != null,
+                    inShipyard: ScopedCargoFreeze.ShipyardFreeze(upper),
                     kinematicItemsTimer: Debugger.kinematicItemsTimer,
                     debugForceKinematicBoat: Debugger.debugForceKinematicBoat,
                     debugForceKinematic: irb.debugForceKinematic,
@@ -2122,7 +2142,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel, ItemRigidbody preloadedProxy = null,
-            bool preserveCollisionMode = false)
+            ushort acceptedDropBoat = BoatLocator.NoBoat, bool preserveCollisionMode = false)
         {
             try
             {
@@ -2187,6 +2207,15 @@ namespace SailwindCoop.Sync
                 {
                     body.velocity = Vector3.ClampMagnitude(vel, MaxDropSpeed);
                     body.angularVelocity = Vector3.zero;
+                    // One real accepted loose Drop, never the cart withdrawal, held replay,
+                    // steady-state pose, or a zero-velocity handover of settled cargo.
+                    if (acceptedDropBoat != BoatLocator.NoBoat && LooseSimulatedDeck(item, proxy, out ushort deck) &&
+                        DeckDropScope.CanWake(acceptedDropBoat, deck, body.isKinematic))
+                    {
+                        EnsureDynamicColTimer(proxy, SupportWakePolicy.WakeDynamicTimerMin);
+                        RestoreCargoCollisionMode(body);
+                        body.WakeUp();
+                    }
                 }
             }
             catch { }

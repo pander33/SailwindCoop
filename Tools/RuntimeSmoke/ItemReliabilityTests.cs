@@ -883,8 +883,53 @@ internal static class ItemReliabilityTests
                 "ClearRemoteActor must cancel pending dynamic and use ReleaseRemoteActorItem");
 
             var pendingDynamic = Method(items, "ProcessPendingDynamic");
-            Assert(Calls(pendingDynamic, "CanEnterPendingDynamic"),
-                "ProcessPendingDynamic missing re-entry guard");
+            // PendingDrop now distinguishes a missing physical witness (wait) from
+            // superseded custody (cancel). Check the actual transitive guard and its
+            // result at the final decision rather than requiring the old direct call.
+            var ready = Method(items, "DropProjectionReady");
+            var retry = Method(items, "RetryAcceptedDropProjection");
+            var all = pendingDynamic.Body.Instructions;
+            string Called(Mono.Cecil.Cil.Instruction i) => (i?.Operand as MethodReference)?.Name;
+            int Local(Mono.Cecil.Cil.Instruction i)
+            {
+                if (i?.Operand is Mono.Cecil.Cil.VariableDefinition v) return v.Index;
+                string op = i?.OpCode.Name ?? "";
+                if ((op.StartsWith("ldloc.") || op.StartsWith("stloc.")) && op.Length == 7 &&
+                    op[6] >= '0' && op[6] <= '3') return op[6] - '0';
+                return -1;
+            }
+            var decisions = all.Where(i => Called(i) == "Observe").ToArray();
+            var checks = all.Where(i => Called(i) == "DropProjectionReady").ToArray();
+            var releases = all.Where(i => Called(i) == "EnterFreeDynamic" ||
+                Called(i) == "RestoreAcceptedFreeProjection").ToArray();
+            Assert(decisions.Length >= 1 && checks.Length >= 2 && releases.Length == 2,
+                "pending release must use a gated, checked projection before either release path");
+            var finalDecision = decisions.Last();
+            int readyLocal = Local(finalDecision.Previous?.Previous); // penultimate argument: projection
+            Assert(readyLocal >= 0 && checks.All(i => Local(i.Next) == readyLocal &&
+                i.Next.OpCode.Name.StartsWith("stloc") && i.Offset < finalDecision.Offset) &&
+                all.Where(i => i.OpCode.Name.StartsWith("stloc") && Local(i) == readyLocal)
+                    .All(i => Called(i.Previous) == "DropProjectionReady") &&
+                releases.All(i => i.Offset > finalDecision.Offset),
+                "ProcessPendingDynamic must pass only the current projection re-entry result into the final release decision");
+            int actionLocal = Local(finalDecision.Next);
+            int lastRelease = releases.Max(i => i.Offset);
+            var waitBranch = finalDecision.Next?.Next?.Next;
+            Assert(actionLocal >= 0 && Local(finalDecision.Next?.Next) == actionLocal &&
+                waitBranch != null && waitBranch.OpCode.Name.StartsWith("brfalse") &&
+                waitBranch.Operand is Mono.Cecil.Cil.Instruction waitTarget && waitTarget.Offset > lastRelease &&
+                all.Any(i => i.Offset > finalDecision.Offset && i.Offset < releases.Min(r => r.Offset) &&
+                    i.OpCode.Name.StartsWith("beq") && Local(i.Previous?.Previous) == actionLocal &&
+                    i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1 &&
+                    i.Operand is Mono.Cecil.Cil.Instruction cancelTarget && cancelTarget.Offset > lastRelease),
+                "Wait and Cancel decisions must skip both physical release paths");
+            var reentry = ready.Body.Instructions.Single(i => Called(i) == "CanEnterPendingDynamic");
+            var blocked = reentry.Next?.Operand as Mono.Cecil.Cil.Instruction;
+            Assert(blocked != null && reentry.Next.OpCode.Name.StartsWith("brfalse") &&
+                blocked.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_0 &&
+                blocked.Next?.OpCode == Mono.Cecil.Cil.OpCodes.Ret &&
+                Calls(retry, "CanEnterPendingDynamic"),
+                "ProcessPendingDynamic re-entry must reject held/nested/attached items, including before positional repair");
 
             var tickOps = Method(items, "TickOperations");
             Assert(Calls(tickOps, "FinishMissingTarget") && Calls(tickOps, "get_timeScale"),

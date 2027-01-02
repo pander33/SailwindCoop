@@ -45,6 +45,8 @@ namespace SailwindCoop.Net
                 else i++;
             }
         }
+        // A reliable request can cease to be meaningful while its layout is suspended.
+        public void RemoveWhere(Predicate<T> discard) => _entries.RemoveAll(entry => discard(entry.Value));
         public void Clear() => _entries.Clear();
     }
 }

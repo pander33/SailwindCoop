@@ -1115,7 +1115,7 @@ namespace SailwindCoop.Runtime
                 MsgType type = Protocol.PeekType(reader);
                 if (IsRetiredHostInput(type)) return; // Do not decode or buffer this on any lane.
                 if (SupportsStampedBoatState && type == MsgType.BoatState) return;
-                if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)) return;
+                if (type == MsgType.AnchorState || (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type))) return;
                 if (SupportsScopedAuthorityV1 && type == MsgType.VesselHandoverFreeze &&
                     (channelNumber != PeerExt.InteractiveChannel || deliveryMethod != DeliveryMethod.ReliableOrdered)) return;
                 int packetBytes = reader.AvailableBytes + 1;

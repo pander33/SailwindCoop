@@ -328,7 +328,9 @@ namespace SailwindCoop.WorldServer
                     case MsgType.InstrumentState:case MsgType.MooringCarryState:case MsgType.RefitState:
                         return false;
                     case MsgType.RelayStampedEnvelope:
-                        if(ScopedItemStreams.TryUnwrap(payload,out _,out _,out _,out var inner,out _)&&ScopedItemStreams.IsState(inner))return false;
+                        // Match producer states irrespective of their transport representation.
+                        // The normal envelope path still validates the current route and writer.
+                        if(ScopedItemStreams.TryUnwrap(payload,out _,out _,out _,out var inner,out _)&&ScopedItemStreams.IsOriginState(inner))return false;
                         break;
                 }
             }

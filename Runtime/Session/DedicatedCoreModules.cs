@@ -241,6 +241,7 @@ namespace SailwindCoop.Runtime
                 if (!accepted) return;
                 bool authorityRouteChanged = !hadAssignment || oldBubble != authority.ActiveBubbleId ||
                     oldEpoch != authority.ActiveBubbleEpoch || oldLeader != authority.LeaderNetId;
+                _session.InstallAnchorAssignment(assign, authorityRouteChanged);
                 if (authorityRouteChanged)
                 {
                     _session.WaveSlewer.Clear();
@@ -322,10 +323,10 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.RelayStampedEnvelope, (msg, peer) =>
             {
                 var env = (RelayStampedEnvelopeMsg)msg;
-                if (ScopedItemStreams.IsState(env.InnerMsgType))
+                if (ScopedItemStreams.IsOriginState(env.InnerMsgType))
                 {
                     var authority = _session.AuthorityInternal;
-                    if (!_session.SupportsScopedItemStreams || !_session.IsServerPeer(peer) ||
+                    if ((env.InnerMsgType != MsgType.AnchorState && !_session.SupportsScopedItemStreams) || !_session.IsServerPeer(peer) ||
                         _session.State != DedicatedClientState.Playing || !authority.HasBubbleAssignment ||
                         authority.IsBubbleLeader || !ScopedItemStreams.IsCurrentState(env, authority.ActiveBubbleId,
                             authority.ActiveBubbleEpoch, authority.LeaderNetId))
@@ -333,6 +334,11 @@ namespace SailwindCoop.Runtime
                     byte[] bytes = env.InnerPayload;
                     var reader = new LiteNetLib.Utils.NetDataReader(bytes, 0, bytes.Length);
                     var itemState = Protocol.ReadBody(env.InnerMsgType, reader);
+                    if (itemState is AnchorStateMsg anchor)
+                    {
+                        anchor.RememberOrigin(env);
+                        if (!_session.IsCurrentAnchorWriter(anchor)) return;
+                    }
                     if (itemState != null && reader.AvailableBytes == 0)
                         _session.Bubbles.RunWithEnvelopeSender(env.TrueSenderNetId,
                             () => _session.RaiseGameMessageInternal(env.InnerMsgType, itemState, peer));

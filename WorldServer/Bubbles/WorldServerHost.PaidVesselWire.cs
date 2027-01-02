@@ -59,6 +59,7 @@ namespace SailwindCoop.WorldServer
                 return true;
 
             ScopedLease grant = default;
+            bool newlyGranted = false;
             string log = null;
             lock (WalTx.SyncRoot)
             {
@@ -93,6 +94,7 @@ namespace SailwindCoop.WorldServer
                     {
                         holder.NoteWireCheckpoint(tick);
                         grant = cut.Lease;
+                        newlyGranted = true;
                         // Only the first accepted checkpoint arms the fence. Re-sending a grant
                         // after activation must not close the deck again.
                         _deckAwaitingPose[grant.Boat] = grant;
@@ -106,7 +108,7 @@ namespace SailwindCoop.WorldServer
             // receipt and ordinary heartbeat paths never enter this code.
             if (log != null) EmitLog(log);
             if (grant.IsValid && !IsDraining && CanPublishScopedVessel(session, grant.Boat))
-                SendScopedLeaseGrant(session, grant);
+                SendScopedLeaseGrant(session, grant, announceAnchorWriter: newlyGranted);
             return true;
         }
 

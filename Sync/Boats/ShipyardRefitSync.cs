@@ -46,7 +46,14 @@ namespace SailwindCoop.Sync
             internal readonly ItemStateGate Gate = new ItemStateGate();
             internal readonly List<KeyValuePair<Rigidbody, bool>> Frozen = new List<KeyValuePair<Rigidbody, bool>>();
         }
-        private sealed class Packet { internal MsgType Type; internal INetMessage Message; internal NetPeer Peer; internal uint EnvelopeSenderNetId; }
+        private sealed class Packet
+        {
+            internal MsgType Type;
+            internal INetMessage Message;
+            internal NetPeer Peer;
+            internal uint EnvelopeSenderNetId;
+            internal DedicatedClientSession.DeferredAnchorRequestScope AnchorRequestScope;
+        }
         private readonly Dictionary<ushort, Hull> _hulls = new Dictionary<ushort, Hull>();
         private readonly BoatGenerationQueue<Packet> _waiting = new BoatGenerationQueue<Packet>();
         // Reliable commands must remain distinct. Only delayed state results share a retry budget.
@@ -364,10 +371,12 @@ namespace SailwindCoop.Sync
             hull.PendingCommittedRopeRecapture = false;
             hull.Editor = editor;
             hull.Editing = true;
+            _cargoEditorFrame = -1;
             try { RebuildHull?.Invoke(hull.Id); }
             catch
             {
                 hull.Editing = false;
+                _cargoEditorFrame = -1;
                 hull.Editor = null;
                 hull.CommittedRopeLengths = null;
                 hull.PendingCommittedRopeRecapture = false;
@@ -454,6 +463,7 @@ namespace SailwindCoop.Sync
             var body = _heldBody;
             _heldBody = null;
             _pierHull = null;
+            _cargoEditorFrame = -1;
             if (body != null)
             {
                 VesselBodyHoldTable.Instance.ClearTemporaryPierHoldKinematic(body);
@@ -571,6 +581,7 @@ namespace SailwindCoop.Sync
             if (_shipyardOrderEditor == hull.Editor && _shipyardOrder?.Step == ShipyardOrderStep.Quote) ClearShipyardOrder();
             if (_pierHull == hull) ReleasePier();
             hull.Editing = false;
+            _cargoEditorFrame = -1;
             hull.Editor = null;
             hull.CommittedRopeLengths = null;
             hull.PendingCommittedRopeRecapture = false;
@@ -1425,11 +1436,26 @@ namespace SailwindCoop.Sync
                     coalesce |= ((uint)carry.Index << 8) | ((uint)carry.Part << 24);
                 if (message is ControlStateMsg cs && Protocol.IsPooledScratch(cs))
                     message = cs.Clone();
-                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? SessionGateway.SenderNetId() : 0u }, coalesce);
+                var packet = new Packet { Type = type, Message = message, Peer = peer,
+                    EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? SessionGateway.SenderNetId() : 0u };
+                if (message is AnchorRequestMsg anchor &&
+                    CoopBehaviour.Instance?.Dedicated?.TryCaptureDeferredAnchorRequest(packet.EnvelopeSenderNetId,
+                        anchor.BoatIndex, out packet.AnchorRequestScope) != true) return true;
+                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, packet, coalesce);
                 return true;
             }
             return false;
         }
+        // Membership departure is terminal for that hand, even if the actor returns
+        // to the same bubble before an uncommitted preview closes.
+        internal void ForgetDeferredAnchorRequests(uint actor) =>
+            _waiting.RemoveWhere(packet => packet.Message is AnchorRequestMsg && packet.EnvelopeSenderNetId == actor);
+
+        private bool IsCurrentDeferredAnchorRequest(Packet packet) =>
+            !(packet.Message is AnchorRequestMsg request) ||
+            CoopBehaviour.Instance?.Dedicated?.IsCurrentDeferredAnchorRequest(packet.EnvelopeSenderNetId,
+                request, packet.AnchorRequestScope) == true;
+
         private Func<ushort, bool> _isSuspended;
         private readonly List<Action> _readyEmbedded = new List<Action>();
         private readonly List<Packet> _readyWaiting = new List<Packet>();
@@ -1490,7 +1516,8 @@ namespace SailwindCoop.Sync
                     for (int i = 0; i < _readyWaiting.Count; i++)
                     {
                         var packet = _readyWaiting[i];
-                        if (packet.Peer != null && packet.Peer.ConnectionState == ConnectionState.Connected)
+                        if (packet.Peer != null && packet.Peer.ConnectionState == ConnectionState.Connected &&
+                            IsCurrentDeferredAnchorRequest(packet))
                         {
                             if (SessionGateway.IsDedicatedPlaying && packet.EnvelopeSenderNetId != 0)
                                 CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(packet.EnvelopeSenderNetId, () => Dispatch?.Invoke(packet.Type, packet.Message, packet.Peer));
@@ -1517,6 +1544,7 @@ namespace SailwindCoop.Sync
             foreach (var hull in _hulls.Values) if (hull.Editing && hull.Boat != null && GameState.playing && !GameState.currentlyLoading)
                 PatchGuard.Run(() => { ShipyardExpansionRig.Restore(hull.Custom,hull.Committed.ModRig); hull.Custom.LoadData(Data(hull.Committed)); }, e => Report("preview cleanup", e));
             foreach (var hull in _hulls.Values) Thaw(hull);
+            _cargoEditorFrame = -1;
             _hulls.Clear(); _waiting.Clear(); _refitWaiting.Clear(); _pendingRefitStates.Clear();
             _embedded.Clear(); _refits.Clear(); _nextRefit = 0;
             ReadingActual = Confirming = false; _orderUpdateTarget = null; _orderUpdateDepth = 0; BoatGenerationBook.Session.Clear();

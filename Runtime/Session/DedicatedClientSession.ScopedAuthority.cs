@@ -231,6 +231,7 @@ namespace SailwindCoop.Runtime
                 if (!_authority.HasBubbleAssignment || frame.BubbleId != _authority.ActiveBubbleId ||
                     frame.BubbleEpoch != _authority.ActiveBubbleEpoch) return;
                 _authority.SetServerBoatFenced(frame.BoatIndex, frame.Fenced);
+                ObserveAnchorFence(in frame);
                 CoopBehaviour.Instance?.Items?.OnServerDeckFenceChanged(
                     frame.BoatIndex, frame.BubbleId, frame.BubbleEpoch, frame.Fenced);
             }

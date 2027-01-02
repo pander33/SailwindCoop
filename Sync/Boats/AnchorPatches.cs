@@ -191,7 +191,7 @@ namespace SailwindCoop.Sync
         // Every physics step: a plain try/catch, not PatchGuard (no closure).
         private static bool PrePhysics(Anchor __instance)
         {
-            try { return !(AnchorSync.Instance?.SuppressPhysics(__instance) ?? false); }
+            try { return !(AnchorSync.Instance?.SuppressPhysics(__instance, observeNativeStep: true) ?? false); }
             catch (Exception e) { PatchGuard.Fail(Report, e); return true; }
         }
         private static void PostAwake(Anchor __instance)

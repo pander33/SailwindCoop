@@ -46,6 +46,21 @@ namespace SailwindCoop.WorldServer
                 Database.TryGetVesselByBoatIndex(boat, out var v) && !v.IsStored && ScopedLeaseStillOwns(v, bubble);
         }
 
+        private bool IsCurrentAnchorOrigin(WorldClientSession sender, ActiveBubble bubble, ArraySegment<byte> body)
+        {
+            var r = new NetDataReader(body.Array, body.Offset, body.Offset + body.Count);
+            var anchor = (AnchorStateMsg)Protocol.ReadBody(MsgType.AnchorState, r);
+            if (!r.EndOfData || anchor == null || !bubble.SimulatedBoatIndices.Contains(anchor.BoatIndex) ||
+                !Database.TryGetVesselByBoatIndex(anchor.BoatIndex, out var vessel) || vessel.IsStored ||
+                vessel.Generation != anchor.Generation || vessel.AssignedBubbleId != bubble.BubbleId ||
+                Handovers.HasActiveHandover(anchor.BoatIndex) ||
+                !CanPublishScopedVessel(sender, anchor.BoatIndex)) return false;
+            return RequiresScopedAuthorityV1
+                ? anchor.AuthorityTransfer != 0 && _scopedLeases.TryGetValue(anchor.BoatIndex, out var lease) &&
+                    lease.Generation == anchor.Generation && lease.Transfer == anchor.AuthorityTransfer
+                : anchor.AuthorityTransfer != 0 && anchor.AuthorityTransfer == bubble.BoatSetRevision;
+        }
+
         private bool ScopedDeckAssignmentPending(ushort boat)
         {
             if (Handovers.HasActiveHandover(boat) || BlocksPaidVesselWriter(boat)) return true;
@@ -414,15 +429,28 @@ namespace SailwindCoop.WorldServer
             _pendingPaidShipyardPose.Remove(ready.Boat);
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
             _deckAwaitingPose[ready.Boat] = ready;
-            SendScopedLeaseGrant(s, ready);
+            SendScopedLeaseGrant(s, ready, announceAnchorWriter: true);
             AwaitScopedBeltPose(ready, pending, bubble, vessel);
+        }
+
+        // Reuse the reliable assignment and deck-open cut. A follower never discovers its
+        // new writer from a gameplay packet, even when the same producer immediately reacquires it.
+        private uint AnchorGrant(ActiveBubble bubble, ushort boat, bool fenced)
+        {
+            if (bubble == null) return 0;
+            if (!RequiresScopedAuthorityV1) return bubble.BoatSetRevision;
+            // An admitted anchor writer is valid before its first stamped hull pose.
+            // Deck item custody still waits for that pose; the two cuts are independent.
+            return _scopedLeases.TryGetValue(boat, out var lease) &&
+                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var producer) &&
+                CanPublishScopedVessel(producer, boat) ? lease.Transfer : 0;
         }
 
         internal void BroadcastDeckFenceState(ActiveBubble bubble, ushort boat, uint generation, bool fenced)
         {
             if (bubble == null || boat == 0 || boat == ushort.MaxValue) return;
             var msg = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(
-                bubble.BubbleId, bubble.BubbleEpoch, boat, generation, fenced));
+                bubble.BubbleId, bubble.BubbleEpoch, boat, generation, fenced, AnchorGrant(bubble, boat, fenced)));
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
                 if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out var member) ||
@@ -449,16 +477,22 @@ namespace SailwindCoop.WorldServer
                 if (boat == 0 || boat == ushort.MaxValue)
                     continue;
                 uint gen = Database.TryGetVesselByBoatIndex(boat, out var vessel) && vessel != null ? vessel.Generation : 0u;
+                bool fenced = DeckFenceActive(boat);
                 var msg = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(
-                    bubble.BubbleId, bubble.BubbleEpoch, boat, gen, fenced: DeckFenceActive(boat)));
+                    bubble.BubbleId, bubble.BubbleEpoch, boat, gen, fenced, AnchorGrant(bubble, boat, fenced)));
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
             }
         }
 
-        private void SendScopedLeaseGrant(WorldClientSession s, ScopedLease grant)
+        private void SendScopedLeaseGrant(WorldClientSession s, ScopedLease grant, bool announceAnchorWriter = false)
         {
             // The boat has a simulator again: earlier failures must not delay its next handover.
             foreach (var session in _sessionsByNetId.Values) session.ScopedBoatFailures.Remove(grant.Boat);
+            // Reliable interactive ordering: announce the exact writer to each follower
+            // before the writer may answer any control/anchor request. This does not open the item deck.
+            // Retried Ready/paid proofs acknowledge the same lease and must not emit a second fence transition.
+            if (announceAnchorWriter && Clusterer.CurrentBubbles.TryGetValue(grant.Bubble, out var bubble) && bubble.BubbleEpoch == grant.Epoch)
+                BroadcastDeckFenceState(bubble, grant.Boat, grant.Generation, DeckFenceActive(grant.Boat));
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseGranted, grant));
         }

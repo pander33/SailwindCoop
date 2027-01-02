@@ -12,6 +12,9 @@ namespace SailwindCoop.Sync
         internal void ObserveShoreDropRoute(uint bubble, uint epoch, uint leader)
         {
             _ownShoreDrops.Assigned(bubble, epoch, leader);
+            foreach (var pending in _pendingDynamic)
+                if (pending.Scope.Bubble!=bubble || pending.Scope.Epoch!=epoch || pending.Scope.Leader!=leader)
+                    pending.Gate.RetireRoute();
             if (_deferredRejectedDrops.Count != 0) FlushDeferredRejectedDrops();
             RetryRejectedUses();
         }
@@ -332,9 +335,9 @@ namespace SailwindCoop.Sync
                     playing: GameState.playing,
                     currentlyLoading: GameState.currentlyLoading,
                     recovering: GameState.recovering,
-                    sleeping: GameState.sleeping,
-                    inBed: GameState.inBed != null,
-                    inShipyard: GameState.currentShipyard != null,
+                    sleeping: GameState.sleeping || SleepPhysics.FreezeCargoActive,
+                    inBed: ScopedCargoFreeze.BedFreeze(item),
+                    inShipyard: ScopedCargoFreeze.ShipyardFreeze(item),
                     kinematicItemsTimer: Debugger.kinematicItemsTimer);
                 // The host's own copy may still be a puppet from when a client carried it (a lantern
                 // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
@@ -558,7 +561,12 @@ namespace SailwindCoop.Sync
                 _pendingBootstrapMemberships.Remove(e.InstanceId);
                 CancelCrateRequest(e.InstanceId);
             }
-            if (!pose) CancelPendingDynamic(e.Item);
+            // Semantic actions (state, opening a sealed crate, rod hook changes)
+            // do not move the item. They must not discard an already accepted
+            // drop while its native walk copy is still materializing.
+            bool preservePendingRelease = PendingDeckPlacementWitness.PreservePendingRelease(msg.Action,
+                FindPendingDynamic(e) != null);
+            if (!pose && !preservePendingRelease) CancelPendingDynamic(e.Item);
             if (!continuous && !(msg.Action == ItemAction.State && e.HolderNetId == actor)) ClearClientHeldPose(e);
             if (!continuous && msg.Action != ItemAction.Crate && msg.RequestId != 0)
             { e.AckRequester = actor; e.AckRequest = msg.RequestId; }
@@ -605,10 +613,12 @@ namespace SailwindCoop.Sync
                 {
                     rrod.health = msg.Health;
                     InvokeRodUpdateHook(rrod);
-                    var rodState = BuildState(rodEntry, _clock.ServerTick);
-                    ZeroInactiveStateVelocity(rodEntry, rodState);
-                    RecordHostSentPose(rodEntry, rodState, clearDeferredFar: true);
-                    SessionGateway.Send(rodState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    if (TryBuildAcceptedItemState(rodEntry, out var rodState, out _))
+                    {
+                        ZeroInactiveStateVelocity(rodEntry, rodState);
+                        RecordHostSentPose(rodEntry, rodState, clearDeferredFar: true);
+                        SessionGateway.Send(rodState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
                     Remember("in rod-hook #" + rodEntry.Index + " health=" + msg.Health + " actor=" + actor);
                 }
                 else Remember("reject rod-hook id=" + msg.InstanceId);
@@ -685,9 +695,8 @@ namespace SailwindCoop.Sync
                     // frames (InsertItem coroutine sets currentCrateId); the periodic RefreshItems then
                     // broadcasts them as SpawnObject WITH their CrateId — so we deliberately don't force a
                     // refresh here, which would send them before they're marked as crate contents.
-                    if (ce != null)
+                    if (ce != null && TryBuildAcceptedItemState(ce, out var unsealState, out _))
                     {
-                        var unsealState = BuildState(ce, _clock.ServerTick);
                         RecordHostSentPose(ce, unsealState, clearDeferredFar: true);
                         SessionGateway.Send(unsealState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
@@ -908,8 +917,12 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            bool memberReleased = msg.Action == ItemAction.Drop && e.HolderNetId == actor && actor != 0 &&
-                msg.RequestId != 0 && !msg.Attached && SessionGateway.IsDedicatedPlaying &&
+            bool releasedConfirmedHand = msg.Action == ItemAction.Drop && e.HolderNetId == actor && actor != 0 &&
+                msg.RequestId != 0;
+            // Capture before the held entry loses its custody. This observation
+            // is not a license to ignore a later restore or newer revision.
+            ulong preDropPlacementObservation = releasedConfirmedHand ? CapturePreDropPlacementObservation(e.InstanceId) : 0;
+            bool memberReleased = releasedConfirmedHand && !msg.Attached && SessionGateway.IsDedicatedPlaying &&
                 Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsReleasedMissionDelivery == true;
             if (msg.Action == ItemAction.Pickup)
             {
@@ -954,6 +967,10 @@ namespace SailwindCoop.Sync
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
+            bool looseBoatDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.Boat && !attachedDrop &&
+                !msg.Nailed && !e.Item.nailed && !InCrate(e.Item) && CargoPortOf(e.Item)<0 &&
+                !ItemComponents.InStove(e.Item) && !IsHanging(e.Item) && !HooksHangMoreCompat.IsAttached(e.Item) &&
+                !HangingHammocksCompat.IsHung(e.Item);
             // An interactive State is an absolute result of the player's action and is taken whole.
             if (acceptClientScalars && (msg.Action == ItemAction.Drop || (msg.Action == ItemAction.State && !msg.IsInteraction)))
                 msg.Health = KeepWorldOwned(e, msg.Details, msg.Health, captureModPayloads: false);
@@ -984,8 +1001,17 @@ namespace SailwindCoop.Sync
                     oarWaterChanged = previous == null || previous.Amount != msg.Amount;
                 }
             }
-            else if (msg.Action == ItemAction.State && (e.HolderNetId == actor || e.Item is ShipItemLight))
+            else if (msg.Action == ItemAction.State && (preservePendingRelease || e.HolderNetId == actor || e.Item is ShipItemLight))
             {
+                if (acceptClientScalars)
+                    ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold,
+                        preservePendingRelease ? e.Item.nailed : msg.Nailed, msg.LightOn);
+            }
+            else if (!attachedDrop && (looseBoatDrop || delayedContainerDrop) && msg.Frame == CoordFrame.Boat &&
+                BoatLocator.FindByIndex(msg.BoatIndex) == null)
+            {
+                // The logical drop and ordinary scalars are accepted even when
+                // ApplyWirePose cannot yet resolve a native hull transform.
                 if (acceptClientScalars)
                     ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed, msg.LightOn);
             }
@@ -994,7 +1020,7 @@ namespace SailwindCoop.Sync
                               acceptClientScalars ? msg.Amount : FoldableState.Capture(e.Item),
                               acceptClientScalars ? msg.Health : e.Item.health,
                               acceptClientScalars ? msg.Sold : e.Item.sold, acceptClientScalars ? msg.Nailed : e.Item.nailed,
-                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item),
+                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || looseBoatDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item),
                               lightOn: acceptClientScalars ? (bool?)msg.LightOn : null,
                               preserveNailedState: msg.Action == ItemAction.State);
             if (acceptClientScalars)
@@ -1007,21 +1033,23 @@ namespace SailwindCoop.Sync
             {
                 if (attachedDrop)
                     EnterAttachedStatic(e.Item, msg.Frame, "host place #" + e.Index);
-                else if (delayedContainerDrop)
-                    ScheduleFreeDynamic(e.Item, msg.Frame, msg.Vel, "host delayed drop #" + e.Index);
+                else if (PendingDeckPlacementWitness.NeedsDelayedRelease(delayedContainerDrop, looseBoatDrop,
+                    !looseBoatDrop || DropProjectionReady(e.Item, msg.Frame, msg.BoatIndex)))
+                    ScheduleFreeDynamic(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
+                        "host delayed drop #" + e.Index, preDropPlacementObservation);
                 else
-                    EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
+                    EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index, msg.BoatIndex);
                 // Keep BuildState from reading a hand-to-drop history spike; WasActive is re-armed
                 // below after RecordHostSentPose for dynamic drops.
                 e.WasActive = false;
             }
-            var state = BuildState(e, _clock.ServerTick);
+            if (!TryBuildAcceptedItemState(e, out var state, out bool pendingRelease)) return;
             if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
                 state.PoseTick = msg.Tick;
             // On drop, BuildState's velocity is derived from the position history and spikes because the
             // transform just teleported to the drop point — use the client's real rigidbody velocity
             // instead, or the dropped item would be flung off the ship on every receiver.
-            if (msg.Action == ItemAction.Drop)
+            if (msg.Action == ItemAction.Drop && !pendingRelease)
             {
                 Vector3 dropVel = msg.Vel;
                 if (msg.Frame == CoordFrame.Boat && state.Frame == CoordFrame.World)
@@ -1839,6 +1867,7 @@ namespace SailwindCoop.Sync
 
         private void PopulateStatePose(ItemEntry e, long tick, ItemStateMsg state)
         {
+            if (TryWritePendingDropPose(e,state)) return;
             CoordFrame frame;
             ushort boatIndex;
             Vector3 pos;

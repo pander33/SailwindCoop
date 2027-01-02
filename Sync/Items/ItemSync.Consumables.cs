@@ -153,6 +153,7 @@ namespace SailwindCoop.Sync
                 if (capacity > 0 && msg.Amount >= 0 && msg.Amount <= capacity)
                     existing.Item.amount = Mathf.Min(existing.Item.amount, msg.Amount);
                 existing.Revision = Math.Max(existing.Revision, msg.Revision);
+                ObservePendingDropScalarOnly(existing,msg.Revision);
                 return true;
             }
             if (msg.HolderNetId == 0) return false; // unknown box: restore an ordinary world copy

@@ -349,6 +349,18 @@ namespace SailwindCoop.Sync
             public Vector3 Vel;
             public float ReleaseAt;
             public string Reason;
+            public ItemEntry Entry;
+            public DeckDropScope Scope;
+            public ulong World;
+            public uint AcceptedRevision;
+            public ulong PreDropPlacementObservation;
+            public ClientItemLedgerEntry ScalarReceipt;
+            public bool HasScalarReceipt, BlockPlacementReplay;
+            public ushort Boat;
+            public Vector3 Pos;
+            public Quaternion Rot;
+            public PendingDeckReleaseGate Gate;
+            public float RetryAt;
         }
 
         private uint _nextRequest;
@@ -568,6 +580,8 @@ namespace SailwindCoop.Sync
 
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
+            foreach (var pending in _pendingDynamic)
+                pending.Gate.RetireRoute();
             ClearPendingCrateRequests();
             ClearOrphanHandWatchdog();
             InvalidateLooseCache();
@@ -623,7 +637,10 @@ namespace SailwindCoop.Sync
                         else if (DeckAuthorityHeld(e))
                             SetPuppet(e, true, irb);
                         else
+                        {
                             SetPuppet(e.Item, false, releaseToVanilla: true);
+                            RefreshNativeDeckRange(e.Item, irb);
+                        }
                     }
                 }
                 PublishUnansweredItems();
@@ -635,7 +652,6 @@ namespace SailwindCoop.Sync
                 SendUnpublishedItems();
                 _blockedDeckSpawns.Clear();
                 _authorSpawnRetries.Clear();
-                _pendingDynamic.Clear();
                 _hostHeldFromBelt.Clear();
                 // Only local pointer/belt tracking survives demotion. Remote
                 // hand mappings and source poses belong to the old authority.
@@ -1537,8 +1553,11 @@ namespace SailwindCoop.Sync
                                 ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: rec.IsSold, rec.Nailed);
                                 ObserveConfirmedRodWear(live, rec.ItemRevision, rec.Health);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
+                                PendingDynamicRelease retiredDrop = null;
                                 if (spatialReady && attachmentReady)
                                 {
+                                    if (!ItemComponents.InStove(live.Item))
+                                        retiredDrop = SupersedePendingDropPlacement(live, restoredRevision, frame, boatIndex, wirePos, wireRot);
                                     ApplyWirePose(
                                         live.Item,
                                         frame,
@@ -1561,6 +1580,9 @@ namespace SailwindCoop.Sync
                                 }
                                 ItemComponents.RestoreSavedValues(live.Item, rec);
                                 ReconcileBootstrapMembership(live.Item, id, desiredCrate, cargoPort, rec.DaysInStorage, attachmentReady, cartAnchor, forceRestore: wasParked);
+                                CompleteSupersedingDropPlacement(retiredDrop, desiredCrate==0 && cargoPort<0 &&
+                                    (rec.Placement==ItemPlacementKind.VesselDeck || rec.Placement==ItemPlacementKind.WorldShore) &&
+                                    !rec.Nailed);
                                 updatedCount++;
                             }
                         }
@@ -2093,8 +2115,8 @@ namespace SailwindCoop.Sync
                 playing: GameState.playing,
                 currentlyLoading: GameState.currentlyLoading,
                 recovering: GameState.recovering,
-                sleeping: GameState.inBed != null || GameState.sleeping,
-                inShipyard: GameState.currentShipyard != null,
+                sleeping: GameState.sleeping || SleepPhysics.FreezeCargoActive,
+                inShipyard: false, // Bed/editor scope is per item below, after the 1/16 throttle.
                 kinematicItemsTimer: Debugger.kinematicItemsTimer);
             float hostTime = Time.time;
             float unscaledNow = Time.unscaledTime;
@@ -2103,7 +2125,7 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.Item == null || e.ParkedRemoteHand || IsBeltProjectionPending(e.InstanceId) ||
-                    DeckAuthorityHeld(e) ||
+                    DeckAuthorityHeld(e) || PendingBoatDrop(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 ResolveComponents(e);
                 if (IsLeavingScene(e)) continue;
@@ -2132,7 +2154,7 @@ namespace SailwindCoop.Sync
                     e.HasHostSentPose && e.HostSentFrame == CoordFrame.World;
                 bool checkRestingDrift = allowRestingDriftSweep && !hostHeld && !isMoving && !oceanFloatingCandidate &&
                     ((i + restDriftSlice) & 15) == 0 &&
-                    IsRestingDriftCandidate(e);
+                    IsRestingDriftCandidate(e) && !ScopedCargoFreeze.LocalFreeze(e.Item);
                 if (!hostHeld && !isMoving && !checkSlowOceanDrift && !checkRestingDrift && !e.WasActive && !e.DeferredFarSync &&
                     e.HasHostSentPose && e.HostSentHolder == 0)
                 {
@@ -2303,31 +2325,51 @@ namespace SailwindCoop.Sync
             return best;
         }
 
+        // Visual reparenting can succeed before native physical reparenting. Never relax the
+        // global guard for a proxy still under another walk frame (or before native Start).
+        internal static bool IsLooseFreezeSubject(ShipItem item)
+        {
+            var sync = Instance;
+            return item != null && sync != null && sync._byItem.TryGetValue(item, out var e) &&
+                !e.ParkedRemoteHand && e.HolderNetId == 0 && e.InventorySlot < 0 && !sync.DeckAuthorityHeld(e) &&
+                sync.IsLoosePhysicsCandidate(e, out var irb) &&
+                item.currentWalkCol != null && irb.transform.parent == item.currentWalkCol &&
+                irb.gameObject.activeInHierarchy && irb.GetBody() != null && irb.GetShipItem() == item;
+        }
+
+        private bool IsLoosePhysicsCandidate(ItemEntry e, out ItemRigidbody irb)
+        {
+            irb = null;
+            var item = e.Item;
+            if (!item.sold || !ReferenceEquals(item.held, null) || item.nailed ||
+                !item.gameObject.activeInHierarchy || item.gameObject.layer == 26 ||
+                e.NativeContainerReplica || !HasResolvedSharedDeckPlacement(item, e.InstanceId) ||
+                _hiddenVisuals.ContainsKey(item) || _destroyingItems.Contains(item) ||
+                _pendingCargoRequests.ContainsKey(e.InstanceId) || _pendingCrateRequests.ContainsKey(e.InstanceId) ||
+                InStove(e) || IsHanging(item) ||
+                HooksHangMoreCompat.IsAttached(item) || HangingHammocksCompat.IsHung(item) ||
+                CrateIdOf(e) != 0 || CargoPortOf(item) >= 0)
+                return false;
+            irb = item.itemRigidbodyC;
+            if (irb == null || !irb.enabled || irb.attached || irb.inStove ||
+                irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
+                return false;
+            return true;
+        }
+
         private bool IsRestingDriftCandidate(ItemEntry e)
         {
             var item = e?.Item;
             if (item == null || !e.HasHostSentPose) return false;
             try
             {
-                if (!item.sold || !ReferenceEquals(item.held, null) || item.nailed ||
-                    !item.gameObject.activeInHierarchy || item.gameObject.layer == 26 ||
-                    e.NativeContainerReplica || !HasResolvedSharedDeckPlacement(item, e.InstanceId) ||
-                    _hiddenVisuals.ContainsKey(item) || _destroyingItems.Contains(item) ||
-                    _pendingCargoRequests.ContainsKey(e.InstanceId) || _pendingCrateRequests.ContainsKey(e.InstanceId) ||
-                    InStove(e) || IsHanging(item) ||
-                    HooksHangMoreCompat.IsAttached(item) || HangingHammocksCompat.IsHung(item) ||
-                    CrateIdOf(e) != 0 || CargoPortOf(item) >= 0)
-                    return false;
-                var irb = item.itemRigidbodyC;
-                if (irb == null || !irb.enabled || irb.attached || irb.inStove ||
-                    irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
-                    return false;
+                if (!IsLoosePhysicsCandidate(e, out var irb)) return false;
                 var body = irb.GetBody();
                 if (body == null) return false;
                 if (body.isKinematic)
                 {
                     ReadItemRigidbodyKinematicGuards(irb, out bool outOfRange, out float fixedFramesSinceSpawn);
-                    if (outOfRange || fixedFramesSinceSpawn < SupportWakePolicy.MinFixedFramesSinceSpawn)
+                    if (EffectiveOutOfRange(item, irb, outOfRange) || fixedFramesSinceSpawn < SupportWakePolicy.MinFixedFramesSinceSpawn)
                         return false;
                     bool sleepingMesh = body.GetComponent<MeshCollider>() != null;
                     if (!sleepingMesh)
@@ -2458,12 +2500,55 @@ namespace SailwindCoop.Sync
                     _pendingDynamic.RemoveAt(i);
                     continue;
                 }
-                if (Time.time < p.ReleaseAt || p.Item.itemRigidbodyC == null || DeckAuthorityHeld(p.Item)) continue;
-
+                if (!SamePendingReleaseItem(p) || PendingReleaseSuperseded(p))
+                {
+                    _pendingDynamic.RemoveAt(i);
+                    continue;
+                }
+                var ledger=ReadPendingDropLedger(p);
+                if(ledger==PendingDeckLedgerDisposition.Cancel)
+                {
+                    _pendingDynamic.RemoveAt(i);
+                    continue;
+                }
+                if(ledger==PendingDeckLedgerDisposition.Wait || AwaitingAuthoritativeDropPlacement(p))
+                {
+                    p.Gate.RetireThrow();
+                    p.BlockPlacementReplay=true;
+                    continue; // a conflicting canonical row/floor must project before releasing
+                }
+                bool canRepair=ledger==PendingDeckLedgerDisposition.Replay && !p.BlockPlacementReplay;
+                if(!canRepair) p.Gate.RetireThrow();
+                bool currentRoute = TryCaptureDropRoute(p.Item,p.Frame,p.Boat,out _,out var route) && p.Scope.Same(route);
+                bool ready = DropProjectionReady(p.Item,p.Frame,p.Boat);
+                bool due = Time.time >= p.ReleaseAt;
+                if (!ready && canRepair && currentRoute && !p.Gate.OriginalRouteLost && due && Time.unscaledTime >= p.RetryAt)
+                {
+                    // This is a bounded retry for an accepted local projection, not an
+                    // authority request; never reapply after a handover or to a reused slot.
+                    p.RetryAt = Time.unscaledTime + 0.25f;
+                    RetryAcceptedDropProjection(p);
+                    // The gate must see any lost witness even if repair succeeded now.
+                    p.Gate.Observe(true,false,currentRoute,false,false);
+                    ready = DropProjectionReady(p.Item,p.Frame,p.Boat);
+                }
+                // Refuse to publish new physics until the current support is known AND
+                // actively simulated; a changed role is reconciled, never an old throw.
+                // A new canonical deck snapshot can put this same item on another
+                // known simulated hull. Reconcile only the interaction state there;
+                // do not replay this dropped item's original hull-local pose.
+                if (!ready && (!currentRoute || p.Gate.OriginalRouteLost) &&
+                    TryGetSimulatedDeck(p.Item,out ushort currentDeck))
+                    ready = DropProjectionReady(p.Item,CoordFrame.Boat,currentDeck);
+                var action = p.Gate.Observe(true,false,currentRoute,ready,due);
+                if (action == PendingDeckReleaseAction.Wait) continue;
                 _pendingDynamic.RemoveAt(i);
-                if (!CanEnterPendingDynamic(p.Item)) continue;
+                if (action == PendingDeckReleaseAction.Cancel) continue;
                 InvalidateLooseCache();
-                EnterFreeDynamic(p.Item, p.Frame, p.Vel, p.Reason);
+                if (action == PendingDeckReleaseAction.ReleaseVelocity || action == PendingDeckReleaseAction.ReleaseZero)
+                    EnterFreeDynamic(p.Item,p.Frame,action==PendingDeckReleaseAction.ReleaseVelocity ? p.Vel : Vector3.zero,p.Reason,p.Boat);
+                else
+                    RestoreAcceptedFreeProjection(p.Item);
             }
         }
 
@@ -3405,7 +3490,7 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.Item == null || e.ParkedRemoteHand || IsBeltProjectionPending(e.InstanceId) || DeckAuthorityHeld(e) ||
-                    _pendingLegacyLampHooks.ContainsKey(e.Item) || IsOnForeignDedicatedBoat(e.Item)) continue;
+                    PendingBoatDrop(e) || _pendingLegacyLampHooks.ContainsKey(e.Item) || IsOnForeignDedicatedBoat(e.Item)) continue;
                 ResolveComponents(e);
                 if (IsLeavingScene(e)) continue;
                 bool dedicatedBelt = SessionGateway.IsDedicatedActive && e.InventorySlot >= 0;

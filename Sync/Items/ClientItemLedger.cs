@@ -14,6 +14,8 @@ namespace SailwindCoop.Sync
         public bool IsTombstone;
         public bool IsBaseline;
         internal uint CargoAgeGenerationFloor;
+        // Local observation identity, not item revision or persistent state.
+        internal ulong PlacementObservation;
     }
 
     /// <summary>
@@ -24,6 +26,12 @@ namespace SailwindCoop.Sync
     public sealed class ClientItemLedger
     {
         private readonly Dictionary<uint, ClientItemLedgerEntry> _entries = new Dictionary<uint, ClientItemLedgerEntry>();
+        private ulong _placementObservation;
+        private ulong NextPlacementObservation()
+        {
+            if (++_placementObservation==0) ++_placementObservation;
+            return _placementObservation;
+        }
 
         private struct AdminFloor {internal uint floor;internal bool hidden;}
         private readonly Dictionary<uint,AdminFloor> _adminProjection = new Dictionary<uint,AdminFloor>();
@@ -83,6 +91,7 @@ namespace SailwindCoop.Sync
                 cur.Revision = revision > cur.Revision ? revision : cur.Revision;
                 cur.BoatIndex = boatIndex;
                 cur.ParentItemId = parentItemId;
+                cur.PlacementObservation = NextPlacementObservation();
                 cur.IsBaseline = isBaseline;
                 cur.IsTombstone = false;
                 _entries[itemId] = cur;
@@ -95,6 +104,7 @@ namespace SailwindCoop.Sync
                 Revision = revision,
                 BoatIndex = boatIndex,
                 ParentItemId = parentItemId,
+                PlacementObservation = NextPlacementObservation(),
                 IsBaseline = isBaseline,
                 IsTombstone = false,
             };
@@ -133,6 +143,7 @@ namespace SailwindCoop.Sync
             if (!cur.IsTombstone)
                 return false;
             BeginRestoredCargoAgeGeneration(ref cur, revision);
+            cur.PlacementObservation = NextPlacementObservation();
             cur.IsTombstone = false;
             if (revision > cur.Revision) cur.Revision = revision;
             _entries[itemId] = cur;

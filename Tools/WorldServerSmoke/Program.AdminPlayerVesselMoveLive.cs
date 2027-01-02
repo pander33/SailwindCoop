@@ -195,6 +195,20 @@ internal static partial class Program
         ScopedSend(host,passenger.SessionId,AdminPlayerMoveControl.ReadyAt(chartDuplicate,true,local2,Quaternion.identity,null));Pump();
         Assert(boat.Generation==gen&&boat.RealPos==source&&leader.AdminPlayerMoveToken==Guid.Empty,"chart cannot appear in both native stationary witness and loose overlay");
         Guid token=Start();Drain(leader,token);
+        // A rider may still be the bubble's simulator for a neighbouring ship
+        // while their own move is preparing. Its ordinary producer traffic is unrelated.
+        var anchorState=new AnchorStateMsg{BoatIndex=sentinel.BoatIndex,Generation=sentinel.Generation,
+            AuthorityTransfer=sentinelLease.Transfer,Frame=CoordFrame.World,Rot=Quaternion.identity,Revision=8};
+        var anchorWire=new LiteNetLib.Utils.NetDataWriter();
+        Assert(ScopedItemStreams.TryWrite(anchorWire,sentinelLease.Bubble,sentinelLease.Epoch,leader.NetId,anchorState),
+            "neighbour's current anchor snapshot serialized");
+        int beforeAnchor=wire.Sent.Count;
+        host.OnPacketReceived(leader.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+            MsgType.RelayStampedEnvelope,new ArraySegment<byte>(anchorWire.Data,1,anchorWire.Length-1));
+        Assert(leader.AdminPlayerMoveToken==token&&passenger.AdminPlayerMoveToken==token,
+            "ordinary other-ship anchor producer traffic must not cancel personal move");
+        Assert(wire.Sent.Skip(beforeAnchor).Any(q=>q.SessionId==observer.SessionId&&q.Msg is RelayStampedEnvelopeMsg e&&
+            e.InnerMsgType==MsgType.AnchorState&&e.TrueSenderNetId==leader.NetId),"other-ship anchor traffic remains on normal relay path");
         var final=new VesselHandoverSnapshotMsg{BoatIndex=boat.BoatIndex,Generation=gen,Tick=++tick,RealPos=boat.RealPos,Rot=boat.Rot,
             Damage=new BoatDamageDto{HullDamage=.4f,WaterLevel=.2f},LiveItems=new[]{new DeckItemPoseDto{ItemId=cargo.ItemId,
                 PrefabIndex=cargo.PrefabIndex,ItemRevision=cargo.ItemRevision,LocalPos=cargo.LocalPos,LocalRot=cargo.LocalRot}}};

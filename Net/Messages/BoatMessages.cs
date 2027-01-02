@@ -100,6 +100,26 @@ namespace SailwindCoop.Net
         public float RopeLength; // Normalized RopeControllerAnchor.currentLength
         public uint Revision; // Order states even when host ticks coincide
         public uint RequesterNetId, RequestId; // Pickup/drop acknowledgement; snapshots use zero
+        public uint AuthorityTransfer; // Scoped vessel lease transfer, or the bubble boat-set revision without vessel leases.
+        public float Resistance;       // Native winch input, sampled together with CanPull. Not durable.
+
+        // Original server relay context stays with this decoded object through shipyard deferral.
+        private uint _originBubble, _originEpoch, _originProducer;
+
+        internal void RememberOrigin(RelayStampedEnvelopeMsg envelope)
+        {
+            _originBubble = envelope.BubbleId; _originEpoch = envelope.BubbleEpoch; _originProducer = envelope.TrueSenderNetId;
+        }
+
+        // A reliable ACK can precede its manifest. Its producer witness is
+        // independent of the client's installed layout; that check belongs to application.
+        internal bool MatchesWriterScope(uint bubble, uint epoch, uint producer, uint transfer) =>
+            _originBubble != 0 && _originBubble == bubble && _originEpoch != 0 && _originEpoch == epoch &&
+            _originProducer != 0 && _originProducer == producer && Generation != 0 &&
+            AuthorityTransfer != 0 && AuthorityTransfer == transfer;
+
+        internal bool MatchesWriter(uint bubble, uint epoch, uint producer, uint generation, uint transfer) =>
+            MatchesWriterScope(bubble, epoch, producer, transfer) && Generation == generation;
 
         public MsgType Type => MsgType.AnchorState;
 
@@ -114,6 +134,7 @@ namespace SailwindCoop.Net
             w.Put(Set);
             w.Put(CanPull);
             w.Put(HolderNetId); w.Put(RopeLength); w.Put(Revision); w.Put(RequesterNetId); w.Put(RequestId);
+            w.Put(AuthorityTransfer); w.Put(Resistance);
         }
 
         public void Deserialize(NetDataReader r)
@@ -127,6 +148,9 @@ namespace SailwindCoop.Net
             Set = r.GetBool();
             CanPull = r.GetBool();
             HolderNetId = r.GetUInt(); RopeLength = r.GetFloat(); Revision = r.GetUInt(); RequesterNetId = r.GetUInt(); RequestId = r.GetUInt();
+            AuthorityTransfer = r.GetUInt(); Resistance = r.GetFloat();
+            if (float.IsNaN(Resistance) || float.IsInfinity(Resistance))
+                throw new System.IO.InvalidDataException("Invalid anchor resistance");
         }
     }
 

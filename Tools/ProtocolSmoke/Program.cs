@@ -679,10 +679,11 @@ namespace ProtocolSmoke
                 PendingHandoverBoatIndices = Array.Empty<ushort>(),
                 ProducerFeatures = ModFeatures.RandomEncounters,
                 FencedBoatIndices = new ushort[] { 1000 },
+                AnchorTransfers = new uint[] { 97,0 },
             };
             byte[] rawAssign = Protocol.Write(memberAssign).CopyData();
             var decAssign = Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(rawAssign, 1, rawAssign.Length)) as BubbleAssignMsg;
-            Assert(decAssign != null && decAssign.FencedBoatIndices != null &&
+            Assert(decAssign != null && decAssign.AnchorTransfers != null && decAssign.AnchorTransfers.SequenceEqual(new uint[] { 97,0 }) && decAssign.FencedBoatIndices != null &&
                 decAssign.FencedBoatIndices.Length == 1 && decAssign.FencedBoatIndices[0] == 1000 &&
                 decAssign.PendingHandoverBoatIndices != null && decAssign.PendingHandoverBoatIndices.Length == 0,
                 "member FencedBoatIndices must round-trip while leader PendingHandoverBoatIndices stays empty");
@@ -714,12 +715,15 @@ namespace ProtocolSmoke
                 crowdRead.FencedBoatIndices.SequenceEqual(boats), "a full server in one bubble must receive its assignment");
 
             // 2. DeckFenceWire FenceState & ItemRequestRejected round-trip + truncation rejection
-            var fenceEnv = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(1, 8, 1000, 2, false));
+            var fenceEnv = DeckFenceWire.EncodeFenceState(new DeckFenceStateFrame(1, 8, 1000, 2, false, 97));
             byte[] fenceBytes = Protocol.Write(fenceEnv).CopyData();
             var fenceDec = Protocol.ReadBody(MsgType.BubbleControlEnvelope, new NetDataReader(fenceBytes, 1, fenceBytes.Length)) as BubbleControlEnvelopeMsg;
             Assert(DeckFenceWire.TryReadFenceState(fenceDec, out var f) &&
-                f.BubbleId == 1 && f.BubbleEpoch == 8 && f.BoatIndex == 1000 && f.Generation == 2 && !f.Fenced,
+                f.BubbleId == 1 && f.BubbleEpoch == 8 && f.BoatIndex == 1000 && f.Generation == 2 && !f.Fenced && f.AuthorityTransfer == 97,
                 "DeckFenceState must round-trip cleanly");
+            var cutFence = new BubbleControlEnvelopeMsg { SubType=fenceEnv.SubType, Payload=new byte[fenceEnv.Payload.Length-1] };
+            Array.Copy(fenceEnv.Payload,cutFence.Payload,cutFence.Payload.Length);
+            Assert(!DeckFenceWire.TryReadFenceState(cutFence,out _),"a truncated anchor grant must not reopen the fence");
 
             var rejEnv = DeckFenceWire.EncodeItemRequestRejected(new ItemRequestRejectedFrame(
                 42, 1191441931, ItemAction.Drop, 1000, 1, 8, ItemRejectReason.HandoverFence));
@@ -893,10 +897,24 @@ namespace ProtocolSmoke
             TestCargoUnitQuoteWire(failures);
             TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 162) failures.Add("the WorldServer protocol is 162");
+            if (wireVersion != 163 || Protocol.CanJoinAdvertised(wireVersion - 1, true) ||
+                !Protocol.CanJoinAdvertised(wireVersion, true) || Protocol.CanJoinAdvertised(wireVersion, false))
+                failures.Add("anchor load requires a matching WorldServer protocol 163");
             TestProtocol161CrestWaveWire(failures);
             TestPrefabInventory(failures);
             TestDeckFenceAndAnchorWire(failures);
+            var anchorWire = Protocol.Write(new AnchorStateMsg { CanPull = true }).CopyData();
+            var modLoad = new AnchorStateMsg { Resistance = -2.5f, AuthorityTransfer = 17 };
+            var modWire = Protocol.Write(modLoad).CopyData();
+            var modRead = Protocol.ReadBody(MsgType.AnchorState, new NetDataReader(modWire, 1, modWire.Length)) as AnchorStateMsg;
+            if (modRead?.Resistance != -2.5f || modRead.AuthorityTransfer != 17)
+                failures.Add("Finite mod-supplied load or transfer changed in transit.");
+            foreach (float invalid in new[] { float.NaN, float.NegativeInfinity, float.PositiveInfinity })
+            {
+                Array.Copy(BitConverter.GetBytes(invalid), 0, anchorWire, anchorWire.Length - sizeof(float), sizeof(float));
+                if (Protocol.ReadBody(MsgType.AnchorState, new NetDataReader(anchorWire, 1, anchorWire.Length)) != null)
+                    failures.Add("Invalid anchor resistance was accepted.");
+            }
             TestLegacyCharacterWire(failures);
             TestFastSleep157Wire(failures);
             TestAdminQuarantineProjection(failures);

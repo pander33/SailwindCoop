@@ -199,7 +199,7 @@ namespace SailwindCoop.Sync
             if (snapshot && _blockedDeckSpawns.ContainsKey(e.InstanceId)) return false;
             // An unloaded island can remain absent for hours. Don't requeue the
             // entire manifest every frame because one placement is unresolved.
-            if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return false;
+            if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId) || BlocksPendingBoatDropPublication(e)) return false;
             if (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader())
             {
                 ushort boat = SpawnSupportIndex(e.Item);

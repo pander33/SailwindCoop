@@ -378,9 +378,10 @@ internal static partial class Program
             "SleepPhysics must manage fixedDeltaTime and release/clear SleepFastForwardController");
         Assert(IndexOf(Find("CoopBehaviour", "OnApplicationQuit"), "SleepPhysics", "Clear") >= 0,
             "OnApplicationQuit must restore sleep physics and render shedding");
-        Assert(IndexOf(Find("ItemPatches", "PreItemRigidbodyFixedUpdate"), "SleepPhysics", "get_FreezeCargoActive") >= 0 &&
+        Assert(IndexOf(Find("ItemPatches", "PreItemRigidbodyFixedUpdate"), "ScopedCargoFreeze", "CargoSleeping") >= 0 &&
+            IndexOf(Find("ScopedCargoFreeze", "CargoSleeping"), "SleepPhysics", "get_FreezeCargoActive") >= 0 &&
             IndexOf(Find("ItemPatches", "PostItemRigidbodyFixedUpdate"), "SleepPhysics", "get_FreezeCargoActive") >= 0 &&
-            IndexOf(Find("ItemSync", "HoldsSleepingCargo"), "SleepPhysics", "get_FreezeCargoActive") >= 0,
+            IndexOf(Find("ItemSync", "HoldsSleepingCargo"), "ScopedCargoFreeze", "CargoSleeping") >= 0,
             "AFK bubble leader must freeze deck cargo before and after vanilla ItemRigidbody.FixedUpdate");
         Assert(Find("SleepSync", "get_HasPendingCleanup").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_deferredWakeFade") &&
             IndexOf(Find("SleepSync", "CancelForPassOut"), "SleepFastForwardController", "ForceRestoreAll") >= 0 &&

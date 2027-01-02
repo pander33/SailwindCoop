@@ -38,6 +38,7 @@ namespace SailwindCoop.Sync
                 prefixName: nameof(PreItemRigidbodyFixedUpdate), postfixName: nameof(PostItemRigidbodyFixedUpdate),
                 transpilerName: nameof(BindNativeItemRangeEviction)))
                 _nativeItemRangeEvictionBound = false;
+            InstallNativeDeckRange(harmony);
             TryPatch(harmony, hooks, typeof(ShipItemBottle), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreBottleItemClick), postfixName: nameof(PostBottleItemClick));
             TryPatch(harmony, hooks, typeof(ShipItemOar), "OnAltHeld", Type.EmptyTypes,
@@ -112,6 +113,7 @@ namespace SailwindCoop.Sync
                 postfixName: nameof(PostBroomAltActivate));
             // Every supported action has an explicit result hook. Empty pointer overloads
             // and pending personal/world effects must not become generic host replay.
+            InstallNativeScopedCargoFreeze(harmony);
             SailwindCoop.Runtime.PatchHealth.Report("Items", hooks);
             Plugin.Logger.LogInfo("[ItemPatches] " + hooks.Detail);
         }
@@ -347,7 +349,7 @@ namespace SailwindCoop.Sync
             {
                 var body = __instance.GetBody();
                 if (body == null) return;
-                bool sleeping = GameState.inBed != null || GameState.sleeping || SleepPhysics.FreezeCargoActive;
+                bool sleeping = ScopedCargoFreeze.CargoSleeping(__instance.GetShipItem());
                 if (sleeping) ItemSync.FreezeSleepingCargo(__instance, body);
                 if (!body.isKinematic) return;
                 __state.Body = body;
@@ -370,7 +372,7 @@ namespace SailwindCoop.Sync
             {
                 // Vanilla ItemRigidbody.FixedUpdate only checks GameState.inBed/sleeping and can flip deck cargo
                 // back to dynamic on the same step for an AFK bubble leader not in bed. Re-freeze it immediately.
-                if (SleepPhysics.FreezeCargoActive && GameState.inBed == null && !GameState.sleeping)
+                if (SleepPhysics.FreezeCargoActive && !GameState.sleeping)
                 {
                     var liveBody = __state.Body != null ? __state.Body : __instance.GetBody();
                     if (liveBody != null && !liveBody.isKinematic)

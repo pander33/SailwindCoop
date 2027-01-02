@@ -988,6 +988,10 @@ namespace SailwindCoop.Net
         public ushort[] FencedBoatIndices;
         private const byte MemberFenceTag = 0xD8;
 
+        // Same order as SimulatedBoatIndices followed by SlavedBoatIndices. Zero is ungranted.
+        internal uint[] AnchorTransfers;
+        private const byte AnchorGrantTag = 0xD9;
+
         public static ModFeatures FilterRemoteFeatures(ModFeatures effective, bool negotiated, ModFeatures? producers)
         {
             // While waiting for the first assignment there is no remote producer yet.
@@ -1016,6 +1020,13 @@ namespace SailwindCoop.Net
             for (int i = 0; i < sim.Length; i++) w.Put(sim[i]);
             w.Put((ushort)slaved.Length);
             for (int i = 0; i < slaved.Length; i++) w.Put(slaved[i]);
+            if (AnchorTransfers != null)
+            {
+                if (AnchorTransfers.Length != sim.Length + slaved.Length || AnchorTransfers.Length > MaxBoats)
+                    throw new InvalidDataException("Invalid anchor grant count.");
+                w.Put(AnchorGrantTag);
+                foreach (uint grant in AnchorTransfers) w.Put(grant);
+            }
             if (PendingHandoverBoatIndices != null)
             {
                 ValidateDeckFences(sim, PendingHandoverBoatIndices);
@@ -1076,11 +1087,22 @@ namespace SailwindCoop.Net
             int slavedCount = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
             SlavedBoatIndices = slavedCount == 0 ? Array.Empty<ushort>() : new ushort[slavedCount];
             for (int i = 0; i < slavedCount; i++) SlavedBoatIndices[i] = r.GetUShort();
+            AnchorTransfers = null;
             PendingHandoverBoatIndices = null;
             ProducerFeatures = null;
             FencedBoatIndices = null;
             if (r.AvailableBytes == 0) return;
             byte tag = r.GetByte();
+            if (tag == AnchorGrantTag)
+            {
+                int n = simCount + slavedCount;
+                if (n > MaxBoats || n > r.AvailableBytes / sizeof(uint))
+                    throw new InvalidDataException("Incomplete anchor grants.");
+                AnchorTransfers = n == 0 ? Array.Empty<uint>() : new uint[n];
+                for (int i = 0; i < n; i++) AnchorTransfers[i] = r.GetUInt();
+                if (r.AvailableBytes == 0) return;
+                tag = r.GetByte();
+            }
             if (tag == DeckFenceTag)
             {
                 int pending = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));

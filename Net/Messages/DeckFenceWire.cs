@@ -16,14 +16,16 @@ namespace SailwindCoop.Net
         internal readonly ushort BoatIndex;
         internal readonly uint Generation;
         internal readonly bool Fenced;
+        internal readonly uint AuthorityTransfer;
 
-        internal DeckFenceStateFrame(uint bubbleId, uint bubbleEpoch, ushort boatIndex, uint generation, bool fenced)
+        internal DeckFenceStateFrame(uint bubbleId, uint bubbleEpoch, ushort boatIndex, uint generation, bool fenced, uint authorityTransfer = 0)
         {
             BubbleId = bubbleId;
             BubbleEpoch = bubbleEpoch;
             BoatIndex = boatIndex;
             Generation = generation;
             Fenced = fenced;
+            AuthorityTransfer = authorityTransfer;
         }
     }
 
@@ -65,7 +67,7 @@ namespace SailwindCoop.Net
         internal const ushort FenceStateSubtype = 213;
         internal const ushort ItemRequestRejectedSubtype = 214;
 
-        private const int FenceStateBytes = 15; // uint + uint + ushort + uint + byte
+        private const int FenceStateBytes = 19; // route, boat, generation, fence, current transfer
         private const int ItemRejectedBytes = 20; // uint + int + byte + ushort + uint + uint + byte
 
         internal static bool IsEnvelope(ushort subType) =>
@@ -79,6 +81,7 @@ namespace SailwindCoop.Net
             w.Put(frame.BoatIndex);
             w.Put(frame.Generation);
             w.Put(frame.Fenced);
+            w.Put(frame.AuthorityTransfer);
             return new BubbleControlEnvelopeMsg
             {
                 SubType = FenceStateSubtype,
@@ -97,8 +100,9 @@ namespace SailwindCoop.Net
             ushort boatIndex = r.GetUShort();
             uint generation = r.GetUInt();
             bool fenced = r.GetBool();
+            uint transfer = r.GetUInt();
             if (!r.EndOfData || boatIndex == 0 || boatIndex == ushort.MaxValue) return false;
-            frame = new DeckFenceStateFrame(bubbleId, bubbleEpoch, boatIndex, generation, fenced);
+            frame = new DeckFenceStateFrame(bubbleId, bubbleEpoch, boatIndex, generation, fenced, transfer);
             return true;
         }
 

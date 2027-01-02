@@ -31,6 +31,9 @@ namespace SailwindCoop.Runtime
             // Both the live callback and shipyard replay carry the original WorldServer peer.
             // Check it before any projection; a previous connection or retained scene is not a route.
             if (!IsCurrentDedicatedDispatch(fromPeer)) return;
+            // On replay, the object still holds its original envelope, not today's sender or epoch.
+            if (msg is AnchorStateMsg anchorState && !Dedicated.IsCurrentAnchorWriter(anchorState)) return;
+            if (msg is AnchorRequestMsg && !Dedicated.Bubbles.HasMember(SessionGateway.SenderNetId())) return;
 
             if (type == MsgType.PauseState)
             {
@@ -172,7 +175,10 @@ namespace SailwindCoop.Runtime
                     Controls.OnControlState((ControlStateMsg)msg, fromPeer);
                     break;
                 case MsgType.AnchorState:
-                    Anchor.OnAnchorState((AnchorStateMsg)msg, fromPeer);
+                    // The exact writer was checked before deferral. Generation is
+                    // checked only after the installed layout has caught up.
+                    if (Dedicated.IsCurrentAnchorRoute((AnchorStateMsg)msg))
+                        Anchor.OnAnchorState((AnchorStateMsg)msg, fromPeer);
                     break;
                 case MsgType.AnchorRequest:
                     Anchor.OnAnchorRequest((AnchorRequestMsg)msg, fromPeer);
