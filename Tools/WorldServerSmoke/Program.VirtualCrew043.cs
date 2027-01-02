@@ -95,7 +95,8 @@ internal static partial class Program
             wal.Update(p.PlayerId,req,hire,9,12,h.Checkpoints.FenceOptionalFeature,h.Economy);
             Assert(p.Currencies[0]==100&&wal.Get(p.PlayerId).Revision==1,"native hiring has no fee or second cargo debit");
         });
-        Test("Virtual Crew 0.4.3: partial portable export refuses roster loss; full Embedded to Dedicated World Pack retains payroll and membership", () =>
+        // Fenced World Pack delivery requires local Windows NTFS; the other payroll tests remain portable.
+        TestOnWindows("Virtual Crew 0.4.3: partial portable export refuses roster loss; full Embedded to Dedicated World Pack retains payroll and membership", () =>
         {
             string dir=Path.Combine(root,"vcpack");Directory.CreateDirectory(dir);
             string key=M4LocalOwner(dir,out var owner);var choice=EmbeddedOwnedWorld.SelectNew(Path.Combine(dir,"worlds"),key);
