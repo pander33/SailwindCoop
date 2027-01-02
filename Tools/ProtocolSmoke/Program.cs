@@ -897,9 +897,9 @@ namespace ProtocolSmoke
             TestCargoUnitQuoteWire(failures);
             TestCabinDoorWire(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 163 || Protocol.CanJoinAdvertised(wireVersion - 1, true) ||
+            if (wireVersion != 164 || Protocol.CanJoinAdvertised(wireVersion - 1, true) ||
                 !Protocol.CanJoinAdvertised(wireVersion, true) || Protocol.CanJoinAdvertised(wireVersion, false))
-                failures.Add("anchor load requires a matching WorldServer protocol 163");
+                failures.Add("accelerated mod file transfer requires a matching WorldServer protocol 164");
             TestProtocol161CrestWaveWire(failures);
             TestPrefabInventory(failures);
             TestDeckFenceAndAnchorWire(failures);
@@ -1360,9 +1360,10 @@ namespace ProtocolSmoke
                     new MissionEntry { MissionIndex = 4, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 133, GoodCount = 3, TotalPrice = 90,
                         Distance = 40f, DueDay = 12 } } },
                 new BoatPurchaseMsg { SceneIndex = 207, Owned = false },
-                new ModFileRequestMsg { Mod = 2, File = 511 },
-                new ModFileChunkMsg { Mod = 2, File = 511, Index = 77, Data = new byte[] { 1, 2, 3, 250 } },
-                new ModFileEndMsg { Mod = 2, File = 511, Ok = true },
+                new ModFileRequestMsg { Mod = 2, File = 511, TransferId = 19 },
+                new ModFileChunkMsg { Mod = 2, File = 511, TransferId = 19, Encoding = ModFileEncoding.FramedDeflate, Index = 77, Data = new byte[] { 1, 2, 3, 250 } },
+                new ModFileEndMsg { Mod = 2, File = 511, TransferId = 19, Ok = true, Encoding = ModFileEncoding.FramedDeflate, TotalChunks = 78 },
+                new ModFileEndMsg { Mod = 2, File = 511, TransferId = 20, Ok = false, Encoding = ModFileEncoding.Raw, TotalChunks = 0 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.PipeExhale, Flags = 1, Param = 85 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.RodReel, Flags = 1, Param = 0 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.OarRow, Flags = 0, Param = 0 },
@@ -2399,9 +2400,21 @@ namespace ProtocolSmoke
             if (Protocol.ReadBody(MsgType.ModManifest, new NetDataReader(tooMany.Data, 0, tooMany.Length)) != null)
                 failures.Add("ModManifestMsg: oversized setting count accepted");
             var chunk = new NetDataWriter();
-            chunk.Put((ushort)0); chunk.Put((ushort)0); chunk.Put(0); chunk.Put(ushort.MaxValue);
+            chunk.Put((ushort)0); chunk.Put((ushort)0); chunk.Put((ushort)1); chunk.Put((byte)ModFileEncoding.Raw); chunk.Put(0); chunk.Put(ushort.MaxValue);
             if (Protocol.ReadBody(MsgType.ModFileChunk, new NetDataReader(chunk.Data, 0, chunk.Length)) != null)
                 failures.Add("ModFileChunkMsg: oversized chunk accepted");
+            var badChunkEnc = new NetDataWriter();
+            badChunkEnc.Put((ushort)0); badChunkEnc.Put((ushort)0); badChunkEnc.Put((ushort)1); badChunkEnc.Put((byte)9); badChunkEnc.Put(0); badChunkEnc.Put((ushort)0);
+            if (Protocol.ReadBody(MsgType.ModFileChunk, new NetDataReader(badChunkEnc.Data, 0, badChunkEnc.Length)) != null)
+                failures.Add("ModFileChunkMsg: unknown encoding accepted");
+            var badEndRefused = new NetDataWriter();
+            badEndRefused.Put((ushort)0); badEndRefused.Put((ushort)0); badEndRefused.Put((ushort)1); badEndRefused.Put(false); badEndRefused.Put((byte)ModFileEncoding.FramedDeflate); badEndRefused.Put(3);
+            if (Protocol.ReadBody(MsgType.ModFileEnd, new NetDataReader(badEndRefused.Data, 0, badEndRefused.Length)) != null)
+                failures.Add("ModFileEndMsg: refused end with non-zero chunks accepted");
+            var badEndCount = new NetDataWriter();
+            badEndCount.Put((ushort)0); badEndCount.Put((ushort)0); badEndCount.Put((ushort)1); badEndCount.Put(true); badEndCount.Put((byte)ModFileEncoding.Raw); badEndCount.Put(ModLimits.MaxChunksPerFile + 1);
+            if (Protocol.ReadBody(MsgType.ModFileEnd, new NetDataReader(badEndCount.Data, 0, badEndCount.Length)) != null)
+                failures.Add("ModFileEndMsg: oversized TotalChunks accepted");
             var chart = new NetDataWriter();
             chart.Put(1); chart.Put(2); chart.Put(3u); chart.Put(4u); chart.Put(5u);
             chart.Put((ushort)0); chart.Put((ushort)(ChartStateMsg.MaxChunks + 1)); chart.Put(false); chart.Put((ushort)0);

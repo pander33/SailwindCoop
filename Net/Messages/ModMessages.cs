@@ -704,23 +704,26 @@ namespace SailwindCoop.Net
 
 #if !THUNDERSTORE
     /// <summary>Client -> host: send me file <see cref="File"/> of mod <see cref="Mod"/>, both
-    /// indices into the manifest the host sent.</summary>
+    /// indices into the manifest the host sent, tagged with <see cref="TransferId"/>.</summary>
     public sealed class ModFileRequestMsg : INetMessage
     {
         public ushort Mod;
         public ushort File;
+        public ushort TransferId;
 
         public MsgType Type => MsgType.ModFileRequest;
 
-        public void Serialize(NetDataWriter w) { w.Put(Mod); w.Put(File); }
-        public void Deserialize(NetDataReader r) { Mod = r.GetUShort(); File = r.GetUShort(); }
+        public void Serialize(NetDataWriter w) { w.Put(Mod); w.Put(File); w.Put(TransferId); }
+        public void Deserialize(NetDataReader r) { Mod = r.GetUShort(); File = r.GetUShort(); TransferId = r.GetUShort(); }
     }
 
-    /// <summary>Host -> client: one ordered chunk of a requested mod file.</summary>
+    /// <summary>Host -> client: one chunk of a requested mod file (may arrive out of order across lanes).</summary>
     public sealed class ModFileChunkMsg : INetMessage
     {
         public ushort Mod;
         public ushort File;
+        public ushort TransferId;
+        public ModFileEncoding Encoding;
         public int Index;
         public byte[] Data = Array.Empty<byte>();
 
@@ -729,31 +732,59 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             if (Data.Length > ModLimits.ChunkSize) throw new InvalidDataException("mod chunk too large");
-            w.Put(Mod); w.Put(File); w.Put(Index);
+            if (Index < 0 || Index >= ModLimits.MaxChunksPerFile) throw new InvalidDataException("mod chunk index out of range");
+            if (Encoding > ModFileEncoding.FramedDeflate) throw new InvalidDataException("unknown mod file encoding");
+            w.Put(Mod); w.Put(File); w.Put(TransferId); w.Put((byte)Encoding); w.Put(Index);
             w.Put((ushort)Data.Length); w.Put(Data);
         }
 
         public void Deserialize(NetDataReader r)
         {
-            Mod = r.GetUShort(); File = r.GetUShort(); Index = r.GetInt();
+            Mod = r.GetUShort(); File = r.GetUShort(); TransferId = r.GetUShort();
+            byte enc = r.GetByte();
+            if (enc > (byte)ModFileEncoding.FramedDeflate) throw new InvalidDataException("unknown mod file encoding");
+            Encoding = (ModFileEncoding)enc;
+            Index = r.GetInt();
+            if (Index < 0 || Index >= ModLimits.MaxChunksPerFile) throw new InvalidDataException("mod chunk index out of range");
             int size = r.GetUShort();
             if (size > ModLimits.ChunkSize || size > r.AvailableBytes) throw new InvalidDataException("truncated mod chunk");
             Data = new byte[size]; r.GetBytes(Data, size);
         }
     }
 
-    /// <summary>Host -> client: the requested file is complete (<see cref="Ok"/>) or could not be
-    /// sent (sharing is off, the file changed on disk, a bad index).</summary>
+    /// <summary>Host -> client: the requested file has finished streaming (<see cref="Ok"/>) with
+    /// <see cref="TotalChunks"/> chunks and <see cref="Encoding"/>, or could not be sent.</summary>
     public sealed class ModFileEndMsg : INetMessage
     {
         public ushort Mod;
         public ushort File;
+        public ushort TransferId;
         public bool Ok;
+        public ModFileEncoding Encoding;
+        public int TotalChunks;
 
         public MsgType Type => MsgType.ModFileEnd;
 
-        public void Serialize(NetDataWriter w) { w.Put(Mod); w.Put(File); w.Put(Ok); }
-        public void Deserialize(NetDataReader r) { Mod = r.GetUShort(); File = r.GetUShort(); Ok = r.GetBool(); }
+        public void Serialize(NetDataWriter w)
+        {
+            if (Encoding > ModFileEncoding.FramedDeflate) throw new InvalidDataException("unknown mod file encoding");
+            if (TotalChunks < 0 || TotalChunks > ModLimits.MaxChunksPerFile) throw new InvalidDataException("mod chunk count out of range");
+            if (!Ok && (Encoding != ModFileEncoding.Raw || TotalChunks != 0))
+                throw new InvalidDataException("refused mod file end must carry zero chunks");
+            w.Put(Mod); w.Put(File); w.Put(TransferId); w.Put(Ok); w.Put((byte)Encoding); w.Put(TotalChunks);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Mod = r.GetUShort(); File = r.GetUShort(); TransferId = r.GetUShort(); Ok = r.GetBool();
+            byte enc = r.GetByte();
+            if (enc > (byte)ModFileEncoding.FramedDeflate) throw new InvalidDataException("unknown mod file encoding");
+            Encoding = (ModFileEncoding)enc;
+            TotalChunks = r.GetInt();
+            if (TotalChunks < 0 || TotalChunks > ModLimits.MaxChunksPerFile) throw new InvalidDataException("mod chunk count out of range");
+            if (!Ok && (Encoding != ModFileEncoding.Raw || TotalChunks != 0))
+                throw new InvalidDataException("refused mod file end must carry zero chunks");
+        }
     }
 #endif
 

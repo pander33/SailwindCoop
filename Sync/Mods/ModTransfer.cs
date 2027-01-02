@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,46 +11,250 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>Host side of one mod file transfer: reads the file in manifest-sized chunks.</summary>
+    /// <summary>Host side of one mod file transfer: streams the file in manifest-sized chunks with
+    /// adaptive block-level Deflate compression (auto-falling back to raw on incompressible data).</summary>
     public sealed class ModUpload : IDisposable
     {
+        private const int MinCompressBytes = 512;
+        private const int FrameHeaderBytes = 8;
+        private const int MaxBlocksPerChunk = 4;
+
+        private static readonly HashSet<string> IncompressibleExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif",
+            ".ogg", ".mp3", ".flac", ".aac", ".m4a",
+            ".zip", ".gz", ".7z", ".rar", ".xz", ".bz2",
+            ".mp4", ".webm", ".mkv",
+        };
+
         public readonly ushort Mod;
         public readonly ushort File;
-        private readonly FileStream _stream;
-        private readonly int _size;
-        private int _sent;
-        private int _index;
+        public readonly ushort TransferId;
+        public ModFileEncoding Encoding { get; private set; }
+        public int ChunksSent { get; private set; }
+        public int RawBytesRead => _rawRead;
+
+        private FileStream _stream;
+        private readonly int _rawSize;
+        private int _rawRead;
+        private byte[] _outBuf = Array.Empty<byte>();
+        private int _outPos;
+        private int _outLen;
+        private byte[] _readBuf;
+        private MemoryStream _compressBuf;
 
         /// <summary>Open the file only if it still fits the advertised transfer length.</summary>
-        public ModUpload(string path, ModListFile file, ushort mod, ushort fileIndex)
+        public ModUpload(string path, ModListFile file, ushort mod, ushort fileIndex, ushort transferId = 0)
         {
-            Mod = mod; File = fileIndex; _size = file.Size;
+            Mod = mod;
+            File = fileIndex;
+            TransferId = transferId;
+            _rawSize = file.Size;
             _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (_stream.Length != _size)
+            try
             {
-                _stream.Dispose();
-                throw new InvalidDataException("file size changed since the manifest was built");
+                if (_stream.Length != _rawSize)
+                    throw new InvalidDataException("file size changed since the manifest was built");
+
+                if (_rawSize == 0)
+                {
+                    Encoding = ModFileEncoding.Raw;
+                    CloseStream();
+                    return;
+                }
+
+                string ext = Path.GetExtension(file.Path ?? "");
+                if (_rawSize <= MinCompressBytes || (!string.IsNullOrEmpty(ext) && IncompressibleExtensions.Contains(ext)))
+                {
+                    Encoding = ModFileEncoding.Raw;
+                    return;
+                }
+
+                // Probe the first block (up to 256 KB): use FramedDeflate only when it saves >= 5%.
+                int firstBlockLen = Math.Min(ModLimits.FrameBlockBytes, _rawSize);
+                _readBuf = new byte[firstBlockLen];
+                ReadExact(_readBuf, firstBlockLen);
+                _compressBuf = new MemoryStream(firstBlockLen);
+                int compressedLen = CompressBlock(_readBuf, firstBlockLen, _compressBuf);
+                if (compressedLen > 0 && compressedLen <= (firstBlockLen * 95L) / 100L)
+                {
+                    Encoding = ModFileEncoding.FramedDeflate;
+                    AppendFrame(_compressBuf.GetBuffer(), compressedLen, firstBlockLen);
+                }
+                else
+                {
+                    Encoding = ModFileEncoding.Raw;
+                    AppendRaw(_readBuf, firstBlockLen);
+                    _compressBuf.Dispose();
+                    _compressBuf = null;
+                    _readBuf = null;
+                }
+
+                if (_rawRead >= _rawSize)
+                    CloseStream();
+            }
+            catch
+            {
+                Dispose();
+                throw;
             }
         }
 
-        public bool Done => _sent >= _size;
+        public bool Done => _outPos >= _outLen && _rawRead >= _rawSize;
 
         public byte[] NextChunk(out int index)
         {
-            index = _index++;
-            var data = new byte[Math.Min(ModLimits.ChunkSize, _size - _sent)];
-            int read = 0;
-            while (read < data.Length)
+            if (Done) throw new InvalidOperationException("mod upload is already complete");
+            index = ChunksSent++;
+
+            if (Encoding == ModFileEncoding.Raw && _outPos >= _outLen)
             {
-                int n = _stream.Read(data, read, data.Length - read);
-                if (n <= 0) throw new EndOfStreamException("mod file ended early");
-                read += n;
+                int remaining = _rawSize - _rawRead;
+                int size = Math.Min(ModLimits.ChunkSize, remaining);
+                var direct = new byte[size];
+                ReadExact(direct, size);
+                if (_rawRead >= _rawSize) CloseStream();
+                return direct;
             }
-            _sent += read;
+
+            // Fill enough output bytes so normal non-final chunks are full ChunkSize,
+            // while capping blocks per call so pathological all-zero files cannot blow past
+            // the server's per-tick raw-byte budget in a single NextChunk call.
+            int blocksFilled = 0;
+            while (_outLen - _outPos < ModLimits.ChunkSize && _rawRead < _rawSize && blocksFilled < MaxBlocksPerChunk)
+            {
+                FillNextBlock();
+                blocksFilled++;
+            }
+
+            int available = _outLen - _outPos;
+            int take = Math.Min(ModLimits.ChunkSize, available);
+            var data = new byte[take];
+            Buffer.BlockCopy(_outBuf, _outPos, data, 0, take);
+            _outPos += take;
+            if (_outPos >= _outLen)
+            {
+                _outPos = 0;
+                _outLen = 0;
+                if (Encoding == ModFileEncoding.Raw)
+                    _outBuf = Array.Empty<byte>();
+            }
             return data;
         }
 
-        public void Dispose() => _stream.Dispose();
+        private void FillNextBlock()
+        {
+            CompactOutBuffer();
+            int remaining = _rawSize - _rawRead;
+            if (remaining <= 0)
+            {
+                CloseStream();
+                return;
+            }
+
+            if (Encoding == ModFileEncoding.Raw)
+            {
+                int toRead = Math.Min(ModLimits.ChunkSize, remaining);
+                EnsureOutCapacity(toRead);
+                ReadExact(_outBuf, _outLen, toRead);
+                _outLen += toRead;
+                if (_rawRead >= _rawSize) CloseStream();
+                return;
+            }
+
+            int blockLen = Math.Min(ModLimits.FrameBlockBytes, remaining);
+            if (_readBuf == null || _readBuf.Length < blockLen)
+                _readBuf = new byte[blockLen];
+            ReadExact(_readBuf, blockLen);
+            if (_compressBuf == null)
+                _compressBuf = new MemoryStream(blockLen);
+            int compressedLen = CompressBlock(_readBuf, blockLen, _compressBuf);
+            if (compressedLen > 0 && compressedLen <= (blockLen * 95L) / 100L)
+                AppendFrame(_compressBuf.GetBuffer(), compressedLen, blockLen);
+            else
+                AppendFrame(_readBuf, 0, blockLen);
+
+            if (_rawRead >= _rawSize)
+                CloseStream();
+        }
+
+        private static int CompressBlock(byte[] raw, int rawLen, MemoryStream scratch)
+        {
+            scratch.SetLength(0);
+            scratch.Position = 0;
+            using (var deflate = new DeflateStream(scratch, CompressionLevel.Fastest, leaveOpen: true))
+                deflate.Write(raw, 0, rawLen);
+            return (int)scratch.Length;
+        }
+
+        private void AppendFrame(byte[] payload, int compressedLen, int rawLen)
+        {
+            int payloadLen = compressedLen == 0 ? rawLen : compressedLen;
+            EnsureOutCapacity(FrameHeaderBytes + payloadLen);
+            WriteInt32LE(_outBuf, _outLen, compressedLen);
+            WriteInt32LE(_outBuf, _outLen + 4, rawLen);
+            Buffer.BlockCopy(payload, 0, _outBuf, _outLen + FrameHeaderBytes, payloadLen);
+            _outLen += FrameHeaderBytes + payloadLen;
+        }
+
+        private void AppendRaw(byte[] raw, int rawLen)
+        {
+            EnsureOutCapacity(rawLen);
+            Buffer.BlockCopy(raw, 0, _outBuf, _outLen, rawLen);
+            _outLen += rawLen;
+        }
+
+        private void CompactOutBuffer()
+        {
+            if (_outPos == 0) return;
+            int tail = _outLen - _outPos;
+            if (tail > 0)
+                Buffer.BlockCopy(_outBuf, _outPos, _outBuf, 0, tail);
+            _outPos = 0;
+            _outLen = tail;
+        }
+
+        private void EnsureOutCapacity(int additional)
+        {
+            int needed = _outLen + additional;
+            if (_outBuf.Length >= needed) return;
+            int newSize = Math.Max(needed, _outBuf.Length == 0 ? Math.Max(ModLimits.ChunkSize, needed) : _outBuf.Length * 2);
+            var resized = new byte[newSize];
+            if (_outLen > 0)
+                Buffer.BlockCopy(_outBuf, 0, resized, 0, _outLen);
+            _outBuf = resized;
+        }
+
+        private void ReadExact(byte[] dst, int count) => ReadExact(dst, 0, count);
+
+        private void ReadExact(byte[] dst, int offset, int count)
+        {
+            int read = 0;
+            while (read < count)
+            {
+                int n = _stream.Read(dst, offset + read, count - read);
+                if (n <= 0) throw new EndOfStreamException("mod file ended early");
+                read += n;
+            }
+            _rawRead += count;
+        }
+
+        private static void WriteInt32LE(byte[] buf, int offset, int value)
+        {
+            buf[offset] = (byte)value;
+            buf[offset + 1] = (byte)(value >> 8);
+            buf[offset + 2] = (byte)(value >> 16);
+            buf[offset + 3] = (byte)(value >> 24);
+        }
+
+        private void CloseStream()
+        {
+            if (_stream != null) { _stream.Dispose(); _stream = null; }
+            if (_compressBuf != null) { _compressBuf.Dispose(); _compressBuf = null; }
+            _readBuf = null;
+        }
+
+        public void Dispose() => CloseStream();
     }
 
     /// <summary>One mod to download: either a fresh install (<see cref="IsUpdate"/> false) or an
@@ -311,36 +516,103 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed class ModDownload : IDisposable
     {
+        private sealed class PendingFile
+        {
+            public int PlanIndex;
+            public ushort ModIndex;
+            public ushort FileIndex;
+            public ModListFile File;
+        }
+
+        private sealed class ActiveFile : IDisposable
+        {
+            public readonly ushort Mod;
+            public readonly ushort File;
+            public readonly ushort TransferId;
+            public readonly ModListFile Expected;
+            public FileStream Stream;
+            public SHA256 Sha;
+            public bool EncodingKnown;
+            public ModFileEncoding Encoding;
+            public bool EndReceived;
+            public int ExpectedChunks;
+            public int NextChunk;
+            public int Received;
+            public readonly Dictionary<int, byte[]> Reorder = new Dictionary<int, byte[]>();
+
+            // FramedDeflate streaming state (bounded to <= FrameBlockBytes).
+            public readonly byte[] HeaderBuf = new byte[8];
+            public int HeaderPos;
+            public int FrameCompLen;
+            public int FrameRawLen;
+            public int FrameNeed;
+            public int FramePos;
+            public byte[] FrameBuf;
+
+            public ActiveFile(ushort mod, ushort file, ushort transferId, ModListFile expected, FileStream stream)
+            {
+                Mod = mod;
+                File = file;
+                TransferId = transferId;
+                Expected = expected;
+                Stream = stream;
+                Sha = SHA256.Create();
+            }
+
+            public void Dispose()
+            {
+                if (Stream != null) { Stream.Dispose(); Stream = null; }
+                if (Sha != null) { Sha.Dispose(); Sha = null; }
+                Reorder.Clear();
+                FrameBuf = null;
+            }
+        }
+
         private readonly string _staging;
         private readonly string _plugins;
         private readonly List<ModDownloadPlan> _plans = new List<ModDownloadPlan>();
-        private int _mod;          // position in _plans
-        private int _file = -1;    // file of the current mod being received
-        private FileStream _stream;
-        private SHA256 _sha;
-        private int _received;
-        private int _nextChunk;
-        private bool _ignoredStaleEnd;
+        private readonly List<PendingFile> _pending = new List<PendingFile>();
+        private readonly Dictionary<ushort, ActiveFile> _active = new Dictionary<ushort, ActiveFile>();
+        private readonly List<ushort> _issuedTransferIds = new List<ushort>();
+        private readonly ICollection<ushort> _retiredTransferIds;
+        private readonly int _pipelineDepth;
+        private readonly byte[] _eofProbe = new byte[1];
+        private byte[] _sharedDecompressBuf;
+        private int _pendingCursor;
+        private ushort _nextTransferId;
 
         public long TotalBytes { get; private set; }
         public long ReceivedBytes { get; private set; }
+        public long ReusedBytes { get; private set; }
+        public int ReusedFileCount { get; private set; }
+        public long WireBytesReceived { get; private set; }
         public int ModCount => _plans.Count;
+        public int ActiveCount => _active.Count;
+        public bool IsComplete => _pendingCursor >= _pending.Count && _active.Count == 0;
+        public ushort NextTransferId => _nextTransferId;
         internal string StagingDirectory => _staging;
         /// <summary>True once <see cref="Commit"/> has moved at least one mod into the plugins folder.</summary>
         public bool AnyCommitted { get; private set; }
 
         /// <param name="staging">Emptied and recreated; must be on the same volume as the plugins.</param>
         /// <param name="wanted">Manifest index and entry of every missing mod to fetch.</param>
-        public ModDownload(string staging, string pluginsRoot, IEnumerable<KeyValuePair<int, ModEntry>> wanted)
-            : this(staging, pluginsRoot, WrapMissing(wanted))
+        public ModDownload(string staging, string pluginsRoot, IEnumerable<KeyValuePair<int, ModEntry>> wanted,
+            ushort startTransferId = 1, int pipelineDepth = ModLimits.MaxPipelineFiles, ICollection<ushort> retiredTransferIds = null)
+            : this(staging, pluginsRoot, WrapMissing(wanted), startTransferId, pipelineDepth, retiredTransferIds)
         {
         }
 
         /// <param name="staging">Emptied and recreated; must be on the same volume as the plugins.</param>
         /// <param name="plans">Download plans for missing and/or differing mods to install or update.</param>
-        public ModDownload(string staging, string pluginsRoot, IEnumerable<ModDownloadPlan> plans)
+        public ModDownload(string staging, string pluginsRoot, IEnumerable<ModDownloadPlan> plans,
+            ushort startTransferId = 1, int pipelineDepth = ModLimits.MaxPipelineFiles, ICollection<ushort> retiredTransferIds = null)
         {
-            _staging = staging; _plugins = pluginsRoot;
+            _staging = staging;
+            _plugins = pluginsRoot;
+            _nextTransferId = startTransferId == 0 ? (ushort)1 : startTransferId;
+            _pipelineDepth = Math.Max(1, Math.Min(ModLimits.MaxPipelineFiles, pipelineDepth));
+            _retiredTransferIds = retiredTransferIds;
+
             foreach (ModDownloadPlan plan in plans)
             {
                 if (plan == null || plan.Entry == null) throw new InvalidDataException("empty mod plan");
@@ -354,10 +626,42 @@ namespace SailwindCoop.Sync
                     problem = "missing update target";
                 if (problem != null) throw new InvalidDataException("mod '" + entry.DisplayName + "': " + problem);
                 _plans.Add(plan);
-                TotalBytes += entry.TotalBytes;
             }
             if (Directory.Exists(_staging)) Directory.Delete(_staging, true);
             Directory.CreateDirectory(_staging);
+
+            try
+            {
+                byte[] copyBuf = null;
+                for (int p = 0; p < _plans.Count; p++)
+                {
+                    ModDownloadPlan plan = _plans[p];
+                    ModEntry entry = plan.Entry;
+                    for (int f = 0; f < entry.Files.Length; f++)
+                    {
+                        ModListFile file = entry.Files[f];
+                        if (plan.IsUpdate && TryReuseLocalFile(plan, file, StageRoot(p), ref copyBuf))
+                        {
+                            ReusedBytes += file.Size;
+                            ReusedFileCount++;
+                            continue;
+                        }
+                        _pending.Add(new PendingFile
+                        {
+                            PlanIndex = p,
+                            ModIndex = (ushort)plan.Index,
+                            FileIndex = (ushort)f,
+                            File = file,
+                        });
+                        TotalBytes += file.Size;
+                    }
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         private static IEnumerable<ModDownloadPlan> WrapMissing(IEnumerable<KeyValuePair<int, ModEntry>> wanted)
@@ -366,97 +670,357 @@ namespace SailwindCoop.Sync
                 yield return new ModDownloadPlan { Index = mod.Key, Entry = mod.Value, IsUpdate = false };
         }
 
-        /// <summary>Opens the next file to request. False once every file has arrived.</summary>
-        public bool TryNext(out ushort mod, out ushort file)
+        private static bool TryReuseLocalFile(ModDownloadPlan plan, ModListFile expected, string stageRoot, ref byte[] copyBuf)
         {
-            mod = 0; file = 0;
-            CloseStream();
-            _file++;
-            while (_mod < _plans.Count && _file >= _plans[_mod].Entry.Files.Length) { _mod++; _file = 0; }
-            if (_mod >= _plans.Count) return false;
-
-            ModEntry entry = _plans[_mod].Entry;
-            string path = ModPathRules.Resolve(StageRoot(_mod), entry.Files[_file].Path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            _stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            _sha = SHA256.Create();
-            _received = 0; _nextChunk = 0; _ignoredStaleEnd = false;
-            mod = (ushort)_plans[_mod].Index; file = (ushort)_file;
-            return true;
-        }
-
-        public void OnChunk(ushort mod, ushort file, int index, byte[] data)
-        {
-            ModListFile expected = Current(mod, file);
-            int size = Math.Min(ModLimits.ChunkSize, expected.Size - _received);
-            if (index != _nextChunk || data == null || data.Length != size || size == 0)
-                throw new InvalidDataException("unexpected chunk " + index + " of '" + expected.Path + "'");
-            _stream.Write(data, 0, data.Length);
-            _sha.TransformBlock(data, 0, data.Length, null, 0);
-            _received += data.Length; ReceivedBytes += data.Length; _nextChunk++;
-        }
-
-        /// <summary>Processes a chunk, or ignores stale pre-cancel traffic when <paramref name="ignoreStale"/>
-        /// is set after a cancelled download is retried. Returns false when the chunk was ignored.</summary>
-        public bool TryOnChunk(ushort mod, ushort file, int index, byte[] data, bool ignoreStale)
-        {
-            if (!ignoreStale)
-            {
-                OnChunk(mod, file, index, data);
-                return true;
-            }
-            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
+            if (plan == null || expected == null || string.IsNullOrEmpty(plan.ReplacePath))
                 return false;
-            if (_nextChunk == 0 && index > 0)
-                return false;
-            if (_nextChunk > 0 && index == 0)
-                RestartCurrentFile();
-            OnChunk(mod, file, index, data);
-            return true;
-        }
 
-        /// <summary>Closes the current file and verifies it. Throws when the host could not send it
-        /// or the bytes do not match the manifest.</summary>
-        public void OnEnd(ushort mod, ushort file, bool ok)
-        {
-            ModListFile expected = Current(mod, file);
-            if (!ok) throw new InvalidDataException("the host could not send '" + expected.Path + "'");
-            if (_received != expected.Size)
-                throw new InvalidDataException("'" + expected.Path + "' is incomplete (" + _received + " of " + expected.Size + " bytes)");
-            _sha.TransformFinalBlock(new byte[0], 0, 0);
-            if (!ModCatalog.Equal(_sha.Hash, expected.Hash))
-                throw new InvalidDataException("'" + expected.Path + "' does not match the host's checksum");
-            CloseStream();
-        }
-
-        /// <summary>Processes a file end marker, or ignores stale pre-cancel markers when
-        /// <paramref name="ignoreStale"/> is set. Returns false when the marker was ignored.</summary>
-        public bool TryOnEnd(ushort mod, ushort file, bool ok, bool ignoreStale)
-        {
-            if (!ignoreStale)
+            string sourcePath;
+            try
             {
-                OnEnd(mod, file, ok);
-                return true;
-            }
-            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
-                return false;
-            ModListFile expected = _plans[_mod].Entry.Files[_file];
-            if (_received == 0)
-            {
-                if (ok && expected.Size > 0)
-                    return false;
-                if (!ok && !_ignoredStaleEnd)
+                if (!string.IsNullOrEmpty(plan.Entry.Folder))
                 {
-                    _ignoredStaleEnd = true;
-                    return false;
+                    if (!Directory.Exists(plan.ReplacePath)) return false;
+                    if (HasReparsePoint(plan.ReplacePath)) return false;
+                    sourcePath = ModPathRules.Resolve(plan.ReplacePath, expected.Path);
+                    if (HasReparsePointBetween(plan.ReplacePath, sourcePath)) return false;
+                }
+                else
+                {
+                    sourcePath = plan.ReplacePath;
+                    if (HasReparsePoint(sourcePath)) return false;
+                }
+                if (!File.Exists(sourcePath)) return false;
+                if (new FileInfo(sourcePath).Length != expected.Size) return false;
+            }
+            catch
+            {
+                return false;
+            }
+
+            string destPath = ModPathRules.Resolve(stageRoot, expected.Path);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destPath));
+                if (copyBuf == null) copyBuf = new byte[64 * 1024];
+                int copied = 0;
+                byte[] hash;
+                using (var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var sha = SHA256.Create())
+                {
+                    while (true)
+                    {
+                        int n = src.Read(copyBuf, 0, copyBuf.Length);
+                        if (n <= 0) break;
+                        if ((long)copied + n > expected.Size)
+                        {
+                            copied = -1;
+                            break;
+                        }
+                        dst.Write(copyBuf, 0, n);
+                        sha.TransformBlock(copyBuf, 0, n, null, 0);
+                        copied += n;
+                    }
+                    sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    hash = sha.Hash;
+                }
+
+                if (copied == expected.Size && ModCatalog.Equal(hash, expected.Hash))
+                    return true;
+            }
+            catch
+            {
+            }
+
+            try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+            return false;
+        }
+
+        private static bool HasReparsePoint(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch { return true; }
+        }
+
+        private static bool HasReparsePointBetween(string root, string target)
+        {
+            string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string cur = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            while (!string.IsNullOrEmpty(cur))
+            {
+                if (HasReparsePoint(cur)) return true;
+                if (string.Equals(cur, fullRoot, StringComparison.OrdinalIgnoreCase)) return false;
+                string parent = Path.GetDirectoryName(cur);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase))
+                    break;
+                cur = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            return true;
+        }
+
+        private ushort AllocTransferId()
+        {
+            if (_retiredTransferIds != null && _retiredTransferIds.Count >= 60000)
+                _retiredTransferIds.Clear();
+            for (int tries = 0; tries < 65535; tries++)
+            {
+                ushort id = _nextTransferId++;
+                if (_nextTransferId == 0) _nextTransferId = 1;
+                if (id != 0 && !_active.ContainsKey(id) &&
+                    (_retiredTransferIds == null || !_retiredTransferIds.Contains(id)))
+                    return id;
+            }
+            throw new InvalidOperationException("exhausted mod transfer identifiers");
+        }
+
+        /// <summary>Opens the next file to request up to the pipeline depth. Returns false when the
+        /// pipeline is full or no more files remain to request.</summary>
+        public bool TryNext(out ushort mod, out ushort file, out ushort transferId)
+        {
+            mod = 0; file = 0; transferId = 0;
+            if (_active.Count >= _pipelineDepth || _pendingCursor >= _pending.Count)
+                return false;
+
+            PendingFile next = _pending[_pendingCursor++];
+            string path = ModPathRules.Resolve(StageRoot(next.PlanIndex), next.File.Path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            ushort id = AllocTransferId();
+            var active = new ActiveFile(next.ModIndex, next.FileIndex, id, next.File, stream);
+            _active[id] = active;
+            _issuedTransferIds.Add(id);
+            mod = next.ModIndex;
+            file = next.FileIndex;
+            transferId = id;
+            return true;
+        }
+
+        /// <summary>Collects every <c>TransferId</c> issued by this download so retries can cleanly
+        /// discard any late in-flight packets from a cancelled attempt.</summary>
+        public void CollectRequestedTransferIds(ICollection<ushort> target)
+        {
+            if (target == null) return;
+            for (int i = 0; i < _issuedTransferIds.Count; i++)
+                target.Add(_issuedTransferIds[i]);
+        }
+
+        public bool OnChunk(ushort mod, ushort file, ushort transferId, ModFileEncoding encoding, int index, byte[] data)
+        {
+            ActiveFile active = RequireActive(mod, file, transferId);
+            if (data == null || data.Length == 0 || data.Length > ModLimits.ChunkSize ||
+                index < 0 || index >= ModLimits.MaxChunksPerFile)
+                throw new InvalidDataException("unexpected chunk " + index + " of '" + active.Expected.Path + "'");
+            if (encoding > ModFileEncoding.FramedDeflate)
+                throw new InvalidDataException("unknown encoding for '" + active.Expected.Path + "'");
+            if (active.EncodingKnown && active.Encoding != encoding)
+                throw new InvalidDataException("conflicting encoding for '" + active.Expected.Path + "'");
+            active.Encoding = encoding;
+            active.EncodingKnown = true;
+
+            if (active.EndReceived && index >= active.ExpectedChunks)
+                throw new InvalidDataException("extra chunk " + index + " of '" + active.Expected.Path + "'");
+            if (index < active.NextChunk || active.Reorder.ContainsKey(index))
+                throw new InvalidDataException("duplicate or out-of-window chunk " + index + " of '" + active.Expected.Path + "'");
+
+            WireBytesReceived += data.Length;
+
+            if (index == active.NextChunk)
+            {
+                FeedOrderedBytes(active, data);
+                active.NextChunk++;
+                while (active.Reorder.TryGetValue(active.NextChunk, out byte[] buffered))
+                {
+                    active.Reorder.Remove(active.NextChunk);
+                    FeedOrderedBytes(active, buffered);
+                    active.NextChunk++;
                 }
             }
-            OnEnd(mod, file, ok);
+            else
+            {
+                if (active.Reorder.Count >= ModLimits.MaxReorderChunks)
+                    throw new InvalidDataException("too many out-of-order chunks for '" + active.Expected.Path + "'");
+                active.Reorder[index] = data;
+            }
+
+            if (active.EndReceived && active.NextChunk == active.ExpectedChunks)
+            {
+                FinalizeActive(active);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Processes a chunk, ignoring retired <c>TransferId</c>s from previously cancelled
+        /// downloads in the same session. Returns false when the chunk was ignored.</summary>
+        public bool TryOnChunk(ushort mod, ushort file, ushort transferId, ModFileEncoding encoding, int index, byte[] data,
+            ICollection<ushort> retiredTransferIds, out bool fileCompleted)
+        {
+            fileCompleted = false;
+            if (!_active.ContainsKey(transferId) && retiredTransferIds != null && retiredTransferIds.Contains(transferId))
+                return false;
+            fileCompleted = OnChunk(mod, file, transferId, encoding, index, data);
             return true;
         }
 
+        /// <summary>Records the end marker for a file transfer and finalizes it once every chunk
+        /// <c>0..totalChunks-1</c> has arrived. Returns true if the file finished on this call.</summary>
+        public bool OnEnd(ushort mod, ushort file, ushort transferId, bool ok, ModFileEncoding encoding, int totalChunks)
+        {
+            ActiveFile active = RequireActive(mod, file, transferId);
+            if (!ok) throw new InvalidDataException("the host could not send '" + active.Expected.Path + "'");
+            if (active.EndReceived)
+                throw new InvalidDataException("duplicate end marker for '" + active.Expected.Path + "'");
+            if (encoding > ModFileEncoding.FramedDeflate)
+                throw new InvalidDataException("unknown encoding for '" + active.Expected.Path + "'");
+            if (totalChunks < active.NextChunk || totalChunks > ModLimits.MaxChunksPerFile)
+                throw new InvalidDataException("invalid chunk count " + totalChunks + " for '" + active.Expected.Path + "'");
+            if (totalChunks == 0 && active.Expected.Size != 0)
+                throw new InvalidDataException("'" + active.Expected.Path + "' is incomplete (0 of " + active.Expected.Size + " bytes)");
+            if (active.Expected.Size == 0 && totalChunks != 0)
+                throw new InvalidDataException("empty file '" + active.Expected.Path + "' cannot have " + totalChunks + " chunk(s)");
+            if (active.EncodingKnown && active.Encoding != encoding)
+                throw new InvalidDataException("conflicting encoding for '" + active.Expected.Path + "'");
+            foreach (int bufferedIndex in active.Reorder.Keys)
+            {
+                if (bufferedIndex >= totalChunks)
+                    throw new InvalidDataException("extra chunk " + bufferedIndex + " of '" + active.Expected.Path + "'");
+            }
+
+            active.Encoding = encoding;
+            active.EncodingKnown = true;
+            active.ExpectedChunks = totalChunks;
+            active.EndReceived = true;
+
+            if (active.NextChunk == active.ExpectedChunks)
+            {
+                FinalizeActive(active);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Processes a file end marker, ignoring retired <c>TransferId</c>s from previously
+        /// cancelled downloads in the same session. Returns false when ignored.</summary>
+        public bool TryOnEnd(ushort mod, ushort file, ushort transferId, bool ok, ModFileEncoding encoding, int totalChunks,
+            ICollection<ushort> retiredTransferIds, out bool fileCompleted)
+        {
+            fileCompleted = false;
+            if (!_active.ContainsKey(transferId) && retiredTransferIds != null && retiredTransferIds.Contains(transferId))
+                return false;
+            fileCompleted = OnEnd(mod, file, transferId, ok, encoding, totalChunks);
+            return true;
+        }
+
+        private void FeedOrderedBytes(ActiveFile active, byte[] data)
+        {
+            if (active.Encoding == ModFileEncoding.Raw)
+            {
+                if ((long)active.Received + data.Length > active.Expected.Size)
+                    throw new InvalidDataException("'" + active.Expected.Path + "' exceeded expected size (" + active.Expected.Size + " bytes)");
+                active.Stream.Write(data, 0, data.Length);
+                active.Sha.TransformBlock(data, 0, data.Length, null, 0);
+                active.Received += data.Length;
+                ReceivedBytes += data.Length;
+                return;
+            }
+
+            int pos = 0;
+            while (pos < data.Length)
+            {
+                if (active.FrameNeed == 0)
+                {
+                    int hdrTake = Math.Min(8 - active.HeaderPos, data.Length - pos);
+                    Buffer.BlockCopy(data, pos, active.HeaderBuf, active.HeaderPos, hdrTake);
+                    active.HeaderPos += hdrTake;
+                    pos += hdrTake;
+                    if (active.HeaderPos < 8) break;
+
+                    int compLen = ReadInt32LE(active.HeaderBuf, 0);
+                    int rawLen = ReadInt32LE(active.HeaderBuf, 4);
+                    if (rawLen <= 0 || rawLen > ModLimits.FrameBlockBytes)
+                        throw new InvalidDataException("invalid compressed block length in '" + active.Expected.Path + "'");
+                    if ((long)active.Received + rawLen > active.Expected.Size)
+                        throw new InvalidDataException("'" + active.Expected.Path + "' exceeded expected size (" + active.Expected.Size + " bytes)");
+                    if (compLen < 0 || compLen > rawLen)
+                        throw new InvalidDataException("invalid compressed frame size in '" + active.Expected.Path + "'");
+
+                    active.FrameCompLen = compLen;
+                    active.FrameRawLen = rawLen;
+                    active.FrameNeed = compLen == 0 ? rawLen : compLen;
+                    active.FramePos = 0;
+                    if (active.FrameBuf == null || active.FrameBuf.Length < active.FrameNeed)
+                        active.FrameBuf = new byte[active.FrameNeed];
+                }
+
+                int bodyTake = Math.Min(active.FrameNeed - active.FramePos, data.Length - pos);
+                Buffer.BlockCopy(data, pos, active.FrameBuf, active.FramePos, bodyTake);
+                active.FramePos += bodyTake;
+                pos += bodyTake;
+
+                if (active.FramePos == active.FrameNeed)
+                {
+                    if (active.FrameCompLen == 0)
+                    {
+                        active.Stream.Write(active.FrameBuf, 0, active.FrameRawLen);
+                        active.Sha.TransformBlock(active.FrameBuf, 0, active.FrameRawLen, null, 0);
+                    }
+                    else
+                    {
+                        if (_sharedDecompressBuf == null)
+                            _sharedDecompressBuf = new byte[ModLimits.FrameBlockBytes];
+                        using (var ms = new MemoryStream(active.FrameBuf, 0, active.FrameCompLen, writable: false))
+                        using (var deflate = new DeflateStream(ms, CompressionMode.Decompress, leaveOpen: true))
+                        {
+                            int total = 0;
+                            while (total < active.FrameRawLen)
+                            {
+                                int n = deflate.Read(_sharedDecompressBuf, total, active.FrameRawLen - total);
+                                if (n <= 0) break;
+                                total += n;
+                            }
+                            if (total != active.FrameRawLen || deflate.Read(_eofProbe, 0, 1) != 0)
+                                throw new InvalidDataException("corrupt compressed block in '" + active.Expected.Path + "'");
+                        }
+                        active.Stream.Write(_sharedDecompressBuf, 0, active.FrameRawLen);
+                        active.Sha.TransformBlock(_sharedDecompressBuf, 0, active.FrameRawLen, null, 0);
+                    }
+
+                    active.Received += active.FrameRawLen;
+                    ReceivedBytes += active.FrameRawLen;
+                    active.HeaderPos = 0;
+                    active.FrameNeed = 0;
+                    active.FramePos = 0;
+                }
+            }
+        }
+
+        private void FinalizeActive(ActiveFile active)
+        {
+            if (active.Reorder.Count != 0)
+                throw new InvalidDataException("missing chunks for '" + active.Expected.Path + "'");
+            if (active.Encoding == ModFileEncoding.FramedDeflate && (active.HeaderPos != 0 || active.FrameNeed != 0))
+                throw new InvalidDataException("truncated compressed frame in '" + active.Expected.Path + "'");
+            if (active.Received != active.Expected.Size)
+                throw new InvalidDataException("'" + active.Expected.Path + "' is incomplete (" + active.Received + " of " + active.Expected.Size + " bytes)");
+            active.Sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            if (!ModCatalog.Equal(active.Sha.Hash, active.Expected.Hash))
+                throw new InvalidDataException("'" + active.Expected.Path + "' does not match the host's checksum");
+
+            _active.Remove(active.TransferId);
+            active.Dispose();
+        }
+
+        private static int ReadInt32LE(byte[] buf, int offset) =>
+            buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24);
+
         /// <summary>Moves every staged mod into the plugins folder and returns what was installed
-        /// (paths relative to it). Call only after <see cref="TryNext"/> returned false.</summary>
+        /// (paths relative to it). Call only after <see cref="IsComplete"/> is true.</summary>
         public List<string> Commit(string source)
             => Commit(source, pendingRoot: null, out _);
 
@@ -471,8 +1035,8 @@ namespace SailwindCoop.Sync
             string overridesRoot = null, Action<string> log = null)
         {
             deferredNames = new List<string>();
-            if (_mod < _plans.Count) throw new InvalidOperationException("download is not complete");
-            CloseStream();
+            if (!IsComplete) throw new InvalidOperationException("download is not complete");
+            CloseAllStreams();
             using var lease = ManagedModOverrides.LockProfile(pendingRoot ?? overridesRoot);
 
             string pluginsFull = Path.GetFullPath(_plugins).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
@@ -734,7 +1298,7 @@ namespace SailwindCoop.Sync
 
         public void Dispose()
         {
-            CloseStream();
+            CloseAllStreams();
             try { if (Directory.Exists(_staging)) Directory.Delete(_staging, true); } catch { }
         }
 
@@ -756,31 +1320,22 @@ namespace SailwindCoop.Sync
 
         private string StageRoot(int position) => Path.Combine(_staging, position.ToString());
 
-        private ModListFile Current(ushort mod, ushort file)
+        private ActiveFile RequireActive(ushort mod, ushort file, ushort transferId)
         {
-            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
-                throw new InvalidDataException("data for a file that was not requested (mod " + mod + ", file " + file + ")");
-            return _plans[_mod].Entry.Files[_file];
+            if (!_active.TryGetValue(transferId, out ActiveFile active) ||
+                active.Mod != mod || active.File != file)
+                throw new InvalidDataException("data for a file that was not requested (mod " + mod + ", file " + file + ", transfer " + transferId + ")");
+            return active;
         }
 
-        private void RestartCurrentFile()
+        private void CloseAllStreams()
         {
-            CloseStream();
-            ReceivedBytes -= _received;
-            _received = 0;
-            _nextChunk = 0;
-            _ignoredStaleEnd = false;
-            ModEntry entry = _plans[_mod].Entry;
-            string path = ModPathRules.Resolve(StageRoot(_mod), entry.Files[_file].Path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            _stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
-            _sha = SHA256.Create();
-        }
-
-        private void CloseStream()
-        {
-            if (_stream != null) { _stream.Dispose(); _stream = null; }
-            if (_sha != null) { _sha.Dispose(); _sha = null; }
+            foreach (ActiveFile active in _active.Values)
+            {
+                try { active.Dispose(); } catch { }
+            }
+            _active.Clear();
+            _sharedDecompressBuf = null;
         }
 
         private static string Marker(ModEntry entry, string source)

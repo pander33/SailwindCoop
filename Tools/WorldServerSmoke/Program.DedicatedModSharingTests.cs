@@ -264,9 +264,11 @@ internal static partial class Program
             "All 300 entries and the required final GUID must survive the handshake");
         var repeated = new ModManifestReceiver();
         Assert(repeated.Accept(pages[0], out _) && !repeated.Accept(pages[0], out _), "Reject repeated pages");
-        guest.Send(new ModFileRequestMsg { Mod = count - 1, File = 0 });
-        Assert(WaitModShareUdp(3000, () => guest.ReceivedAll.OfType<ModFileEndMsg>().Any(), host, guest) &&
+        guest.Send(new ModFileRequestMsg { Mod = count - 1, File = 0, TransferId = 1 });
+        Assert(WaitModShareUdp(3000, () => guest.ReceivedAll.OfType<ModFileEndMsg>().Any() && guest.ReceivedAll.OfType<ModFileChunkMsg>().Any(), host, guest) &&
             guest.ReceivedAll.OfType<ModFileEndMsg>().Single().Ok &&
+            guest.ReceivedAll.OfType<ModFileEndMsg>().Single().TransferId == 1 &&
+            guest.ReceivedAll.OfType<ModFileEndMsg>().Single().TotalChunks == 1 &&
             Encoding.UTF8.GetString(guest.ReceivedAll.OfType<ModFileChunkMsg>().Single().Data) == "example.299",
             "File requests use the full catalog index, including beyond 255");
         guest.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Different = count });
@@ -436,44 +438,57 @@ internal static partial class Program
                     for (int i = 0; i < 6; i++) StepModShareUdp(host, c1);
                     Assert(c1.ReceivedMarkets.Count == 0, "Gameplay packets must be blocked in CheckingMods stage");
 
-                    // Stream all mod files via real ModDownload state machine over UDP
+                    // Stream all mod files via real pipelined, compressed, multi-lane ModDownload over UDP
                     var wanted = new List<KeyValuePair<int, ModEntry>>();
                     for (int i = 0; i < manifest.Mods.Length; i++)
                         wanted.Add(new KeyValuePair<int, ModEntry>(i, manifest.Mods[i]));
 
                     using (var dl = new ModDownload(clientStagingDir, clientPluginsDir, wanted))
                     {
-                        Assert(dl.TryNext(out ushort firstMod, out ushort firstFile), "Expected initial ModFileRequest");
-                        c1.Send(new ModFileRequestMsg { Mod = firstMod, File = firstFile });
+                        int initialRequests = 0;
+                        while (dl.TryNext(out ushort nextMod, out ushort nextFile, out ushort nextTid))
+                        {
+                            c1.Send(new ModFileRequestMsg { Mod = nextMod, File = nextFile, TransferId = nextTid });
+                            initialRequests++;
+                        }
+                        Assert(initialRequests == 3, "Expected all 3 mod files pipelined upfront, got " + initialRequests);
 
                         int processedMsgs = 0;
-                        bool allFilesDone = false;
+                        var chunkChannels = new HashSet<byte>();
                         var sw = Stopwatch.StartNew();
-                        while (!allFilesDone && sw.ElapsedMilliseconds < 8000)
+                        while (!dl.IsComplete && sw.ElapsedMilliseconds < 8000)
                         {
                             StepModShareUdp(host, c1);
                             while (processedMsgs < c1.ReceivedChannelMessages.Count)
                             {
                                 var entry = c1.ReceivedChannelMessages[processedMsgs++];
+                                bool fileDone = false;
                                 if (entry.Msg is ModFileChunkMsg chunk)
                                 {
-                                    Assert(entry.Channel == PeerExt.FileTransferChannel,
-                                        "ModFileChunkMsg must travel on FileTransferChannel, got " + entry.Channel);
-                                    dl.OnChunk(chunk.Mod, chunk.File, chunk.Index, chunk.Data);
+                                    Assert(entry.Channel < PeerExt.ChannelCount,
+                                        "ModFileChunkMsg traveled on invalid channel " + entry.Channel);
+                                    chunkChannels.Add(entry.Channel);
+                                    fileDone = dl.OnChunk(chunk.Mod, chunk.File, chunk.TransferId, chunk.Encoding, chunk.Index, chunk.Data);
                                 }
                                 else if (entry.Msg is ModFileEndMsg end)
                                 {
-                                    dl.OnEnd(end.Mod, end.File, end.Ok);
-                                    if (dl.TryNext(out ushort nextMod, out ushort nextFile))
-                                        c1.Send(new ModFileRequestMsg { Mod = nextMod, File = nextFile });
-                                    else
-                                        allFilesDone = true;
+                                    Assert(entry.Channel == PeerExt.FileTransferChannel,
+                                        "ModFileEndMsg must travel on FileTransferChannel, got " + entry.Channel);
+                                    fileDone = dl.OnEnd(end.Mod, end.File, end.TransferId, end.Ok, end.Encoding, end.TotalChunks);
+                                }
+                                if (fileDone)
+                                {
+                                    while (dl.TryNext(out ushort nextMod, out ushort nextFile, out ushort nextTid))
+                                        c1.Send(new ModFileRequestMsg { Mod = nextMod, File = nextFile, TransferId = nextTid });
                                 }
                             }
                             Thread.Sleep(2);
                         }
 
-                        Assert(allFilesDone, "Expected all mod files to finish downloading over UDP");
+                        Assert(dl.IsComplete, "Expected all mod files to finish downloading over UDP");
+                        Assert(chunkChannels.Count > 1, "Expected direct UDP mod chunks to stripe across multiple lanes, got " + chunkChannels.Count);
+                        Assert(dl.WireBytesReceived < dl.TotalBytes,
+                            "Expected adaptive Deflate compression on synthetic DLLs, got wire=" + dl.WireBytesReceived + " total=" + dl.TotalBytes);
                         List<string> installedNames = dl.Commit("dedicated-smoke");
                         Assert(installedNames.Count == 2, "Expected 2 installed mod folders, got " + installedNames.Count);
                     }
@@ -620,6 +635,52 @@ internal static partial class Program
                     Assert(cLegacy.LastRejectReason == RejectReason.ModVersionMismatch,
                         "Expected ModVersionMismatch for legacy client, got " + cLegacy.LastRejectReason);
                 }
+
+                // 6. ServerModSharing pipeline cancel/retry quota preservation, duplicate TransferId & queue limit, and raw-byte tick cap.
+                string capRoot = Directory.CreateDirectory(Path.Combine(tempRoot, "modshare-cap")).FullName;
+                string capModDir = Directory.CreateDirectory(Path.Combine(capRoot, "CapMod")).FullName;
+                byte[] hugeCompressible = new byte[5 * 1024 * 1024]; // 5 MB highly compressible -> exceeds 2 MB/tick raw budget
+                for (int i = 0; i < hugeCompressible.Length; i++) hugeCompressible[i] = (byte)(i & 0x07);
+                File.WriteAllBytes(Path.Combine(capModDir, "CapMod.dll"), BuildSyntheticBepInPluginDll("com.test.capmod", "CapMod", "1.0.0", 2048));
+                File.WriteAllBytes(Path.Combine(capModDir, "huge.bin"), hugeCompressible);
+
+                var capCfg = new ServerConfig { WorldId = "cap-test", ShareMods = true, ClientModsDirectory = capRoot };
+                var capWire = new ModApiSmokeTransport();
+                using var capHost = new WorldServerHost(Path.Combine(tempRoot, "cap-world"), capWire, capCfg);
+                var capSessions = (IDictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+                    .GetField("_sessionsById", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(capHost);
+                capHost.OnPeerConnected(10u, "127.0.0.1:9999");
+                var capSess = capSessions[10u];
+                capSess.Stage = PeerJoinStage.CheckingMods;
+                capSess.OfferedModCatalog = capHost.ModSharing.GetCatalogSnapshot(1000L);
+                Assert(capSess.OfferedModCatalog.Items.Length == 1 && capSess.OfferedModCatalog.Items[0].Entry.Files.Length == 2,
+                    "Expected CapMod catalog with 2 files");
+                ushort hugeIdx = (ushort)Array.FindIndex(capSess.OfferedModCatalog.Items[0].Entry.Files, f => f.Path == "huge.bin");
+
+                // Enqueue 1 active + 1 queued huge file, then cancel before queued starts -> queued bytes must not leak quota!
+                capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 1 }, capWire, 1000L);
+                capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 2 }, capWire, 1000L);
+                // Duplicate TransferId must be refused immediately.
+                int sentBeforeDup = capWire.Sent.Count;
+                capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 2 }, capWire, 1000L);
+                Assert(capWire.Sent.Skip(sentBeforeDup).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 2 && !e.Ok),
+                    "Duplicate TransferId must be refused");
+                // One PumpUploads tick must honor MaxRawBytesPerTick and NOT finish the entire 5 MB file in one tick.
+                int sentBeforeTick = capWire.Sent.Count;
+                capHost.ModSharing.PumpUploads(capSessions, capWire, 1050L);
+                Assert(!capWire.Sent.Skip(sentBeforeTick).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 1 && e.Ok),
+                    "5 MB compressible file must span multiple ticks under MaxRawBytesPerTick");
+                // Cancel before transfer 2 ever opens: quota should reflect only transfer 1, allowing retry of transfer 3!
+                capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = ServerModSharing.CancelIndex, File = ServerModSharing.CancelIndex, TransferId = 0 }, capWire, 1100L);
+                Assert(capSess.ModSyncFileRequests == 1 && capSess.ModSyncBytesSent == hugeCompressible.Length,
+                    "Cancelled unstarted queued request must not leak quota (reqs=" + capSess.ModSyncFileRequests + ", bytes=" + capSess.ModSyncBytesSent + ")");
+                int sentBeforeRetry = capWire.Sent.Count;
+                capHost.ModSharing.OnFileRequest(capSess, new ModFileRequestMsg { Mod = 0, File = hugeIdx, TransferId = 3 }, capWire, 1150L);
+                Assert(!capWire.Sent.Skip(sentBeforeRetry).Any(p => p.Message is ModFileEndMsg e && e.TransferId == 3 && !e.Ok),
+                    "Retry after cancel must succeed within session quota");
+                for (int t = 0; t < 20; t++) capHost.ModSharing.PumpUploads(capSessions, capWire, 1200L + t * 50L);
+                Assert(capWire.Sent.Any(p => p.Message is ModFileEndMsg e && e.TransferId == 3 && e.Ok),
+                    "Retried 5 MB file must complete across multiple ticks");
             }
         }
     }

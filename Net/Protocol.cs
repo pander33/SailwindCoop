@@ -96,7 +96,8 @@ namespace SailwindCoop.Net
         // Crest wave weights allow native values above 1.0.
         // 162: Authenticated HelloExt includes the saved item prefab inventory. Mode-zero probe unchanged.
         // 163: AnchorState carries the scoped vessel transfer and native winch resistance; DeckFenceState carries the current writer transfer.
-        public const int Version = 163; // Dedicated / EmbeddedHost.
+        // 164: Accelerated mod file transfers: TransferId correlation, adaptive FramedDeflate compression, TotalChunks end marker, multi-file pipelining, and 4-lane ReliableUnordered striping.
+        public const int Version = 164; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

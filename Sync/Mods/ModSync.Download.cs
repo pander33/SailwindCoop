@@ -20,8 +20,10 @@ namespace SailwindCoop.Sync
         private ModDownload _download;
         private string _activeStagingDir;
         private float _lastDataTime;
+        private float _downloadStartedAt;
         private bool _leaveAfterInstall;
-        private bool _drainingStale;
+        private ushort _nextTransferId = 1;
+        private readonly HashSet<ushort> _retiredTransferIds = new HashSet<ushort>();
 
         // One-shot session filter state (Full edition only).
         private ModSessionFilter.FilterPlan _cachedSessionFilterPlan;
@@ -240,10 +242,12 @@ namespace SailwindCoop.Sync
             try
             {
                 _activeStagingDir = Path.Combine(StagingRoot, Guid.NewGuid().ToString("N"));
-                _download = new ModDownload(_activeStagingDir, PluginsRoot, _cachedPlans);
+                _download = new ModDownload(_activeStagingDir, PluginsRoot, _cachedPlans, _nextTransferId,
+                    ModLimits.MaxPipelineFiles, _retiredTransferIds);
+                _downloadStartedAt = Time.realtimeSinceStartup;
                 _phase = Phase.Downloading;
                 _message = "";
-                RequestNext();
+                PumpPipelineOrFinish();
             }
             catch (Exception e)
             {
@@ -254,37 +258,48 @@ namespace SailwindCoop.Sync
 
         public void OnFileChunk(ModFileChunkMsg msg)
         {
-            if (_phase != Phase.Downloading || _download == null) return;
+            if (_phase != Phase.Downloading || _download == null || msg == null) return;
             try
             {
-                if (_download.TryOnChunk(msg.Mod, msg.File, msg.Index, msg.Data, _drainingStale))
+                if (_download.TryOnChunk(msg.Mod, msg.File, msg.TransferId, msg.Encoding, msg.Index, msg.Data, _retiredTransferIds, out bool completed))
+                {
                     _lastDataTime = Time.realtimeSinceStartup;
+                    if (completed) PumpPipelineOrFinish();
+                }
             }
             catch (Exception e) { Fail(e.Message); }
         }
 
         public void OnFileEnd(ModFileEndMsg msg)
         {
-            if (_phase != Phase.Downloading || _download == null) return;
+            if (_phase != Phase.Downloading || _download == null || msg == null) return;
             try
             {
-                if (_download.TryOnEnd(msg.Mod, msg.File, msg.Ok, _drainingStale))
+                if (_download.TryOnEnd(msg.Mod, msg.File, msg.TransferId, msg.Ok, msg.Encoding, msg.TotalChunks, _retiredTransferIds, out bool completed))
                 {
-                    _drainingStale = false;
-                    RequestNext();
+                    _lastDataTime = Time.realtimeSinceStartup;
+                    if (completed) PumpPipelineOrFinish();
                 }
             }
             catch (Exception e) { Fail(e.Message); }
         }
 
-        private void RequestNext()
+        private void PumpPipelineOrFinish()
         {
             _lastDataTime = Time.realtimeSinceStartup;
-            if (_download.TryNext(out ushort mod, out ushort file))
+            while (_download.TryNext(out ushort mod, out ushort file, out ushort transferId))
             {
-                SendFileRequest(new ModFileRequestMsg { Mod = mod, File = file });
-                return;
+                _nextTransferId = _download.NextTransferId;
+                SendFileRequest(new ModFileRequestMsg { Mod = mod, File = file, TransferId = transferId });
             }
+            if (!_download.IsComplete)
+                return;
+
+            float elapsedSec = Math.Max(0.01f, Time.realtimeSinceStartup - _downloadStartedAt);
+            long totalBytes = _download.TotalBytes;
+            long wireBytes = _download.WireBytesReceived;
+            long reusedBytes = _download.ReusedBytes;
+            int reusedFiles = _download.ReusedFileCount;
 
             // In combo mode, inspect staged incoming DLLs before Commit() so any incoming hard dependency
             // on a suppressed extra mod is caught before arming the session filter.
@@ -311,6 +326,9 @@ namespace SailwindCoop.Sync
                     Plugin.Logger.LogWarning("[Mods] " + msg);
                 });
             DropDownload();
+            Plugin.Logger.LogInfo("[Mods] role=Client transfer complete in " + elapsedSec.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) +
+                "s: downloaded=" + Megabytes(totalBytes) + " MB (wire=" + Megabytes(wireBytes) + " MB), reused=" +
+                Megabytes(reusedBytes) + " MB (" + reusedFiles + " file(s))");
             _phase = Phase.RestartRequired;
             var allNames = new List<string>(installed.Count + deferred.Count);
             allNames.AddRange(installed);
@@ -374,6 +392,11 @@ namespace SailwindCoop.Sync
         {
             bool wasDownloading = _download != null;
             bool partialCommit = _download != null && _download.AnyCommitted;
+            if (_download != null)
+            {
+                _nextTransferId = _download.NextTransferId;
+                _download.CollectRequestedTransferIds(_retiredTransferIds);
+            }
             string prefix = partialCommit
                 ? "Mod download failed after partial install (restart Sailwind before rejoining): "
                 : "Mod download failed, nothing was installed: ";
@@ -392,20 +415,20 @@ namespace SailwindCoop.Sync
                 _leaveAfterInstall = true;
                 return;
             }
-            // Stop the host's stream so a retry does not meet chunks of the abandoned file.
+            // Stop the host's stream so a retry does not meet chunks of the abandoned transfer.
             if (wasDownloading)
             {
-                _drainingStale = true;
-                try { SendFileRequest(new ModFileRequestMsg { Mod = CancelIndex, File = CancelIndex }); }
+                try { SendFileRequest(new ModFileRequestMsg { Mod = CancelIndex, File = CancelIndex, TransferId = 0 }); }
                 catch { }
             }
         }
 
         private void DropDownload(bool clearStale = true)
         {
-            if (clearStale) _drainingStale = false;
+            if (clearStale) _retiredTransferIds.Clear();
             if (_download != null)
             {
+                _nextTransferId = _download.NextTransferId;
                 _download.Dispose();
                 _download = null;
             }
@@ -685,10 +708,27 @@ namespace SailwindCoop.Sync
 
         private bool DownloadProgress(out string text)
         {
-            text = _download == null ? null
-                : "Downloading mods from the host: " + Megabytes(_download.ReceivedBytes) + " of " +
-                  Megabytes(_download.TotalBytes) + " MB";
-            return text != null;
+            if (_download == null)
+            {
+                text = null;
+                return false;
+            }
+
+            string speed = "";
+            float elapsed = Time.realtimeSinceStartup - _downloadStartedAt;
+            if (elapsed >= 0.25f && _download.ReceivedBytes > 0)
+            {
+                double mbPerSec = (_download.ReceivedBytes / (1024.0 * 1024.0)) / elapsed;
+                speed = " (" + mbPerSec.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB/s)";
+            }
+
+            string reused = _download.ReusedBytes > 0
+                ? ", " + Megabytes(_download.ReusedBytes) + " MB reused locally"
+                : "";
+
+            text = "Downloading mods from the host: " + Megabytes(_download.ReceivedBytes) + " of " +
+                   Megabytes(_download.TotalBytes) + " MB" + speed + reused;
+            return true;
         }
     }
 }

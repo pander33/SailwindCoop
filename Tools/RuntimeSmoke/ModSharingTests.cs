@@ -857,7 +857,7 @@ internal static class ModSharingTests
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             var wanted = mods.Select((m, i) => new KeyValuePair<int, ModEntry>(i, m)).ToList();
 
-            foreach (string fault in new[] { "flip", "swap", "short", "refused", "wrong-file", "extra" })
+            foreach (string fault in new[] { "flip", "dup", "short", "refused", "wrong-file", "extra" })
             {
                 using (var download = new ModDownload(staging, client, wanted))
                 {
@@ -913,7 +913,7 @@ internal static class ModSharingTests
             Assert(ModPathRules.Validate(mods[0]) == null, "comparison-only entry must still validate");
         }));
 
-        test("mod download detects single-file target collisions and drains stale chunks on retry", () => WithDirs((host, client, staging) => {
+        test("mod download detects single-file target collisions and isolates stale retries by TransferId", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             ModEntry lone = mods[0];
             var duplicateSingle = new ModEntry { Folder = "", Complete = true, Plugins = lone.Plugins,
@@ -921,56 +921,221 @@ internal static class ModSharingTests
             using (var download = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, lone), new KeyValuePair<int, ModEntry>(1, duplicateSingle) }))
             {
                 byte[] bytes = File.ReadAllBytes(Path.Combine(host, "Lone.dll"));
-                Assert(download.TryNext(out ushort m0, out ushort f0) && m0 == 0 && f0 == 0, "first single file");
-                download.OnChunk(m0, f0, 0, bytes);
-                download.OnEnd(m0, f0, true);
-                Assert(download.TryNext(out ushort m1, out ushort f1) && m1 == 1 && f1 == 0, "second single file");
-                download.OnChunk(m1, f1, 0, bytes);
-                download.OnEnd(m1, f1, true);
-                Assert(!download.TryNext(out _, out _), "finished");
+                Assert(download.TryNext(out ushort m0, out ushort f0, out ushort t0) && m0 == 0 && f0 == 0, "first single file");
+                Assert(download.TryNext(out ushort m1, out ushort f1, out ushort t1) && m1 == 1 && f1 == 0 && t1 != t0, "second pipelined single file");
+                Assert(!download.TryNext(out _, out _, out _), "pipeline exhausted");
+                Assert(!download.OnChunk(m0, f0, t0, ModFileEncoding.Raw, 0, bytes), "file 0 chunk");
+                Assert(download.OnEnd(m0, f0, t0, true, ModFileEncoding.Raw, 1), "file 0 end");
+                Assert(!download.OnChunk(m1, f1, t1, ModFileEncoding.Raw, 0, bytes), "file 1 chunk");
+                Assert(download.OnEnd(m1, f1, t1, true, ModFileEncoding.Raw, 1), "file 1 end");
+                Assert(download.IsComplete, "finished");
                 ExpectFailure(() => download.Commit("host"));
             }
             Assert(Directory.GetFileSystemEntries(client).Length == 0, "colliding single-file mods installed something");
 
-            // Retry resilience: stale chunks/ends from a cancelled download are ignored cleanly.
+            // Retry resilience: retired TransferIds from a cancelled attempt are ignored cleanly,
+            // while unrequested TransferIds fail immediately; out-of-order chunks + early End succeed.
             ModEntry sea = mods[1];
-            using (var download = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(1, sea) }))
+            var retired = new HashSet<ushort>();
+            ushort nextTid;
+            using (var first = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(1, sea) }, startTransferId: 10))
             {
-                Assert(download.TryNext(out ushort mod, out ushort file) && mod == 1 && file == 0, "sea file 0");
-                Assert(!download.TryOnChunk(99, 0, 0, new byte[] { 1 }, ignoreStale: true), "wrong mod chunk not ignored");
-                Assert(!download.TryOnChunk(mod, 2, 0, new byte[] { 1 }, ignoreStale: true), "wrong file chunk not ignored");
-                Assert(!download.TryOnChunk(mod, file, 2, new byte[] { 1 }, ignoreStale: true), "stale tail chunk not ignored");
-                Assert(!download.TryOnEnd(mod, file, true, ignoreStale: true), "stale end before any bytes not ignored");
-                Assert(!download.TryOnEnd(mod, file, false, ignoreStale: true), "first stale Ok=false before any bytes not ignored");
-                Assert(!download.TryOnEnd(99, 0, false, ignoreStale: true), "wrong mod end not ignored");
-                // A second Ok=false on the same file with zero bytes received fails immediately (genuine refusal).
-                ExpectFailure(() => download.TryOnEnd(mod, file, false, ignoreStale: true));
+                while (first.TryNext(out _, out _, out _)) { }
+                first.CollectRequestedTransferIds(retired);
+                nextTid = first.NextTransferId;
+            }
+            Assert(retired.Count == 3 && retired.Contains(10) && nextTid == 13, "retired transfer ids");
 
-                // Simulate stale chunk 0 followed by fresh retry chunk 0 on multi-chunk file 1.
-                byte[] f0Bytes = File.ReadAllBytes(Path.Combine(host, "SeaLife", "SeaLife.dll"));
-                Assert(download.TryOnChunk(mod, file, 0, f0Bytes, ignoreStale: true), "fresh file 0 chunk 0");
-                Assert(download.TryOnEnd(mod, file, true, ignoreStale: true), "fresh file 0 end");
+            using (var download = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(1, sea) }, startTransferId: nextTid))
+            {
+                var reqs = new List<Tuple<ushort, ushort, ushort>>();
+                while (download.TryNext(out ushort m, out ushort f, out ushort t))
+                    reqs.Add(Tuple.Create(m, f, t));
+                Assert(reqs.Count == 3, "all 3 SeaLife files pipelined");
 
-                // Once the first file finishes and ignoreStale is cleared, foreign or unexpected markers fail strictly.
-                Assert(download.TryNext(out mod, out file) && mod == 1 && file == 1, "sea file 1");
-                ExpectFailure(() => download.TryOnChunk(99, 0, 0, new byte[] { 1 }, ignoreStale: false));
-                ExpectFailure(() => download.TryOnEnd(mod, file, false, ignoreStale: false));
-                using (var upload = new ModUpload(Path.Combine(host, "SeaLife", "data", "assets"), sea.Files[1], mod, file))
+                // Retired packets from the cancelled attempt (TransferId 10..12) are silently ignored.
+                Assert(!download.TryOnChunk(1, 0, 10, ModFileEncoding.Raw, 0, new byte[] { 1 }, retired, out _), "stale retired chunk");
+                Assert(!download.TryOnEnd(1, 0, 10, false, ModFileEncoding.Raw, 0, retired, out _), "stale retired refused end");
+                Assert(!download.TryOnEnd(1, 1, 11, true, ModFileEncoding.Raw, 3, retired, out _), "stale retired ok end");
+
+                // Foreign unrequested TransferId must fail immediately.
+                ExpectFailure(() => download.TryOnChunk(1, 0, 999, ModFileEncoding.Raw, 0, new byte[] { 1 }, retired, out _));
+                ExpectFailure(() => download.TryOnEnd(1, 0, 999, false, ModFileEncoding.Raw, 0, retired, out _));
+
+                // Deliver file 1 chunks out-of-order with End arriving BEFORE chunk 0!
+                var r1 = reqs[1];
+                using (var upload = new ModUpload(Path.Combine(host, "SeaLife", "data", "assets"), sea.Files[1], r1.Item1, r1.Item2, r1.Item3))
                 {
                     var chunks = new List<byte[]>();
                     while (!upload.Done) chunks.Add(upload.NextChunk(out _));
-                    Assert(download.TryOnChunk(mod, file, 0, chunks[0], ignoreStale: true), "stale chunk 0 accepted");
-                    Assert(download.TryOnChunk(mod, file, 0, chunks[0], ignoreStale: true), "fresh retry chunk 0 restarted file");
-                    for (int i = 1; i < chunks.Count; i++)
-                        Assert(download.TryOnChunk(mod, file, i, chunks[i], ignoreStale: true), "fresh chunk " + i);
-                    Assert(download.TryOnEnd(mod, file, true, ignoreStale: true), "fresh file 1 end");
+                    Assert(chunks.Count >= 3, "multi-chunk asset");
+                    Assert(download.TryOnChunk(r1.Item1, r1.Item2, r1.Item3, upload.Encoding, 2, chunks[2], retired, out bool done2) && !done2, "chunk 2 buffered");
+                    Assert(download.TryOnEnd(r1.Item1, r1.Item2, r1.Item3, true, upload.Encoding, chunks.Count, retired, out bool doneEnd) && !doneEnd, "early end waits for missing chunks");
+                    Assert(download.TryOnChunk(r1.Item1, r1.Item2, r1.Item3, upload.Encoding, 1, chunks[1], retired, out bool done1) && !done1, "chunk 1 buffered");
+                    Assert(download.TryOnChunk(r1.Item1, r1.Item2, r1.Item3, upload.Encoding, 0, chunks[0], retired, out bool done0) && done0, "chunk 0 completes out-of-order file");
                 }
-                Assert(download.TryNext(out mod, out file) && mod == 1 && file == 2, "sea file 2 (empty)");
-                Assert(download.TryOnEnd(mod, file, true, ignoreStale: true), "empty file end");
-                Assert(!download.TryNext(out _, out _), "all sea files done");
-                Assert(download.ReceivedBytes == download.TotalBytes, "byte count after restart");
+
+                // Deliver file 0 and empty file 2.
+                var r0 = reqs[0];
+                using (var upload0 = new ModUpload(Path.Combine(host, "SeaLife", "SeaLife.dll"), sea.Files[0], r0.Item1, r0.Item2, r0.Item3))
+                {
+                    while (!upload0.Done)
+                    {
+                        byte[] d = upload0.NextChunk(out int idx);
+                        download.TryOnChunk(r0.Item1, r0.Item2, r0.Item3, upload0.Encoding, idx, d, retired, out _);
+                    }
+                    Assert(download.TryOnEnd(r0.Item1, r0.Item2, r0.Item3, true, upload0.Encoding, upload0.ChunksSent, retired, out bool done0) && done0, "file 0 end");
+                }
+                var r2 = reqs[2];
+                Assert(download.TryOnEnd(r2.Item1, r2.Item2, r2.Item3, true, ModFileEncoding.Raw, 0, retired, out bool doneEmpty) && doneEmpty, "empty file end");
+
+                Assert(download.IsComplete, "all sea files done");
+                Assert(download.ReceivedBytes == download.TotalBytes, "byte count after out-of-order completion");
                 List<string> installed = download.Commit("host");
-                Assert(installed.SequenceEqual(new[] { "SeaLife" }), "commit after stale drain");
+                Assert(installed.SequenceEqual(new[] { "SeaLife" }), "commit after stale isolation");
+            }
+        }));
+
+        test("mod transfer compresses compressible files, falls back to raw, rejects corrupt frames, and reuses unchanged local files on update", () => WithDirs((host, client, staging) => {
+            string hostDir = Directory.CreateDirectory(Path.Combine(host, "BigMod")).FullName;
+            // 1) Multi-block mixed file (> 256 KB): compressible first block + incompressible second block + compressible tail.
+            byte[] mixed = new byte[ModLimits.FrameBlockBytes * 2 + 12345];
+            for (int i = 0; i < ModLimits.FrameBlockBytes; i++) mixed[i] = (byte)((i / 17) & 0x0F);
+            byte[] randBlock = Bytes(ModLimits.FrameBlockBytes, 777);
+            Buffer.BlockCopy(randBlock, 0, mixed, ModLimits.FrameBlockBytes, randBlock.Length);
+            for (int i = ModLimits.FrameBlockBytes * 2; i < mixed.Length; i++) mixed[i] = (byte)'A';
+            File.WriteAllBytes(Path.Combine(hostDir, "BigMod.dll"), mixed);
+
+            // 2) Incompressible PNG (skipped by extension -> Raw) and >256 KB random binary (probe fallback -> Raw + direct stream tail).
+            byte[] png = Bytes(40000, 123);
+            byte[] randomBin = Bytes(ModLimits.FrameBlockBytes + 40000, 456);
+            File.WriteAllBytes(Path.Combine(hostDir, "icon.png"), png);
+            File.WriteAllBytes(Path.Combine(hostDir, "packed.bundle"), randomBin);
+
+            var hostPlugins = new[]
+            {
+                new LoadedPlugin { Guid = "com.test.bigmod", Name = "BigMod", Version = "2.0", Location = Path.Combine(hostDir, "BigMod.dll") },
+            };
+            List<ModEntry> hostMods = ModCatalog.Build(host, hostPlugins, Array.Empty<string>(), null);
+            Assert(hostMods.Count == 1 && hostMods[0].Files.Length == 3, "expected 3 files");
+
+            // Check per-file encoding decisions directly.
+            ModEntry entry = hostMods[0];
+            using (var uDll = new ModUpload(Path.Combine(hostDir, "BigMod.dll"), entry.Files.Single(f => f.Path == "BigMod.dll"), 0, 0, 1))
+                Assert(uDll.Encoding == ModFileEncoding.FramedDeflate, "mixed compressible DLL must use FramedDeflate");
+            using (var uPng = new ModUpload(Path.Combine(hostDir, "icon.png"), entry.Files.Single(f => f.Path == "icon.png"), 0, 1, 2))
+                Assert(uPng.Encoding == ModFileEncoding.Raw, "PNG must stay Raw");
+            using (var uBin = new ModUpload(Path.Combine(hostDir, "packed.bundle"), entry.Files.Single(f => f.Path == "packed.bundle"), 0, 2, 3))
+                Assert(uBin.Encoding == ModFileEncoding.Raw, "incompressible >256 KB bundle must auto-fallback to Raw");
+
+            // Fresh download verifies wire savings and exact byte fidelity (including >256 KB Raw fallback).
+            using (var dl = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, entry) }))
+            {
+                Transfer(dl, host, hostMods, null);
+                Assert(dl.WireBytesReceived < dl.TotalBytes * 80 / 100,
+                    "expected significant compression savings, got wire=" + dl.WireBytesReceived + " raw=" + dl.TotalBytes);
+                Assert(dl.ReceivedBytes == dl.TotalBytes && dl.ReusedBytes == 0, "fresh download totals");
+                dl.Commit("host");
+            }
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "BigMod.dll")).SequenceEqual(mixed), "mixed DLL round-trip mismatch");
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "icon.png")).SequenceEqual(png), "PNG round-trip mismatch");
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "packed.bundle")).SequenceEqual(randomBin), "bundle round-trip mismatch");
+
+            // Update where only BigMod.dll changed while icon.png and packed.bundle are unchanged -> reuse them locally!
+            byte[] dllV2 = new byte[mixed.Length];
+            Buffer.BlockCopy(mixed, 0, dllV2, 0, mixed.Length);
+            dllV2[0] ^= 0x55;
+            File.WriteAllBytes(Path.Combine(hostDir, "BigMod.dll"), dllV2);
+            hostPlugins[0].Version = "2.1";
+            List<ModEntry> hostModsV2 = ModCatalog.Build(host, hostPlugins, Array.Empty<string>(), null);
+            var localPlugins = new List<LoadedPlugin>
+            {
+                new LoadedPlugin { Guid = "com.test.bigmod", Name = "BigMod", Version = "2.0", Location = Path.Combine(client, "BigMod", "BigMod.dll") },
+            };
+            ModDiff diff = ModCatalog.Compare(hostModsV2, client, localPlugins).Single();
+            Assert(diff.Kind == ModDiffKind.Different, "expected Different");
+            Assert(ModUpdateResolver.TryResolveUpdateTarget(diff, client, localPlugins, Array.Empty<string>(), out ModDownloadPlan updatePlan, out string err), "resolve update: " + err);
+
+            using (var dl = new ModDownload(staging, client, new[] { updatePlan }))
+            {
+                Assert(dl.ReusedFileCount == 2 && dl.ReusedBytes == png.Length + randomBin.Length,
+                    "expected 2 unchanged assets reused locally, got count=" + dl.ReusedFileCount + " bytes=" + dl.ReusedBytes);
+                Assert(dl.TotalBytes == dllV2.Length, "only updated DLL should remain to download");
+                Transfer(dl, host, hostModsV2, null);
+                Assert(dl.ReceivedBytes == dllV2.Length, "only updated DLL downloaded over wire");
+                dl.Commit("host");
+            }
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "BigMod.dll")).SequenceEqual(dllV2), "updated DLL bytes");
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "icon.png")).SequenceEqual(png), "reused PNG bytes");
+            Assert(File.ReadAllBytes(Path.Combine(client, "BigMod", "packed.bundle")).SequenceEqual(randomBin), "reused bundle bytes");
+
+            // 100% locally reused update (every file already matches on disk) needs 0 network requests.
+            using (var dl = new ModDownload(staging, client, new[] { updatePlan }))
+            {
+                Assert(dl.ReusedFileCount == 3 && dl.TotalBytes == 0 && dl.IsComplete, "100% local reuse must complete immediately");
+                Assert(!dl.TryNext(out _, out _, out _), "no network requests needed when fully reused");
+            }
+
+            // Deflate over-expansion (real DeflateStream hitting _eofProbe), under-expansion, and truncated frame checks.
+            byte[] BuildFramed(byte[] rawPayload, int claimedRawLen)
+            {
+                using var ms = new MemoryStream();
+                using (var ds = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                    ds.Write(rawPayload, 0, rawPayload.Length);
+                byte[] comp = ms.ToArray();
+                byte[] frame = new byte[8 + comp.Length];
+                BitConverter.GetBytes(comp.Length).CopyTo(frame, 0);
+                BitConverter.GetBytes(claimedRawLen).CopyTo(frame, 4);
+                Buffer.BlockCopy(comp, 0, frame, 8, comp.Length);
+                return frame;
+            }
+            using (var dl = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, hostModsV2[0]) }))
+            {
+                Assert(dl.TryNext(out ushort mod, out ushort file, out ushort tid), "over-expand target");
+                // Valid Deflate stream producing 600 bytes while frame claims 500 -> rejected by _eofProbe!
+                byte[] overExpand = BuildFramed(new byte[600], 500);
+                ExpectFailure(() => dl.OnChunk(mod, file, tid, ModFileEncoding.FramedDeflate, 0, overExpand));
+            }
+            using (var dl = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, hostModsV2[0]) }))
+            {
+                Assert(dl.TryNext(out ushort mod, out ushort file, out ushort tid), "under-expand target");
+                // Valid Deflate stream producing 400 bytes while frame claims 500 -> rejected!
+                byte[] underExpand = BuildFramed(new byte[400], 500);
+                ExpectFailure(() => dl.OnChunk(mod, file, tid, ModFileEncoding.FramedDeflate, 0, underExpand));
+            }
+            using (var dl = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, hostModsV2[0]) }))
+            {
+                Assert(dl.TryNext(out ushort mod, out ushort file, out ushort tid), "header limit target");
+                byte[] badFrame = new byte[12];
+                badFrame[0] = 4; badFrame[4] = 0xFF; badFrame[5] = 0xFF; badFrame[6] = 0xFF; badFrame[7] = 0x01;
+                ExpectFailure(() => dl.OnChunk(mod, file, tid, ModFileEncoding.FramedDeflate, 0, badFrame));
+            }
+
+            // Empty file with TotalChunks > 0 fails fast, and TransferId wraparound (65535 -> 1) skips 0 and retired IDs.
+            var emptyEntry = new ModEntry
+            {
+                Folder = "EmptyOnly",
+                Complete = true,
+                Plugins = new[] { new ModPlugin { Guid = "com.test.empty", Name = "Empty", Version = "1.0" } },
+                Files = new[]
+                {
+                    new ModListFile { Path = "Empty.dll", Size = 0, Hash = System.Security.Cryptography.SHA256.Create().ComputeHash(Array.Empty<byte>()) },
+                    new ModListFile { Path = "Second.bin", Size = 0, Hash = System.Security.Cryptography.SHA256.Create().ComputeHash(Array.Empty<byte>()) },
+                    new ModListFile { Path = "Third.bin", Size = 0, Hash = System.Security.Cryptography.SHA256.Create().ComputeHash(Array.Empty<byte>()) },
+                },
+            };
+            var wrapRetired = new HashSet<ushort> { 1 };
+            using (var dl = new ModDownload(staging, client, new[] { new KeyValuePair<int, ModEntry>(0, emptyEntry) },
+                startTransferId: ushort.MaxValue, retiredTransferIds: wrapRetired))
+            {
+                Assert(dl.TryNext(out ushort m0, out ushort f0, out ushort t0) && t0 == ushort.MaxValue, "first wrap tid=65535");
+                Assert(dl.TryNext(out ushort m1, out ushort f1, out ushort t1) && t1 == 2, "wrapped tid must skip 0 and retired 1 -> 2, got " + t1);
+                Assert(dl.TryNext(out ushort m2, out ushort f2, out ushort t2) && t2 == 3, "next tid=3");
+                ExpectFailure(() => dl.OnEnd(m0, f0, t0, true, ModFileEncoding.Raw, 1));
+                Assert(dl.OnEnd(m0, f0, t0, true, ModFileEncoding.Raw, 0), "empty file 0 ok");
+                Assert(dl.OnEnd(m1, f1, t1, true, ModFileEncoding.Raw, 0), "empty file 1 ok");
+                Assert(dl.OnEnd(m2, f2, t2, true, ModFileEncoding.Raw, 0), "empty file 2 ok");
+                Assert(dl.IsComplete, "wrapped download completed");
             }
         }));
 
@@ -1276,30 +1441,41 @@ internal static class ModSharingTests
     private static void Transfer(ModDownload download, string host, List<ModEntry> mods, string fault)
     {
         bool injected = fault == null;
-        while (download.TryNext(out ushort mod, out ushort file))
+        while (!download.IsComplete)
         {
-            ModEntry entry = mods[mod];
-            string root = entry.Folder.Length > 0 ? Path.Combine(host, entry.Folder) : host;
-            if (!injected && fault == "refused") { download.OnEnd(mod, file, false); return; }
-            if (!injected && fault == "wrong-file") { download.OnChunk(mod, (ushort)(file + 1), 0, new byte[1]); return; }
-            using (var upload = new ModUpload(ModPathRules.Resolve(root, entry.Files[file].Path), entry.Files[file], mod, file))
+            var batch = new List<Tuple<ushort, ushort, ushort>>();
+            while (download.TryNext(out ushort mod, out ushort file, out ushort tid))
+                batch.Add(Tuple.Create(mod, file, tid));
+            if (batch.Count == 0) break;
+
+            foreach (var req in batch)
             {
-                var chunks = new List<byte[]>();
-                while (!upload.Done) chunks.Add(upload.NextChunk(out _));
-                if (!injected && chunks.Count > 0)
+                ushort mod = req.Item1, file = req.Item2, tid = req.Item3;
+                ModEntry entry = mods[mod];
+                string root = entry.Folder.Length > 0 ? Path.Combine(host, entry.Folder) : host;
+                if (!injected && fault == "refused") { download.OnEnd(mod, file, tid, false, ModFileEncoding.Raw, 0); return; }
+                if (!injected && fault == "wrong-file") { download.OnChunk(mod, (ushort)(file + 1), tid, ModFileEncoding.Raw, 0, new byte[1]); return; }
+                using (var upload = new ModUpload(ModPathRules.Resolve(root, entry.Files[file].Path), entry.Files[file], mod, file, tid))
                 {
-                    injected = true;
-                    if (fault == "flip") chunks[0][0] ^= 0xFF;
-                    else if (fault == "short") chunks.RemoveAt(chunks.Count - 1);
-                    else if (fault == "extra") chunks.Add(new byte[1]);
-                    else if (fault == "swap")
+                    var chunks = new List<byte[]>();
+                    while (!upload.Done) chunks.Add(upload.NextChunk(out _));
+                    int announcedTotal = chunks.Count;
+                    if (!injected && chunks.Count > 0)
                     {
-                        if (chunks.Count < 2) { injected = false; }
-                        else { download.OnChunk(mod, file, 1, chunks[1]); return; }
+                        injected = true;
+                        if (fault == "flip") chunks[0][0] ^= 0xFF;
+                        else if (fault == "short") { chunks.RemoveAt(chunks.Count - 1); announcedTotal = chunks.Count; }
+                        else if (fault == "extra") chunks.Add(new byte[1]);
+                        else if (fault == "dup")
+                        {
+                            download.OnChunk(mod, file, tid, upload.Encoding, 0, chunks[0]);
+                            download.OnChunk(mod, file, tid, upload.Encoding, 0, chunks[0]);
+                            return;
+                        }
                     }
+                    for (int i = 0; i < chunks.Count; i++) download.OnChunk(mod, file, tid, upload.Encoding, i, chunks[i]);
+                    download.OnEnd(mod, file, tid, true, upload.Encoding, announcedTotal);
                 }
-                for (int i = 0; i < chunks.Count; i++) download.OnChunk(mod, file, i, chunks[i]);
-                download.OnEnd(mod, file, true);
             }
         }
         if (!injected) throw new Exception("fault '" + fault + "' was never injected");

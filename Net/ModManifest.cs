@@ -22,7 +22,21 @@ namespace SailwindCoop.Net
         public const int ChunkSize = 16 * 1024;
         public const int HashBytes = 32;
         public const int MaxSettings = 192;
+#if !THUNDERSTORE
+        public const int MaxChunksPerFile = 20000;
+        public const int MaxPipelineFiles = 8;
+        public const int MaxReorderChunks = 512;
+        public const int FrameBlockBytes = 256 * 1024;
+#endif
     }
+
+#if !THUNDERSTORE
+    public enum ModFileEncoding : byte
+    {
+        Raw = 0,
+        FramedDeflate = 1,
+    }
+#endif
 
     // These are playable assets loaded relative to the owning DLL, not packaging decorations.
     internal static class ModPlayableAssets

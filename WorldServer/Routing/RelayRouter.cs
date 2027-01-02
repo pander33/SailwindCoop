@@ -425,11 +425,14 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal int GetReliableQueueCount(uint peerSessionId, byte channel)
+        internal bool IsRelaySession(uint peerSessionId) =>
+            !_disposed && _embeddedAdmission != null && _embeddedAdmission.IsRelaySeat(peerSessionId);
+
+        internal int GetReliableQueueCount(uint peerSessionId, byte channel, bool ordered = true)
         {
             if (_disposed || !_peersById.TryGetValue(peerSessionId, out NetPeer peer) || peer == null || peer.ConnectionState != ConnectionState.Connected)
                 return 0;
-            try { return peer.GetPacketsCountInReliableQueue(channel, true); }
+            try { return peer.GetPacketsCountInReliableQueue(channel, ordered); }
             catch { return 0; }
         }
 

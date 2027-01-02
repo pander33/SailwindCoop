@@ -39,8 +39,13 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     internal sealed partial class ServerModSharing : IDisposable
     {
-        public const int ChunksPerTick = 24;
-        public const int MaxReliableQueue = 48;
+        public const int ChunksPerTick = 64;
+        public const int MaxRawBytesPerTick = 2 * 1024 * 1024;
+        public const int MaxQueuedPacketsPerLane = 64;
+        public const int RelayChunksPerTick = 8;
+        public const int RelayMaxReliableQueue = 24;
+        public const int MaxFilesPerTick = 16;
+        public const int MaxQueuedRequests = 16;
         public const ushort CancelIndex = ushort.MaxValue;
         private const long MinRescanIntervalMs = 1500L;
 
@@ -49,13 +54,25 @@ namespace SailwindCoop.WorldServer
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
 
-        private sealed class ActiveStream
+        private sealed class QueuedFileRequest
         {
-            public uint SessionId;
-            public ModUpload File;
+            public string FilePath;
+            public ModListFile TargetFile;
+            public ushort Mod;
+            public ushort File;
+            public ushort TransferId;
         }
 
-        private readonly Dictionary<uint, ActiveStream> _uploads = new Dictionary<uint, ActiveStream>();
+        private sealed class SessionUploadState
+        {
+            public uint SessionId;
+            public ModUpload Active;
+            public readonly Queue<QueuedFileRequest> Queue = new Queue<QueuedFileRequest>();
+            public long QueuedBytes;
+            public int NextLane;
+        }
+
+        private readonly Dictionary<uint, SessionUploadState> _uploads = new Dictionary<uint, SessionUploadState>();
         private readonly List<uint> _finished = new List<uint>();
         private Func<bool> _explicitShareEnabledProvider;
         private long _lastScanCheckMs = -10000L;
@@ -100,10 +117,11 @@ namespace SailwindCoop.WorldServer
             if (session == null || msg == null || transport == null)
                 return;
 
-            DropSession(session.SessionId);
-
             if (msg.Mod == CancelIndex && msg.File == CancelIndex)
+            {
+                DropSession(session.SessionId);
                 return;
+            }
 
             try
             {
@@ -122,12 +140,30 @@ namespace SailwindCoop.WorldServer
                     throw new IndexOutOfRangeException("file index " + msg.File + " of mod " + msg.Mod);
 
                 var targetFile = entry.Files[msg.File];
+                _uploads.TryGetValue(session.SessionId, out SessionUploadState existing);
+                int pendingCount = existing != null ? existing.Queue.Count : 0;
+                long pendingBytes = existing != null ? existing.QueuedBytes : 0L;
+
                 int maxRequests = Math.Max(32, catalog.TotalFiles * 2 + 8);
                 long maxBytes = Math.Max(16L * 1024 * 1024, catalog.TotalBytes * 2L);
-                if (session.ModSyncFileRequests >= maxRequests ||
-                    session.ModSyncBytesSent + targetFile.Size > maxBytes)
+                if (session.ModSyncFileRequests + pendingCount >= maxRequests ||
+                    session.ModSyncBytesSent + pendingBytes + targetFile.Size > maxBytes)
                 {
                     throw new InvalidOperationException("mod download quota exceeded for this join session");
+                }
+
+                if (existing != null)
+                {
+                    if (existing.Queue.Count >= MaxQueuedRequests)
+                        throw new InvalidOperationException("too many queued mod file requests");
+                    if (msg.TransferId != 0)
+                    {
+                        if (existing.Active != null && existing.Active.TransferId == msg.TransferId)
+                            throw new InvalidOperationException("duplicate transfer id " + msg.TransferId);
+                        foreach (QueuedFileRequest q in existing.Queue)
+                            if (q.TransferId == msg.TransferId)
+                                throw new InvalidOperationException("duplicate transfer id " + msg.TransferId);
+                    }
                 }
 
                 string snapshotRoot = !string.IsNullOrWhiteSpace(item.SnapshotRoot)
@@ -152,15 +188,38 @@ namespace SailwindCoop.WorldServer
                 if (HasReparsePointBetween(snapshotRoot, filePath))
                     throw new IOException("mod file path traverses a symlink or reparse point");
 
-                var upload = new ModUpload(filePath, targetFile, msg.Mod, msg.File);
-                session.ModSyncFileRequests++;
-                session.ModSyncBytesSent += targetFile.Size;
-                session.ModCheckLastProgressMs = Math.Max(1L, nowMs);
-                _uploads[session.SessionId] = new ActiveStream
+                if (existing == null)
                 {
-                    SessionId = session.SessionId,
-                    File = upload,
-                };
+                    var upload = new ModUpload(filePath, targetFile, msg.Mod, msg.File, msg.TransferId);
+                    existing = new SessionUploadState
+                    {
+                        SessionId = session.SessionId,
+                        Active = upload,
+                    };
+                    _uploads[session.SessionId] = existing;
+                    session.ModSyncFileRequests++;
+                    session.ModSyncBytesSent += targetFile.Size;
+                }
+                else if (existing.Active == null && existing.Queue.Count == 0)
+                {
+                    existing.Active = new ModUpload(filePath, targetFile, msg.Mod, msg.File, msg.TransferId);
+                    session.ModSyncFileRequests++;
+                    session.ModSyncBytesSent += targetFile.Size;
+                }
+                else
+                {
+                    existing.Queue.Enqueue(new QueuedFileRequest
+                    {
+                        FilePath = filePath,
+                        TargetFile = targetFile,
+                        Mod = msg.Mod,
+                        File = msg.File,
+                        TransferId = msg.TransferId,
+                    });
+                    existing.QueuedBytes += targetFile.Size;
+                }
+
+                session.ModCheckLastProgressMs = Math.Max(1L, nowMs);
             }
             catch (Exception ex)
             {
@@ -170,7 +229,7 @@ namespace SailwindCoop.WorldServer
                     session.SessionId,
                     PeerExt.FileTransferChannel,
                     DeliveryMethod.ReliableOrdered,
-                    new ModFileEndMsg { Mod = msg.Mod, File = msg.File, Ok = false });
+                    new ModFileEndMsg { Mod = msg.Mod, File = msg.File, TransferId = msg.TransferId, Ok = false });
             }
         }
 
@@ -188,62 +247,103 @@ namespace SailwindCoop.WorldServer
             _finished.Clear();
             LiteNetLibWorldTransport liteNet = transport as LiteNetLibWorldTransport;
 
-            foreach (KeyValuePair<uint, ActiveStream> pair in _uploads)
+            foreach (KeyValuePair<uint, SessionUploadState> pair in _uploads)
             {
-                ActiveStream active = pair.Value;
-                ModUpload file = active.File;
-                try
+                SessionUploadState state = pair.Value;
+                if (!sessionsById.TryGetValue(pair.Key, out WorldClientSession sess) ||
+                    sess == null ||
+                    sess.Stage != PeerJoinStage.CheckingMods)
                 {
-                    if (!sessionsById.TryGetValue(pair.Key, out WorldClientSession sess) ||
-                        sess == null ||
-                        sess.Stage != PeerJoinStage.CheckingMods)
-                    {
-                        _finished.Add(pair.Key);
-                        continue;
-                    }
-
-                    for (int i = 0; i < ChunksPerTick && !file.Done; i++)
-                    {
-                        if (liteNet != null && liteNet.GetReliableQueueCount(pair.Key, PeerExt.FileTransferChannel) >= MaxReliableQueue)
-                            break;
-
-                        byte[] data = file.NextChunk(out int index);
-                        transport.SendToPeer(
-                            pair.Key,
-                            PeerExt.FileTransferChannel,
-                            DeliveryMethod.ReliableOrdered,
-                            new ModFileChunkMsg
-                            {
-                                Mod = file.Mod,
-                                File = file.File,
-                                Index = index,
-                                Data = data,
-                            });
-                        sess.ModCheckLastProgressMs = Math.Max(1L, nowMs);
-                    }
-
-                    if (!file.Done)
-                        continue;
-
-                    transport.SendToPeer(
-                        pair.Key,
-                        PeerExt.FileTransferChannel,
-                        DeliveryMethod.ReliableOrdered,
-                        new ModFileEndMsg
-                        {
-                            Mod = file.Mod,
-                            File = file.File,
-                            Ok = true,
-                        });
-                    sess.ModCheckLastProgressMs = Math.Max(1L, nowMs);
                     _finished.Add(pair.Key);
+                    continue;
                 }
-                catch (Exception ex)
+
+                bool isRelay = liteNet != null && liteNet.IsRelaySession(pair.Key);
+                int maxChunks = isRelay ? RelayChunksPerTick : ChunksPerTick;
+                int chunksSent = 0;
+                int rawBytesProcessed = 0;
+                int filesFinished = 0;
+                bool saturated = false;
+
+                while (chunksSent < maxChunks && rawBytesProcessed < MaxRawBytesPerTick && filesFinished < MaxFilesPerTick && !saturated)
                 {
-                    _log?.Invoke("Failed streaming mod=" + file.Mod + " file=" + file.File +
-                        " to peer=" + pair.Key + ": " + ex.Message);
+                    if (state.Active == null)
+                    {
+                        if (state.Queue.Count == 0)
+                        {
+                            _finished.Add(pair.Key);
+                            break;
+                        }
+                        QueuedFileRequest next = state.Queue.Dequeue();
+                        state.QueuedBytes = Math.Max(0L, state.QueuedBytes - next.TargetFile.Size);
+                        try
+                        {
+                            state.Active = new ModUpload(next.FilePath, next.TargetFile, next.Mod, next.File, next.TransferId);
+                            rawBytesProcessed += state.Active.RawBytesRead;
+                            sess.ModSyncFileRequests++;
+                            sess.ModSyncBytesSent += next.TargetFile.Size;
+                        }
+                        catch (Exception ex)
+                        {
+                            _log?.Invoke("Failed opening queued mod=" + next.Mod + " file=" + next.File +
+                                " for peer=" + pair.Key + ": " + ex.Message);
+                            SendRefusedEnd(transport, pair.Key, next.Mod, next.File, next.TransferId);
+                            FailQueuedRequests(transport, pair.Key, state);
+                            _finished.Add(pair.Key);
+                            break;
+                        }
+                    }
+
+                    ModUpload file = state.Active;
                     try
                     {
+                        while (chunksSent < maxChunks && rawBytesProcessed < MaxRawBytesPerTick && !file.Done)
+                        {
+                            byte lane;
+                            DeliveryMethod method;
+                            if (isRelay)
+                            {
+                                if (liteNet.GetReliableQueueCount(pair.Key, PeerExt.FileTransferChannel, ordered: true) >= RelayMaxReliableQueue)
+                                {
+                                    saturated = true;
+                                    break;
+                                }
+                                lane = PeerExt.FileTransferChannel;
+                                method = DeliveryMethod.ReliableOrdered;
+                            }
+                            else
+                            {
+                                if (!TryPickDirectLane(liteNet, pair.Key, ref state.NextLane, out lane))
+                                {
+                                    saturated = true;
+                                    break;
+                                }
+                                method = DeliveryMethod.ReliableUnordered;
+                            }
+
+                            int rawBefore = file.RawBytesRead;
+                            byte[] data = file.NextChunk(out int index);
+                            rawBytesProcessed += Math.Max(0, file.RawBytesRead - rawBefore);
+                            transport.SendToPeer(
+                                pair.Key,
+                                lane,
+                                method,
+                                new ModFileChunkMsg
+                                {
+                                    Mod = file.Mod,
+                                    File = file.File,
+                                    TransferId = file.TransferId,
+                                    Encoding = file.Encoding,
+                                    Index = index,
+                                    Data = data,
+                                });
+                            chunksSent++;
+                            sess.ModCheckLastProgressMs = Math.Max(1L, nowMs);
+                        }
+
+                        if (!file.Done)
+                            break;
+
                         transport.SendToPeer(
                             pair.Key,
                             PeerExt.FileTransferChannel,
@@ -252,11 +352,30 @@ namespace SailwindCoop.WorldServer
                             {
                                 Mod = file.Mod,
                                 File = file.File,
-                                Ok = false,
+                                TransferId = file.TransferId,
+                                Ok = true,
+                                Encoding = file.Encoding,
+                                TotalChunks = file.ChunksSent,
                             });
+                        sess.ModCheckLastProgressMs = Math.Max(1L, nowMs);
+                        try { file.Dispose(); } catch { }
+                        state.Active = null;
+                        filesFinished++;
+                        if (state.Queue.Count == 0)
+                        {
+                            _finished.Add(pair.Key);
+                            break;
+                        }
                     }
-                    catch { }
-                    _finished.Add(pair.Key);
+                    catch (Exception ex)
+                    {
+                        _log?.Invoke("Failed streaming mod=" + file.Mod + " file=" + file.File +
+                            " to peer=" + pair.Key + ": " + ex.Message);
+                        SendRefusedEnd(transport, pair.Key, file.Mod, file.File, file.TransferId);
+                        FailQueuedRequests(transport, pair.Key, state);
+                        _finished.Add(pair.Key);
+                        break;
+                    }
                 }
             }
 
@@ -264,50 +383,79 @@ namespace SailwindCoop.WorldServer
                 DropSession(_finished[i]);
         }
 
+        // Strict round-robin with per-lane backpressure keeps all 4 lanes full on healthy links
+        // while mathematically bounding cross-lane skew if one lane drops a packet and stalls.
+        private static bool TryPickDirectLane(LiteNetLibWorldTransport liteNet, uint sessionId, ref int nextLane, out byte lane)
+        {
+            const int count = PeerExt.ChannelCount;
+            int candidate = nextLane % count;
+            if (liteNet != null && liteNet.GetReliableQueueCount(sessionId, (byte)candidate, ordered: false) >= MaxQueuedPacketsPerLane)
+            {
+                lane = 0;
+                return false;
+            }
+            lane = (byte)candidate;
+            nextLane = (candidate + 1) % count;
+            return true;
+        }
+
+        private static void SendRefusedEnd(IWorldServerTransport transport, uint sessionId, ushort mod, ushort file, ushort transferId)
+        {
+            if (transport == null) return;
+            try
+            {
+                transport.SendToPeer(
+                    sessionId,
+                    PeerExt.FileTransferChannel,
+                    DeliveryMethod.ReliableOrdered,
+                    new ModFileEndMsg { Mod = mod, File = file, TransferId = transferId, Ok = false });
+            }
+            catch { }
+        }
+
+        private static void FailQueuedRequests(IWorldServerTransport transport, uint sessionId, SessionUploadState state)
+        {
+            while (state.Queue.Count > 0)
+            {
+                QueuedFileRequest q = state.Queue.Dequeue();
+                SendRefusedEnd(transport, sessionId, q.Mod, q.File, q.TransferId);
+            }
+            state.QueuedBytes = 0L;
+        }
+
         public void AbortAllUploads(IWorldServerTransport transport)
         {
             if (_uploads.Count == 0)
                 return;
 
-            foreach (KeyValuePair<uint, ActiveStream> pair in _uploads)
+            foreach (KeyValuePair<uint, SessionUploadState> pair in _uploads)
             {
-                ActiveStream active = pair.Value;
-                ModUpload file = active.File;
-                if (transport != null && file != null)
-                {
-                    try
-                    {
-                        transport.SendToPeer(
-                            pair.Key,
-                            PeerExt.FileTransferChannel,
-                            DeliveryMethod.ReliableOrdered,
-                            new ModFileEndMsg
-                            {
-                                Mod = file.Mod,
-                                File = file.File,
-                                Ok = false,
-                            });
-                    }
-                    catch { }
-                }
-                try { file?.Dispose(); } catch { }
+                SessionUploadState state = pair.Value;
+                if (state.Active != null)
+                    SendRefusedEnd(transport, pair.Key, state.Active.Mod, state.Active.File, state.Active.TransferId);
+                FailQueuedRequests(transport, pair.Key, state);
+                try { state.Active?.Dispose(); } catch { }
             }
             _uploads.Clear();
         }
 
         public void DropSession(uint sessionId)
         {
-            if (!_uploads.TryGetValue(sessionId, out ActiveStream active))
+            if (!_uploads.TryGetValue(sessionId, out SessionUploadState state))
                 return;
-            try { active.File?.Dispose(); } catch { }
+            try { state.Active?.Dispose(); } catch { }
+            state.Queue.Clear();
+            state.QueuedBytes = 0L;
             _uploads.Remove(sessionId);
         }
 
         public void Dispose()
         {
-            foreach (ActiveStream active in _uploads.Values)
+            foreach (SessionUploadState state in _uploads.Values)
             {
-                try { active.File?.Dispose(); } catch { }
+                try { state.Active?.Dispose(); } catch { }
+                state.Queue.Clear();
+                state.QueuedBytes = 0L;
             }
             _uploads.Clear();
         }
