@@ -152,6 +152,9 @@ namespace SailwindCoop.WorldServer
                 string vesselName = "";
                 if (node.EffectiveVesselId != Guid.Empty && db.Vessels.TryGetValue(node.EffectiveVesselId, out VesselRecord vr) && vr != null)
                     vesselName = !string.IsNullOrWhiteSpace(vr.CustomName) ? vr.CustomName : vesselCatalog.DescribeHull(vr.PrefabIndex);
+                var cartRoot = CargoCarrierOwnership.ResolveCartRoot(db, it);
+                int cartPort = cartRoot != null ? CargoCarrierIndex(cartRoot) : -1;
+                Guid cartOwnerId = cartRoot != null ? cartRoot.CargoCarrierOwnerPlayerId : Guid.Empty;
                 return new Row
                 {
                     ["id"] = it.ItemId,
@@ -176,9 +179,9 @@ namespace SailwindCoop.WorldServer
                     ["descendants"] = node.TotalDescendantCount,
                     ["portId"] = node.PortIndex,
                     ["portName"] = PortName(node.PortIndex),
-                    ["cargoCarrierId"] = node.CargoCarrierId >= 0 ? (object)node.CargoCarrierId : null,
-                    ["cartOwnerId"] = node.CargoCarrierId >= 0 && it.CargoCarrierOwnerPlayerId != Guid.Empty ? it.CargoCarrierOwnerPlayerId.ToString("N") : "",
-                    ["cartOwner"] = node.CargoCarrierId >= 0 ? PlayerName(it.CargoCarrierOwnerPlayerId) : "",
+                    ["cargoCarrierId"] = cartPort >= 0 ? (object)cartPort : null,
+                    ["cartOwnerId"] = cartPort >= 0 && cartOwnerId != Guid.Empty ? cartOwnerId.ToString("N") : "",
+                    ["cartOwner"] = cartPort >= 0 ? PlayerName(cartOwnerId) : "",
                     ["houseSceneIndex"] = node.HouseSceneIndex,
                     ["sceneKey"] = it.SceneKey ?? "",
                     ["accessMode"] = FormatAccessMode(it.AccessMode),

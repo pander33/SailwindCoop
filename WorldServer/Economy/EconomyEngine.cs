@@ -315,9 +315,11 @@ namespace SailwindCoop.WorldServer
                         }
                         case 11:
                         {
-                            if (record.Facts.Length >= 2 && record.Facts[1] == (byte)CrewMutationSubOp.ItemCommittedCartV1 &&
+                            if (record.Facts.Length >= 2 &&
+                                (record.Facts[1] == (byte)CrewMutationSubOp.ItemCommittedCartV1 ||
+                                 record.Facts[1] == (byte)CrewMutationSubOp.ResetPlayerCartV1) &&
                                 kind != WalOpKind.CrewMutation)
-                                throw new InvalidDataException("Invalid committed cart WAL operation kind.");
+                                throw new InvalidDataException("Invalid cart WAL operation kind.");
                             // New workbench facts may not ride a legacy operation kind.
                             if(record.Facts.Length >= 2 && ((record.Facts[1] >= 60 && record.Facts[1] <= 62) || record.Facts[1] == 65 || record.Facts[1] == 66) && record.OpKind != (ushort)WalOpKind.CrewMutation)
                                 throw new InvalidDataException("Invalid admin workbench WAL operation kind.");
@@ -560,6 +562,7 @@ namespace SailwindCoop.WorldServer
             AdminMissionChange = 73,
             AdminRescueBundle = 74,
             ItemCommittedCartV1 = 75,
+            ResetPlayerCartV1 = 76,
         }
 
         private void AdvanceOp(ulong opId)

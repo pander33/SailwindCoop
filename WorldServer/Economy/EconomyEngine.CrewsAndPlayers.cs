@@ -1020,7 +1020,7 @@ namespace SailwindCoop.WorldServer
         public bool CanResetPlayer(Guid playerId, Predicate<ushort> isBoatBusyExternal, out string error)
         {
             lock (_txLock)
-                return TryPlanResetPlayerLocked(playerId, isBoatBusyExternal, out _, out _, out error);
+                return TryPlanResetPlayerLocked(playerId, isBoatBusyExternal, out _, out _, out _, out error);
         }
 
         public bool ResetPlayer(Guid playerId, long nowUtcMs, out string summary, out string error)
@@ -1034,7 +1034,7 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (!TryPlanResetPlayerLocked(playerId, isBoatBusyExternal,
-                    out PlayerRecord pr, out List<Guid> removeVessels, out error))
+                    out PlayerRecord pr, out List<Guid> removeVessels, out bool needsCartV1, out error))
                     return false;
 
                 Guid prevCrewId = pr.CrewId;
@@ -1045,13 +1045,14 @@ namespace SailwindCoop.WorldServer
                 int removedClones = 0;
                 foreach (Guid id in removeVessels)
                     if (_db.Vessels[id].IsDynamicClone) removedClones++;
-                CommitCrewMutation(playerId, CrewMutationSubOp.ResetPlayer, nowUtcMs, bw =>
+                CrewMutationSubOp resetSubOp = needsCartV1 ? CrewMutationSubOp.ResetPlayerCartV1 : CrewMutationSubOp.ResetPlayer;
+                CommitCrewMutation(playerId, resetSubOp, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(removeVessels.Count);
                     for (int i = 0; i < removeVessels.Count; i++) bw.Write(removeVessels[i].ToByteArray());
                     bw.Write(0); // Legacy unclaim list, still read on replay.
-                }, () => ApplyResetPlayer(playerId, removeVessels, null));
+                }, () => ApplyResetPlayer(playerId, removeVessels, null, checkNestedCartRoot: needsCartV1));
 
                 if (prevCrewId != Guid.Empty)
                 {
@@ -1395,7 +1396,11 @@ namespace SailwindCoop.WorldServer
                     break;
                 }
                 case CrewMutationSubOp.ResetPlayer:
+                case CrewMutationSubOp.ResetPlayerCartV1:
                 {
+                    bool checkNestedCartRoot = subOp == CrewMutationSubOp.ResetPlayerCartV1;
+                    if (checkNestedCartRoot && !_db.IsDurableCommandWorld)
+                        throw new InvalidDataException("ResetPlayerCartV1 requires a WST8 durable command world.");
                     if (stream.Length - stream.Position < 16 + 8)
                         throw new InvalidDataException("Truncated ResetPlayer WAL record.");
                     Guid pid = new Guid(br.ReadBytes(16));
@@ -1407,7 +1412,9 @@ namespace SailwindCoop.WorldServer
                     int unclCount = ReadCheckedWalCount(br, stream, WorldDatabase.MaxVesselRecords, 16, "ResetPlayer.unclaimVessels");
                     var unclList = new List<Guid>(unclCount);
                     for (int i = 0; i < unclCount; i++) unclList.Add(new Guid(br.ReadBytes(16)));
-                    ApplyResetPlayer(pid, remList, unclList);
+                    if (checkNestedCartRoot && stream.Position != stream.Length)
+                        throw new InvalidDataException("Trailing bytes in ResetPlayerCartV1 WAL record.");
+                    ApplyResetPlayer(pid, remList, unclList, checkNestedCartRoot);
                     break;
                 }
                 case CrewMutationSubOp.SyncPlayerReputation:
@@ -2655,7 +2662,43 @@ namespace SailwindCoop.WorldServer
             pr.SupportRot = Quaternion.identity;
         }
 
-        private void ApplyResetPlayer(Guid playerId, IList<Guid> removeVessels, IList<Guid> unclaimVessels)
+        private bool HeldByOtherForReset(ItemRecord item, Guid resetPlayerId, bool checkCartRoot)
+        {
+            if (item == null) return false;
+            if ((item.Placement == ItemPlacementKind.PlayerHand ||
+                 item.Placement == ItemPlacementKind.PlayerBelt) &&
+                item.HolderPlayerId != Guid.Empty &&
+                item.HolderPlayerId != resetPlayerId)
+                return true;
+            ItemRecord cartRoot = checkCartRoot
+                ? CargoCarrierOwnership.ResolveCartRoot(_db, item)
+                : (WorldServerHost.CargoCarrierIndex(item) >= 0 ? item : null);
+            return cartRoot != null &&
+                   cartRoot.CargoCarrierOwnerPlayerId != Guid.Empty &&
+                   cartRoot.CargoCarrierOwnerPlayerId != resetPlayerId;
+        }
+
+        private bool NeedsResetPlayerCartV1(Guid playerId, Guid disbandedCrewId)
+        {
+            foreach (var kv in _db.Contracts)
+            {
+                ContractRecord cr = kv.Value;
+                if (cr == null || cr.CargoItemIds == null) continue;
+                bool removedContract = (disbandedCrewId != Guid.Empty && cr.CrewId == disbandedCrewId) ||
+                                       (cr.OwnerPlayerId == playerId && !cr.IsCrewContract);
+                if (!removedContract) continue;
+                for (int k = 0; k < cr.CargoItemIds.Count; k++)
+                {
+                    if (_db.Items.TryGetValue(cr.CargoItemIds[k], out ItemRecord cargoItem) && cargoItem != null &&
+                        HeldByOtherForReset(cargoItem, playerId, checkCartRoot: true) !=
+                        HeldByOtherForReset(cargoItem, playerId, checkCartRoot: false))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void ApplyResetPlayer(Guid playerId, IList<Guid> removeVessels, IList<Guid> unclaimVessels, bool checkNestedCartRoot = false)
         {
             _db.ReleaseDisconnectedPlayerHands(playerId);
             // The new character is entitled to its one-time belt scrolls again.
@@ -2844,15 +2887,15 @@ namespace SailwindCoop.WorldServer
                             uint cargoIid = removedCr.CargoItemIds[k];
                             if (_db.Items.TryGetValue(cargoIid, out ItemRecord cargoItem) && cargoItem != null)
                             {
-                                bool heldByOther = ((cargoItem.Placement == ItemPlacementKind.PlayerHand ||
-                                                     cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
-                                                    cargoItem.HolderPlayerId != Guid.Empty &&
-                                                    cargoItem.HolderPlayerId != playerId) ||
-                                                   (WorldServerHost.CargoCarrierIndex(cargoItem) >= 0 &&
-                                                    cargoItem.CargoCarrierOwnerPlayerId != Guid.Empty &&
-                                                    cargoItem.CargoCarrierOwnerPlayerId != playerId);
+                                bool heldByOther = HeldByOtherForReset(cargoItem, playerId, checkNestedCartRoot);
                                 if (!heldByOther)
                                     removedItemIds.Add(cargoIid);
+                                else if (checkNestedCartRoot && cargoItem.MissionIndex >= 0)
+                                {
+                                    // Detach preserved cargo from the deleted contract so it cannot linger as live mission freight.
+                                    cargoItem.MissionIndex = -1;
+                                    cargoItem.LifecycleRevision++;
+                                }
                             }
                         }
                     }
@@ -2920,10 +2963,12 @@ namespace SailwindCoop.WorldServer
             Predicate<ushort> isBoatBusyExternal,
             out PlayerRecord pr,
             out List<Guid> removeVessels,
+            out bool needsCartV1,
             out string error)
         {
             pr = null;
             removeVessels = new List<Guid>();
+            needsCartV1 = false;
             error = null;
             if (playerId == Guid.Empty)
             {
@@ -2999,7 +3044,14 @@ namespace SailwindCoop.WorldServer
             }
 
 
-            if (HasResetNativeFixtureConflict(playerId, disbandsCrew && crew != null ? crew.CrewId : Guid.Empty, removeVessels))
+            Guid disbandedCrewId = disbandsCrew && crew != null ? crew.CrewId : Guid.Empty;
+            needsCartV1 = NeedsResetPlayerCartV1(playerId, disbandedCrewId);
+            if (needsCartV1 && (!_db.IsDurableCommandWorld || _wal?.CanWriteDurableCommands != true))
+            {
+                error = "Cannot reset player while another player's port cart holds nested contract cargo in a legacy world.";
+                return false;
+            }
+            if (HasResetNativeFixtureConflict(playerId, disbandedCrewId, removeVessels))
             {
                 error = "Remove native wall or lamp fixtures before resetting this profile.";
                 return false;
@@ -3107,14 +3159,7 @@ namespace SailwindCoop.WorldServer
                     uint cargoIid = cr.CargoItemIds[k];
                     if (_db.Items.TryGetValue(cargoIid, out ItemRecord cargoItem) && cargoItem != null)
                     {
-                        bool heldByOther = ((cargoItem.Placement == ItemPlacementKind.PlayerHand ||
-                                            cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
-                                           cargoItem.HolderPlayerId != Guid.Empty &&
-                                           cargoItem.HolderPlayerId != playerId) ||
-                                           (WorldServerHost.CargoCarrierIndex(cargoItem) >= 0 &&
-                                            cargoItem.CargoCarrierOwnerPlayerId != Guid.Empty &&
-                                            cargoItem.CargoCarrierOwnerPlayerId != playerId);
-                        if (!heldByOther)
+                        if (!HeldByOtherForReset(cargoItem, playerId, checkCartRoot: true))
                             predictedRemovedItems.Add(cargoIid);
                     }
                 }
