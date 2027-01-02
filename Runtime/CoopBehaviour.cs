@@ -586,6 +586,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Native consumption", () => NativeConsumptionPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Item simulation", () => ItemSimulationPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Shop", () => ShopPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Night shops", () => NightShops.Apply(_harmony), patchFault);
             PatchHealth.Install("Markets", () => MarketPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Forage", () => ForagePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest distant buoyancy", () => CrestDistantBuoyancyPatches.Apply(_harmony), patchFault);

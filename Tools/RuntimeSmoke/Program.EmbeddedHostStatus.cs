@@ -50,6 +50,19 @@ internal static partial class Program
             Assert(Stage(terminal) == "RecoveryRequired" && !DisplaysPort(terminal) &&
                 !Summary(terminal).Contains("6543") && !Summary(terminal).Contains("paused") &&
                 Summary(terminal).Contains("game log"), "an uncertain stop cannot look live or confirm an unverified generation");
+
+            object ProjectFull(string core, string owner, int port, int playing, int peers, bool shopsOpenAtNight) =>
+                Activator.CreateInstance(type, visible, null, new object[]
+                {
+                    Enum.Parse(coreType, core), Enum.Parse(ownerType, owner), port, playing, peers, 1L,
+                    false, false, true, false, shopsOpenAtNight,
+                }, null);
+            bool NightShops(object view) => (bool)type.GetProperty("ShopsOpenAtNight", visible).GetValue(view);
+            Assert(NightShops(ProjectFull("Retained", "PublishedRoute", 49158, 1, 1, true)) &&
+                !NightShops(ProjectFull("Retained", "PublishedRoute", 49158, 1, 1, false)) &&
+                !NightShops(ProjectFull("Closed", "PublishedRoute", 49158, 1, 1, true)) &&
+                !NightShops(ProjectFull("RecoveryRequired", "PublishedRoute", 49158, 1, 1, true)),
+                "EmbeddedHostStatus must expose ShopsOpenAtNight only while the host is available");
         });
     }
 

@@ -292,6 +292,8 @@ Boat damage follows the bubble leader.
 The Dedicated server controls world time and sleep.
 
 - World time advances on the server's clock.
+- Shops and shipyards close from 18:00 to 07:00 local solar time, as in the base game. The world owner can keep them open:
+  `ShopsOpenAtNight` or `nightshops on` on a Dedicated server, **Night shops** in **World controls** with **Host this game**.
 - Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
   whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
   shared world clock: adaptively up to **16 times** normal speed in open sea (ramping `4× → 8× → 12× → 16×`),

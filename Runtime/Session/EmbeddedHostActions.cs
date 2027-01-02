@@ -94,6 +94,15 @@ namespace SailwindCoop.Runtime
                 host.TrySetCanonicalPassOutRecoverToPort(client, recoverToPort, out effective);
         }
 
+        internal bool TrySetShopsOpenAtNight(bool? open, out bool effective)
+        {
+            effective = false;
+            var host = _coop.EmbeddedHost;
+            var client = _coop.Dedicated;
+            return host != null && client != null &&
+                host.TrySetCanonicalShopsOpenAtNight(client, open, out effective);
+        }
+
         internal bool TryWriteCheckpoint(out long generation, out string error)
         {
             generation = 0L;

@@ -135,6 +135,16 @@ internal static partial class Program
         host.Database.TimeOfDay = 19f;
         Assert(Send(Intent(request, NativeShelfCheckoutWire.QuoteRevision)).Status == (byte)OperationReceiptStatus.Rejected &&
             host.Database.LastOperationId == before, "no quote after close");
+        Guid nightQuote = Guid.NewGuid();
+        Assert(host.ExecuteAdminCommand("nightshops on").Contains("ShopsOpenAtNight=True") &&
+            Send(Intent(nightQuote, NativeShelfCheckoutWire.QuoteRevision)).Status == (byte)OperationReceiptStatus.Applied,
+            "night shops quote after the vanilla closing hour");
+        host.ExecuteAdminCommand("nightshops off");
+        Assert(Send(Intent(nightQuote, 0)).Status == (byte)OperationReceiptStatus.Rejected &&
+            host.Database.LastOperationId == before,
+            "a night quote cannot commit after nightshops is turned off");
+        Assert(Send(Intent(Guid.NewGuid(), NativeShelfCheckoutWire.QuoteRevision)).Status == (byte)OperationReceiptStatus.Rejected,
+            "vanilla hours return with the rule off");
         host.Database.TimeOfDay = 12f;
         Assert(Send(Intent(request, 0)).Status == (byte)OperationReceiptStatus.Conflict,
             "a live authenticated checkout still requires a server quote");

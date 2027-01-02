@@ -2915,6 +2915,7 @@ namespace SailwindCoop.Net
         public bool AllowCrewVesselTeleport;
         public bool LockVesselsToCrew;
         public bool PassOutRecoverToPort;
+        public bool ShopsOpenAtNight;
         public bool ViewerIsAdmin;
         public Guid LocalPlayerId;
         public Guid CrewId;
@@ -2995,7 +2996,8 @@ namespace SailwindCoop.Net
             }
             w.Put((ushort)applications.Length);
             foreach (var applicant in applications) (applicant ?? new CrewMemberDto()).Write(w);
-            if (PassOutRecoverToPort) w.Put((byte)1);
+            byte rules = (byte)((PassOutRecoverToPort ? 1 : 0) | (ShopsOpenAtNight ? 2 : 0));
+            if (rules != 0) w.Put(rules);
         }
 
         public void Deserialize(NetDataReader r)
@@ -3058,12 +3060,14 @@ namespace SailwindCoop.Net
             Applications = new CrewMemberDto[BubbleWire.ReadCheckedCount(r, 16, 28)];
             for (int i = 0; i < Applications.Length; i++) Applications[i] = CrewMemberDto.Read(r);
             PassOutRecoverToPort = false;
+            ShopsOpenAtNight = false;
             if (r.AvailableBytes > 0)
             {
                 byte flags = r.GetByte();
-                if (flags > 1 || r.AvailableBytes != 0)
-                    throw new InvalidDataException("Invalid CrewRosterState trailing pass-out flag");
-                PassOutRecoverToPort = flags != 0;
+                if (flags > 3 || r.AvailableBytes != 0)
+                    throw new InvalidDataException("Invalid CrewRosterState trailing world rules");
+                PassOutRecoverToPort = (flags & 1) != 0;
+                ShopsOpenAtNight = (flags & 2) != 0;
             }
         }
 

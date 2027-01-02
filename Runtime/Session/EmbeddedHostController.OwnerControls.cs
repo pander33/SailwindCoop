@@ -94,6 +94,14 @@ namespace SailwindCoop.Runtime
             return _startCandidates.TrySetPassOutRecoverToPort(ticket, recoverToPort, out effective);
         }
 
+        internal bool TrySetCanonicalShopsOpenAtNight(DedicatedClientSession client, bool? open, out bool effective)
+        {
+            effective = false;
+            if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
+                return false;
+            return _startCandidates.TrySetShopsOpenAtNight(ticket, open, out effective);
+        }
+
         internal bool TryWriteCanonicalCheckpoint(DedicatedClientSession client, out long generation, out string error)
         {
             generation = 0L;

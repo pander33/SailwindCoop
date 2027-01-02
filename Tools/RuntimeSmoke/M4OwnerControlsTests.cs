@@ -207,7 +207,7 @@ internal static class M4OwnerControlsTests
             Calls(window, "StopOwnerRecovery", "TryCancelOwnerReconnectForStop") &&
             Calls(window, "DrawSessionBubbleHosting", "DrawHostControls") && Calls(native, "Hosting", "HostControls") &&
             Calls(window, "ConfirmHostThisGame", "TryOptions") && Calls(window, "ConfirmHostThisGame", "TryHostThisGame") &&
-            new[] { "Matches", "TrySetSessionLocked", "TrySetWorldPaused", "TryWriteCheckpoint", "TryRequestSaveAndEndSession" }
+            new[] { "Matches", "TrySetSessionLocked", "TrySetWorldPaused", "TrySetPassOutRecoverToPort", "TrySetShopsOpenAtNight", "TryWriteCheckpoint", "TryRequestSaveAndEndSession" }
                 .All(name => Calls(window, "HostCommand", name)), "both host surfaces must reach the same guarded actions");
         Program.WithRuntimeAssembly(asm =>
         {
@@ -475,9 +475,11 @@ internal static class M4OwnerControlsTests
             "Canonical Embedded owner controls must verify MatchesOwnerRoute, IsCurrent, and MatchesApproval");
         Assert(Calls(ehc.Methods.Single(m => m.Name == "TrySetCanonicalSessionLocked"), "TrySetSessionLocked") &&
                Calls(ehc.Methods.Single(m => m.Name == "TrySetCanonicalWorldPaused"), "TrySetWorldPaused") &&
+               Calls(ehc.Methods.Single(m => m.Name == "TrySetCanonicalPassOutRecoverToPort"), "TrySetPassOutRecoverToPort") &&
+               Calls(ehc.Methods.Single(m => m.Name == "TrySetCanonicalShopsOpenAtNight"), "TrySetShopsOpenAtNight") &&
                Calls(ehc.Methods.Single(m => m.Name == "TryWriteCanonicalCheckpoint"), "TryWriteCheckpoint") &&
                Calls(ehc.Methods.Single(m => m.Name == "TryWriteCanonicalCheckpoint"), "RequireRecovery"),
-            "EmbeddedHostController must wire canonical Lock, Pause, and Checkpoint controls with WalRecovery handling");
+            "EmbeddedHostController must wire canonical Lock, Pause, world rules, and Checkpoint controls with WalRecovery handling");
         var beginRec = ehc.Methods.Single(m => m.Name == "TryBeginOwnerReconnectWindow");
         var confirmRec = ehc.Methods.Single(m => m.Name == "TryConfirmOwnerReconnect");
         Assert(Calls(beginRec, "BeginRecovery") &&
@@ -494,8 +496,10 @@ internal static class M4OwnerControlsTests
 
         var statusType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostStatus");
         Assert(statusType.Properties.Any(p => p.Name == "Locked") &&
-               Calls(statusType.Methods.Single(m => m.Name == "Read"), "get_IsSessionLocked"),
-            "EmbeddedHostStatus must project WorldServerHost.IsSessionLocked into Locked");
+               statusType.Properties.Any(p => p.Name == "ShopsOpenAtNight") &&
+               Calls(statusType.Methods.Single(m => m.Name == "Read"), "get_IsSessionLocked") &&
+               Calls(statusType.Methods.Single(m => m.Name == "Read"), "get_ShopsOpenAtNight"),
+            "EmbeddedHostStatus must project WorldServerHost.IsSessionLocked and ShopsOpenAtNight");
         Assert(Calls(ehc.Methods.Single(m => m.Name == "ReadStatusOfShell"), "get_Phase") &&
                Calls(ehc.Methods.Single(m => m.Name == "ReadLocalOwnerStatus"), "get_Phase"),
             "EmbeddedHostController status projections must reflect OwnerReconnect Recovering/StopRequested phases");
@@ -565,6 +569,8 @@ internal static class M4OwnerControlsTests
         var saveEnd = gateway.Methods.Single(m => m.Name == "TryRequestSaveAndEndSession");
         Assert(Calls(gateway.Methods.Single(m => m.Name == "TrySetSessionLocked"), "TrySetCanonicalSessionLocked") &&
                Calls(gateway.Methods.Single(m => m.Name == "TrySetWorldPaused"), "TrySetCanonicalWorldPaused") &&
+               Calls(gateway.Methods.Single(m => m.Name == "TrySetPassOutRecoverToPort"), "TrySetCanonicalPassOutRecoverToPort") &&
+               Calls(gateway.Methods.Single(m => m.Name == "TrySetShopsOpenAtNight"), "TrySetCanonicalShopsOpenAtNight") &&
                Calls(gateway.Methods.Single(m => m.Name == "TryWriteCheckpoint"), "TryWriteCanonicalCheckpoint") &&
                Calls(gateway.Methods.Single(m => m.Name == "TryCancelOwnerReconnectForStop"), "CancelForStop") &&
                Calls(saveEnd, "get_HasCanonicalOwnerSession") &&

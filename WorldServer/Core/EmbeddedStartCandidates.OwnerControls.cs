@@ -70,6 +70,20 @@ namespace SailwindCoop.WorldServer
             return host.PassOutRecoverToPort == effective;
         }
 
+        internal bool TrySetShopsOpenAtNight(Ticket ticket, bool? open, out bool effective)
+        {
+            effective = false;
+            if (!CanRunBoundOwnerControl(ticket, out var host, out var transport))
+                return false;
+            if (!host.TrySetEmbeddedShopsOpenAtNight(open, out effective))
+                return false;
+            if (_disposed || !OwnsCandidate(ticket) || !ReferenceEquals(_host, host) ||
+                !ReferenceEquals(_transport, transport) || !host.CanPumpEmbeddedWorld ||
+                host.PreparingStop || host.RequiresStorageRecovery)
+                return false;
+            return host.ShopsOpenAtNight == effective;
+        }
+
         internal bool TryWriteCheckpoint(Ticket ticket, out long generation, out bool recoveryRequired, out string error)
         {
             generation = 0L;

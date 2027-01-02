@@ -182,6 +182,7 @@ namespace SailwindCoop.Runtime
                 actions.Add(Control(status.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock));
                 actions.Add(Control(status.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause));
                 actions.Add(Control(status.PassOutRecoverToPort ? "Pass out: At port" : "Pass out: On boat", HostPreviewCommand.PassOutMode));
+                actions.Add(Control(status.ShopsOpenAtNight ? "Night shops: Open" : "Night shops: Closed", HostPreviewCommand.NightShops));
                 if (_window.PreviewInternetOffered)
                 {
                     if (_window.PreviewInternetState == InternetAccess.Opening)

@@ -4,6 +4,8 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
+- **Everyone must update:** protocol 160. Update the Dedicated server, host, and all clients together.
+- **Night shops:** the world owner can keep shops and shipyards open all night. Set `ShopsOpenAtNight` or use `nightshops on` on a Dedicated server, or **Night shops** in **World controls** with **Host this game**. Off by default, so vanilla hours (07:00-18:00) stay.
 - **Individual port cargo carts (protocol 159):** port cargo carts (`CargoCarrier`) are now individual per player — each player sees and withdraws only their own stored cart items. Under `CoopProtected` / `StrictPersonal`, another player's protected items cannot be placed into your personal cart. Existing worlds migrate personal cart items into their owners' carts automatically, while unowned legacy cart items remain accessible until withdrawn.
 
 ## [0.21.0] - 2027-01-01

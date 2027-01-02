@@ -339,6 +339,52 @@ namespace SailwindCoop.WorldServer
             if (Config.PassOutRecoverToPort == nextRecoverToPort)
                 return;
             Config.PassOutRecoverToPort = nextRecoverToPort;
+            note = SaveLiveRuleLocked(nameof(ServerConfig.PassOutRecoverToPort), nextRecoverToPort);
+            BroadcastCrewRosterToAllPlaying();
+            EmitLog("[Config] PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
+                (Config.PassOutRecoverToPort ? " (recover to port like vanilla)" : " (wake on boat)") + note);
+        }
+
+        public bool ShopsOpenAtNight => Config.ShopsOpenAtNight;
+
+        internal bool TrySetEmbeddedShopsOpenAtNight(bool? open, out bool effective)
+        {
+            effective = Config.ShopsOpenAtNight;
+            if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                return false;
+            bool next;
+            lock (WalTx.SyncRoot)
+            {
+                if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                {
+                    effective = Config.ShopsOpenAtNight;
+                    return false;
+                }
+                next = open ?? !Config.ShopsOpenAtNight;
+                ApplyShopsOpenAtNightLocked(next, out _);
+                effective = Config.ShopsOpenAtNight;
+            }
+            return CanPumpEmbeddedWorld && !PreparingStop && !RequiresStorageRecovery && effective == next;
+        }
+
+        private string ShopsOpenAtNightText => "ShopsOpenAtNight=" + Config.ShopsOpenAtNight +
+            (Config.ShopsOpenAtNight ? " (open all night)" : " (closed 18:00-07:00 like vanilla)");
+
+        private void ApplyShopsOpenAtNightLocked(bool open, out string note)
+        {
+            note = "";
+            if (Config.ShopsOpenAtNight == open)
+                return;
+            Config.ShopsOpenAtNight = open;
+            note = SaveLiveRuleLocked(nameof(ServerConfig.ShopsOpenAtNight), open);
+            BroadcastCrewRosterToAllPlaying();
+            EmitLog("[Config] " + ShopsOpenAtNightText + note);
+        }
+
+        /// <summary>Saves one world rule changed while running. Returns a note for the operator when it was not saved.</summary>
+        private string SaveLiveRuleLocked(string field, bool value)
+        {
+            string note = "";
             string cfgPath = Config.ResolveSavePath(_worldDir);
             if (Config.AccessChangesSessionOnly)
             {
@@ -357,14 +403,12 @@ namespace SailwindCoop.WorldServer
                     var map = ServerConfig.ReadFields(cfgPath, out var disk, out bool recovered, Config.CanonicalDedicatedGameplay);
                     RequireMatchingLiveAccessConfig(cfgPath, disk, map);
                     _hasAccessConfig = true;
-                    map[nameof(ServerConfig.PassOutRecoverToPort)] = nextRecoverToPort;
+                    map[field] = value;
                     ServerConfig.WriteFields(cfgPath, map, recovered, Config.CanonicalDedicatedGameplay);
                 }
                 catch (Exception ex) { note = " (live only; config save failed: " + ex.Message + ")"; }
             }
-            BroadcastCrewRosterToAllPlaying();
-            EmitLog("[Config] PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
-                (Config.PassOutRecoverToPort ? " (recover to port like vanilla)" : " (wake on boat)") + note);
+            return note;
         }
 
         internal bool TrySetEmbeddedWorldPaused(bool? paused, out bool effectivePaused)
@@ -445,7 +489,7 @@ namespace SailwindCoop.WorldServer
                 case "help":
                 case "?":
                 {
-                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
+                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], passout [boat|port], nightshops [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
 #if !THUNDERSTORE
                            ", reload-mods" +
 #endif
@@ -667,6 +711,17 @@ namespace SailwindCoop.WorldServer
                     ApplyPassOutModeChangeLocked(nextMode, out string note);
                     return "PassOutRecoverToPort=" + Config.PassOutRecoverToPort +
                         (Config.PassOutRecoverToPort ? " (port / vanilla)" : " (boat / wake in place)") + note;
+                }
+
+                case "nightshops":
+                {
+                    string modeArg = (arg ?? "").Trim().ToLowerInvariant();
+                    if (modeArg.Length == 0) return ShopsOpenAtNightText;
+                    bool open = modeArg == "on" || modeArg == "open" || modeArg == "true";
+                    if (!open && modeArg != "off" && modeArg != "closed" && modeArg != "false")
+                        return "Usage: nightshops [on|off]";
+                    ApplyShopsOpenAtNightLocked(open, out string note);
+                    return ShopsOpenAtNightText + note;
                 }
 
                 case "kick":

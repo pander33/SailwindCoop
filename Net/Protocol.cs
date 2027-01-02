@@ -88,7 +88,8 @@ namespace SailwindCoop.Net
         // HouseDoor appends the vessel slot, Guid and manifest generation for cabins. Island frames are unchanged.
         // 159: individual per-player port carts (CargoCarrier): cart items are isolated to their depositor
         // and never replicated into other players' CargoCarrier.cargo.
-        public const int Version = 159; // Dedicated / EmbeddedHost.
+        // 160: CrewRosterState world rules byte: bit 1 = shops and shipyards open at night.
+        public const int Version = 160; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

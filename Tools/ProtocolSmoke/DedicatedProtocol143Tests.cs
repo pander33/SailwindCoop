@@ -18,8 +18,8 @@ namespace ProtocolSmoke
             INetMessage Decode(byte[] packet)
                 => Protocol.ReadBody((MsgType)packet[0], new NetDataReader(packet, 1, packet.Length));
 
-            Assert(Protocol.CanJoinAdvertised(159, worldServer: true) && !Protocol.CanJoinAdvertised(158, worldServer: true) &&
-                !Protocol.CanJoinAdvertised(159, worldServer: false) && !Protocol.CanJoinAdvertised(158, worldServer: false),
+            Assert(Protocol.CanJoinAdvertised(160, worldServer: true) && !Protocol.CanJoinAdvertised(159, worldServer: true) &&
+                !Protocol.CanJoinAdvertised(160, worldServer: false) && !Protocol.CanJoinAdvertised(159, worldServer: false),
                 "only a WorldServer of this version can be joined");
             var probe = new HelloExtMsg
             {
@@ -74,6 +74,23 @@ namespace ProtocolSmoke
                 roster.OnlinePlayers[1].PingMs == OnlinePlayerEntryDto.UnknownPing &&
                 roster.PassOutRecoverToPort,
                 "both measured and unknown roster ping and PassOutRecoverToPort must round-trip");
+
+            for (int rules = 0; rules < 4; rules++)
+            {
+                byte[] bytes = Protocol.Write(new CrewRosterStateMsg
+                {
+                    PassOutRecoverToPort = (rules & 1) != 0, ShopsOpenAtNight = (rules & 2) != 0,
+                }).CopyData();
+                var decoded = Decode(bytes) as CrewRosterStateMsg;
+                Assert(decoded != null && decoded.PassOutRecoverToPort == ((rules & 1) != 0) &&
+                    decoded.ShopsOpenAtNight == ((rules & 2) != 0), "world rules " + rules + " must round-trip independently");
+                if (rules == 0) continue;
+                bytes[bytes.Length - 1] = 4;
+                bool rejected;
+                try { rejected = Decode(bytes) == null; }
+                catch (Exception) { rejected = true; }
+                Assert(rejected, "an unknown world rule must be rejected");
+            }
 
             var recoverAboard = Decode(Protocol.Write(new RecoverVesselRequestMsg
             {

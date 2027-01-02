@@ -2581,6 +2581,7 @@ internal static partial class Program
             Test("Chart and light sync use the composed session clock", VerifyM2ChartLightClock);
             Test("Chart and environment bind the real session route without a Classic carrier", VerifyM2ChartEnvironmentRoute);
             Test("Shop and wallet select WorldServer replay, snapshot and receipt first", VerifyM2ShopWalletRoutes);
+            Test("Night shops replace every opening-hour read of the game", VerifyNightShopHours);
             Test("M2 wallet uses canonical balance and exact offers without a Classic carrier", VerifyM2WalletComposition);
             Test("Markets use the WorldServer economy without a mandatory Classic carrier", VerifyM2MarketRoute);
             Test("Mission offices are run by the market leader and shared with everybody", VerifySharedMissionOffices);

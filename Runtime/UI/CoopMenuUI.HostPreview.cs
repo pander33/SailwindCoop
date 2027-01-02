@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Runtime
 {
-    internal enum HostPreviewCommand { Lock, Pause, PassOutMode, Save, ConfirmStop, Cancel, Stop, OpenInternet, CloseInternet, CopyInternet }
+    internal enum HostPreviewCommand { Lock, Pause, PassOutMode, NightShops, Save, ConfirmStop, Cancel, Stop, OpenInternet, CloseInternet, CopyInternet }
 
     public sealed partial class CoopMenuUI
     {
@@ -171,7 +171,8 @@ namespace SailwindCoop.Runtime
             var gateway = _coop.HostActions;
             var live = gateway.ReadStatus();
             if (live.Stage != EmbeddedHostStage.Running || live.Locked != displayed.Locked ||
-                live.Paused != displayed.Paused || live.PassOutRecoverToPort != displayed.PassOutRecoverToPort)
+                live.Paused != displayed.Paused || live.PassOutRecoverToPort != displayed.PassOutRecoverToPort ||
+                live.ShopsOpenAtNight != displayed.ShopsOpenAtNight)
             {
                 _previewStop = null;
                 _status = "Host state changed. Try again.";
@@ -205,6 +206,11 @@ namespace SailwindCoop.Runtime
                     _status = gateway.TrySetPassOutRecoverToPort(!live.PassOutRecoverToPort, out bool recoverToPort)
                         ? (recoverToPort ? "Pass out: wake at port (vanilla)" : "Pass out: wake on boat")
                         : "Cannot change pass-out mode right now.";
+                    break;
+                case HostPreviewCommand.NightShops:
+                    _status = gateway.TrySetShopsOpenAtNight(!live.ShopsOpenAtNight, out bool openAtNight)
+                        ? (openAtNight ? "Shops stay open at night" : "Shops close at night (vanilla)")
+                        : "Cannot change shop hours right now.";
                     break;
                 case HostPreviewCommand.Save:
                     _status = gateway.TryWriteCheckpoint(out long generation, out string error)
@@ -329,6 +335,7 @@ namespace SailwindCoop.Runtime
             Button(state.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock);
             Button(state.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause);
             Button(state.PassOutRecoverToPort ? "Pass out: At port (vanilla)" : "Pass out: On boat", HostPreviewCommand.PassOutMode);
+            Button(state.ShopsOpenAtNight ? "Night shops: Open" : "Night shops: Closed (vanilla)", HostPreviewCommand.NightShops);
             if (ViewCanOpenPreviewRelayInvites && GUILayout.Button("Invite via Steam", _smallButton))
                 OpenPreviewRelayInvites(_previewScope);
             if (PreviewInternetOffered)

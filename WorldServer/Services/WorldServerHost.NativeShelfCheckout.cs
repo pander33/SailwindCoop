@@ -86,7 +86,7 @@ namespace SailwindCoop.WorldServer
                 (session.Routing.RealPos - current.Anchor).sqrMagnitude > 12f * 12f ||
                 !Ports.FindNearestPort(session.Routing.RealPos, out var port, out _) || port.PortIndex != current.Port)
                 return false;
-            return current.IsOpenAt(Database.TimeOfDay, session.Routing.RealPos.x);
+            return Config.ShopsOpenAtNight || current.IsOpenAt(Database.TimeOfDay, session.Routing.RealPos.x);
         }
 
         internal static bool SameShelfTerms(NativeShelfOffer prior, NativeShelfOffer current) =>

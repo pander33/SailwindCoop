@@ -412,6 +412,7 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
 | `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
 | `PassOutRecoverToPort` | bool | `false` | When `false` (default), passing out from needs on a non-sunk boat wakes the player in place on deck (survival needs floor, half recovery fee). Set `true` for vanilla-style port recovery on pass-out. |
+| `ShopsOpenAtNight` | bool | `false` | When `false` (default), shops and shipyards close from 18:00 to 07:00 local solar time, as in vanilla. Set `true` to keep them open all night for every player. Prices, stock and restocking do not change. |
 | `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
@@ -497,6 +498,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `backup` — writes a fresh checkpoint and queues a verified ZIP (local standalone console only).
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `passout [boat|port]` — inspects or switches needs pass-out mode live (`boat` = wake on deck, `port` = vanilla port recovery) and broadcasts the setting to connected players.
+- `nightshops [on|off]` — inspects or switches `ShopsOpenAtNight` live (`on` = shops and shipyards stay open all night, `off` = vanilla hours) and broadcasts the setting to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
 - `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and all personal and disbanded-crew vessels including starter boats, clones, stored and trashed vessels and their cargo. Surviving crews keep their fleets. Quarantine, active rentals and occupied vessels can block reset before disconnection. A successful reset prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.

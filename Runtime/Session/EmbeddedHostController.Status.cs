@@ -25,6 +25,7 @@ namespace SailwindCoop.Runtime
         internal bool Locked { get; }
         internal bool LoopbackOnly { get; }
         internal bool PassOutRecoverToPort { get; }
+        internal bool ShopsOpenAtNight { get; }
 
         internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
             long generation, bool paused, bool loopbackOnly)
@@ -33,7 +34,8 @@ namespace SailwindCoop.Runtime
         }
 
         internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
-            long generation, bool paused, bool locked, bool loopbackOnly, bool passOutRecoverToPort = false)
+            long generation, bool paused, bool locked, bool loopbackOnly, bool passOutRecoverToPort = false,
+            bool shopsOpenAtNight = false)
         {
             bool bound = udpPort > 0 && udpPort <= ushort.MaxValue;
             Stage = core switch
@@ -56,6 +58,7 @@ namespace SailwindCoop.Runtime
             Locked = !unavailable && locked;
             LoopbackOnly = loopbackOnly;
             PassOutRecoverToPort = !unavailable && passOutRecoverToPort;
+            ShopsOpenAtNight = !unavailable && shopsOpenAtNight;
         }
 
         internal string StageLabel => Stage switch
@@ -107,7 +110,7 @@ namespace SailwindCoop.Runtime
                 return new EmbeddedHostStatus(core, Owner.NotPublished, 0, 0, 0, 0L, false, false, loopback);
             return new EmbeddedHostStatus(core, owner, port, host?.PlayingCount ?? 0, host?.ConnectedPeerCount ?? 0,
                 host?.Checkpoints?.CurrentGeneration ?? 0L, host?.IsPaused == true, host?.IsSessionLocked == true, loopback,
-                host?.PassOutRecoverToPort == true);
+                host?.PassOutRecoverToPort == true, host?.ShopsOpenAtNight == true);
         }
     }
 

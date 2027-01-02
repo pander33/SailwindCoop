@@ -139,6 +139,48 @@ internal static partial class Program
         Assert(wire.Sent.Any(p => p.Msg is CrewRosterStateMsg roster && !roster.PassOutRecoverToPort),
             "passout boat must broadcast updated PassOutRecoverToPort=false in CrewRosterStateMsg");
 
+        wire.Sent.Clear();
+        host.ExecuteAdminCommand("nightshops on");
+        Assert(host.ShopsOpenAtNight && !host.PassOutRecoverToPort &&
+            wire.Sent.Any(p => p.Msg is CrewRosterStateMsg roster && roster.ShopsOpenAtNight) &&
+            SimpleJson.GetBool(SimpleJson.ParseObject(host.ExecuteAdminCommand("status --json")), "shopsOpenAtNight", false),
+            "nightshops on must broadcast only its own rule and report it in panel status");
+        wire.Sent.Clear();
+        Assert(host.ExecuteAdminCommand("nightshops maybe").StartsWith("Usage") && host.ShopsOpenAtNight &&
+            host.ExecuteAdminCommand("nightshops").Contains("ShopsOpenAtNight=True") && wire.Sent.Count == 0,
+            "an unknown argument or a query must not change or broadcast the rule");
+        host.ExecuteAdminCommand("nightshops off");
+        Assert(!host.ShopsOpenAtNight &&
+            wire.Sent.Any(p => p.Msg is CrewRosterStateMsg roster && !roster.ShopsOpenAtNight) &&
+            !SimpleJson.GetBool(SimpleJson.ParseObject(host.ExecuteAdminCommand("status --json")), "shopsOpenAtNight", true),
+            "nightshops off must restore and broadcast vanilla hours");
+        Assert(host.TrySetEmbeddedShopsOpenAtNight(null, out bool toggledOn) && toggledOn && host.ShopsOpenAtNight &&
+            host.TrySetEmbeddedShopsOpenAtNight(false, out bool toggledOff) && !toggledOff && !host.ShopsOpenAtNight,
+            "embedded night shops toggle must update and broadcast the live rule");
+        var nightCfg = ServerConfig.FromJson(new ServerConfig { ShopsOpenAtNight = true }.ToJson());
+        DedicatedGameplayPolicy.Apply(nightCfg);
+        Assert(nightCfg.ShopsOpenAtNight && !new ServerConfig().ShopsOpenAtNight && !ServerConfig.FromJson("{}").ShopsOpenAtNight,
+            "ShopsOpenAtNight must survive the config file and default to vanilla hours");
+
+        // Live nightshops command persists to server.config.json and respects AccessChangesSessionOnly.
+        string nightPersistDir = Path.Combine(tempRoot, "night-shops-config-persist");
+        string nightCfgPath = Path.Combine(nightPersistDir, "server.config.json");
+        var diskCfg = ServerConfig.LoadOrCreateFromFile(nightCfgPath, out _, defaultWorldDirectory: ".");
+        diskCfg.UseRealStarterWorld = false;
+        using (var diskHost = new WorldServerHost(nightPersistDir, new ModApiSmokeTransport(), diskCfg))
+        {
+            Assert(!diskHost.ExecuteAdminCommand("nightshops on").Contains("failed") &&
+                ServerConfig.LoadReadOnlyFromFile(nightCfgPath).ShopsOpenAtNight,
+                "nightshops on must persist ShopsOpenAtNight=true to server.config.json");
+            Assert(!diskHost.ExecuteAdminCommand("nightshops off").Contains("failed") &&
+                !ServerConfig.LoadReadOnlyFromFile(nightCfgPath).ShopsOpenAtNight,
+                "nightshops off must persist ShopsOpenAtNight=false to server.config.json");
+            diskHost.Config.AccessChangesSessionOnly = true;
+            Assert(diskHost.ExecuteAdminCommand("nightshops on").Contains("(this session only)") &&
+                diskHost.ShopsOpenAtNight && !ServerConfig.LoadReadOnlyFromFile(nightCfgPath).ShopsOpenAtNight,
+                "session-only config must not overwrite server.config.json on disk");
+        }
+
         // ServerConfig JSON round-trip & DedicatedGameplayPolicy preservation.
         var passOutCfg = new ServerConfig { PassOutRecoverToPort = true };
         var parsedPassOut = ServerConfig.FromJson(passOutCfg.ToJson());

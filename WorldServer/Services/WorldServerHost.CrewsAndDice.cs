@@ -1651,6 +1651,7 @@ namespace SailwindCoop.WorldServer
                 AllowCrewVesselTeleport = Config.AllowCrewVesselTeleport,
                 LockVesselsToCrew = Config.LockVesselsToCrew,
                 PassOutRecoverToPort = Config.PassOutRecoverToPort,
+                ShopsOpenAtNight = Config.ShopsOpenAtNight,
                 ViewerIsAdmin = viewerIsAdmin,
                 LocalPlayerId = viewerPlayerId,
                 CrewId = crew.CrewId,
