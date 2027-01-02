@@ -648,6 +648,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Shipyard", () => ShipyardPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("NpcBoat", () => NpcBoatPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("BoatActivity", () => BoatActivityPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("RopeAttAutoSwitcher", () => RopeAttAutoSwitcherPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Wind sound", () => WindSoundPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Origin catch-up", () => OriginCatchUp.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);

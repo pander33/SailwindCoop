@@ -33,13 +33,20 @@ internal static partial class Program
         const SailwindBuildCapability qualifiedShared = SailwindBuildCapability.VanillaMissionScene |
             SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts |
             SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
-        foreach (var profile in new[] { live, current, v106, latest })
+        foreach (var profile in new[] { live, current, v106 })
             foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
             {
                 bool expected = feature != SailwindBuildCapability.None && (feature & qualifiedShared) == feature;
                 Assert(profile.Supports(feature) == expected,
                     "the exact " + profile.GameVersion + " profile grants only independently verified capabilities: " + feature);
             }
+        const SailwindBuildCapability qualified107 = qualifiedShared | SailwindBuildCapability.PaidCart;
+        foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
+        {
+            bool expected = feature != SailwindBuildCapability.None && (feature & qualified107) == feature;
+            Assert(latest.Supports(feature) == expected,
+                "the exact 1.0.7 profile grants only independently verified capabilities (including PaidCart): " + feature);
+        }
         var data = SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
             SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |
             SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet;

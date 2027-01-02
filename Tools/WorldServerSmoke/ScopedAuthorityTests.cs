@@ -84,6 +84,7 @@ internal static partial class Program
         Test("Three players pass an unprepared boat to the third candidate instead of bouncing back to the first",
             () => TestThreePlayerUnpreparedBoatReachesThirdCandidate(tempRoot));
         Test("A recovered player can retake the only boat its leader keeps failing", () => TestRecoveredPlayerRetakesBoat(tempRoot));
+        Test("Repeated prepare timeouts back off exponentially, suppress log spam, record diagnostics and reset on late Ready", () => TestPrepareTimeoutBackoffAndDiagnostics(tempRoot));
         Test("Scoped prepare failover preserves the departing transfer's original live hull", () => TestScopedYieldRetainsLiveSource(tempRoot));
         Test("Scoped prepare failover rejects a stale Final after the first snapshot was forwarded",
             () => TestScopedYieldRetainsLiveSource(tempRoot, forwarded: true));
@@ -1555,5 +1556,65 @@ internal static partial class Program
             "one missed preparation must not lock a healthy player out while the leader keeps failing the only boat");
         Assert(firstBackAt - started >= 15_000L, "the second player still gets its whole preparation time");
         Assert(first.ScopedBoatFailures.Count == 0 && second.ScopedBoatFailures.Count == 0, "the grant clears every failure");
+    }
+
+    private static void TestPrepareTimeoutBackoffAndDiagnostics(string root)
+    {
+        var wire = new CapturingTransport();
+        string diagFile = Path.Combine(root, "scoped-backoff-diag", "diagnostics.jsonl");
+        var logs = new System.Collections.Generic.List<string>();
+        using var host = StartTwoBoatWorld(root, "scoped-backoff-diag", wire, out var cfg, out var healthy, out var broken);
+        host.Diagnostics = new WorldEventHistory(diagFile, null);
+        host.LogSink = msg => logs.Add(msg);
+        try
+        {
+            JoinScopedWorld(host, cfg, wire, 90, healthy.RealPos, healthy);
+            AcquireScopedLease(host, wire, 90, healthy.BoatIndex);
+            var leader = host.Sessions.ById[90];
+
+            // Attempt 1 -> 30s backoff, logged once.
+            // A spoofed LeaseReady from another session must not pollute candidate diagnostics.
+            var firstOffer = ExpirePreparation(host, broken);
+            Assert(!firstOffer.AnyReadyReceived && string.IsNullOrEmpty(firstOffer.LastReadyReject),
+                "untouched prepare timeout leaves ready diagnostics empty");
+            Assert(leader.TryGetScopedBoatFailure(broken, out var f1) && f1.ConsecutiveTimeouts == 1, "attempt 1 recorded");
+            long b1 = f1.RetryAtMs - host.CurrentLogicMsExternal();
+            Assert(b1 >= 29_000L && b1 <= 31_000L, "first backoff is 30s, got " + b1);
+            int timeoutLogs1 = logs.Count(l => l.Contains("Scoped vessel preparation timed out for boat #" + broken.BoatIndex));
+            Assert(timeoutLogs1 == 1, "first timeout is logged once, got " + timeoutLogs1);
+
+            // Attempt 2 -> 60s backoff, suppressed in logs within 5-minute window.
+            Advance(host, 30_500L);
+            var secondOffer = ExpirePreparation(host, broken);
+            Assert(leader.TryGetScopedBoatFailure(broken, out var f2) && f2.ConsecutiveTimeouts == 2, "attempt 2 recorded");
+            long b2 = f2.RetryAtMs - host.CurrentLogicMsExternal();
+            Assert(b2 >= 59_000L && b2 <= 61_000L, "second backoff is 60s, got " + b2);
+            int timeoutLogs2 = logs.Count(l => l.Contains("Scoped vessel preparation timed out for boat #" + broken.BoatIndex));
+            Assert(timeoutLogs2 == 1 && f2.SuppressedLogCount == 1, "second timeout is suppressed in log");
+
+            // Attempt 3 -> 120s backoff, still suppressed (<300s since first log).
+            Advance(host, 60_500L);
+            var thirdOffer = ExpirePreparation(host, broken);
+            Assert(leader.TryGetScopedBoatFailure(broken, out var f3) && f3.ConsecutiveTimeouts == 3, "attempt 3 recorded");
+            long b3 = f3.RetryAtMs - host.CurrentLogicMsExternal();
+            Assert(b3 >= 119_000L && b3 <= 121_000L, "third backoff is 120s, got " + b3);
+            Assert(host.CanPublishScopedVessel(leader, healthy.BoatIndex), "healthy boat stays actively leased throughout");
+
+            // Exact late Ready clears backoff and resets consecutive counter.
+            Assert(thirdOffer.ScopedOffer.HasValue, "third offer carries scoped lease");
+            ScopedSend(host, 90, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, thirdOffer.ScopedOffer.Value));
+            Assert(leader.TryGetScopedBoatFailure(broken, out var cleared) && !cleared.Unprepared && cleared.ConsecutiveTimeouts == 0,
+                "exact late Ready resets consecutive timeouts and clears unprepared state");
+
+            host.TickDiagnostics(host.ClockMs + 6000L);
+            var rows = HistoryRows(diagFile).Where(r => SimpleJson.GetString(r, "kind", "") == "boat_prepare_timeout").ToArray();
+            Assert(rows.Length == 1, "diagnostics suppressed duplicate timeout rows: " + rows.Length);
+            Assert(SimpleJson.GetString(rows[0], "dispatch", "") == "sent" &&
+                Convert.ToInt32(rows[0]["attempts"]) == 1 &&
+                Convert.ToInt32(rows[0]["backoffSec"]) == 30 &&
+                Convert.ToUInt32(rows[0]["transfer"]) == firstOffer.HandoverId,
+                "diagnostics row carries dispatch status, transfer, attempts and backoff");
+        }
+        finally { host.Dispose(); }
     }
 }

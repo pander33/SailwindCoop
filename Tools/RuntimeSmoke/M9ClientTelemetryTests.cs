@@ -69,6 +69,13 @@ internal static class M9ClientTelemetryTests
         clock += 8000L;
         tel.AbandonJoinAttempt(3L);
         tel.MarkPublishedPlaying(3L);
+        var abandonedAfter3 = tel.ReadJoinSnapshot();
+        Assert(abandonedAfter3.LastAbandoned.HasValue &&
+               abandonedAfter3.LastAbandoned.Value.JoinTicket == 3L &&
+               abandonedAfter3.LastAbandoned.Value.LastStage == "bootstrap" &&
+               Approx(abandonedAfter3.LastAbandoned.Value.HandshakeMs, 50.0) &&
+               Approx(abandonedAfter3.LastAbandoned.Value.TotalMs, 8050.0),
+            "Abandoned join attempt must preserve partial stage timings: " + abandonedAfter3.FormatSummary());
 
         // Attempt 4: superseded mid-flight without explicit Abandon -> implicitly counts as abandoned
         tel.BeginJoinAttempt(4L, isEmbedded: false, isReconnect: false);
@@ -91,6 +98,7 @@ internal static class M9ClientTelemetryTests
         Assert(Approx(snap.Samples[0].WorldOpenMs, 45.0) &&
                Approx(snap.Samples[0].HandshakeMs, 20.0) &&
                Approx(snap.Samples[0].BootstrapMs, 35.0) &&
+               Approx(snap.Samples[0].SpawnWaitMs, 5.0) &&
                Approx(snap.Samples[0].SceneLoadMs, 120.0) &&
                Approx(snap.Samples[0].CatchUpMs, 30.0) &&
                Approx(snap.Samples[0].TotalMs, 210.0),
@@ -106,8 +114,35 @@ internal static class M9ClientTelemetryTests
             "Sample 1 skipped stages must stay monotonically bounded within TotalMs");
 
         // Sample 2: ticket 5 (120 ms)
-        Assert(snap.Samples[2].JoinTicket == 5L && Approx(snap.Samples[2].TotalMs, 120.0),
-            "Sample 2 timings mismatch");
+        Assert(snap.Samples[2].JoinTicket == 5L && Approx(snap.Samples[2].TotalMs, 120.0) &&
+               Approx(snap.Samples[2].SpawnWaitMs, 10.0) &&
+               snap.LastAbandoned.HasValue && snap.LastAbandoned.Value.JoinTicket == 4L &&
+               snap.LastAbandoned.Value.LastStage == "handshake" &&
+               snap.FormatSummary().Contains("spawnWait=") && snap.FormatSummary().Contains("lastAbandoned("),
+            "Sample 2 and abandoned summary mismatch: " + snap.FormatSummary());
+
+        // Attempt 6: abandoned after scene load (during catchup) -> LastStage must report "catchup"
+        tel.BeginJoinAttempt(6L, isEmbedded: false, isReconnect: false);
+        clock += 20L;
+        tel.MarkHandshakeAck(6L);
+        clock += 30L;
+        tel.MarkBootstrapReady(6L);
+        clock += 15L;
+        tel.MarkSceneLoadStarted(6L);
+        clock += 100L;
+        tel.MarkSceneLoaded(6L);
+        clock += 40L;
+        tel.AbandonJoinAttempt(6L);
+        var abandonedCatchup = tel.ReadJoinSnapshot();
+        Assert(abandonedCatchup.LastAbandoned.HasValue &&
+               abandonedCatchup.LastAbandoned.Value.JoinTicket == 6L &&
+               abandonedCatchup.LastAbandoned.Value.LastStage == "catchup" &&
+               Approx(abandonedCatchup.LastAbandoned.Value.SpawnWaitMs, 15.0) &&
+               Approx(abandonedCatchup.LastAbandoned.Value.SceneLoadMs, 100.0) &&
+               Approx(abandonedCatchup.LastAbandoned.Value.TotalMs, 205.0),
+            "Abandoned join during catchup must report catchup stage and completed prior stages: " + abandonedCatchup.FormatSummary());
+        Assert(abandonedCatchup.PublishedCount == 3 && abandonedCatchup.AbandonedCount == 3,
+            "Abandoned attempt 6 increments AbandonedCount without changing PublishedCount");
 
         // Sorted totals: [65, 120, 210] -> p50=120, p95=210, max=210
         Assert(Approx(snap.LastTotalMs, 120.0) && Approx(snap.TotalP50Ms, 120.0) &&

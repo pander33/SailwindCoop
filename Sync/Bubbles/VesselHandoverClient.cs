@@ -28,6 +28,7 @@ namespace SailwindCoop.Sync
             public string ReportedWait;
             public Transform ReconciledBoat;
             public ItemSync.HandoverDeckEvidence ReconciledDeck;
+            public float NextReconcileRetryAt;
             public Rigidbody StagedScopedBody;
             public ScopedLease? ScopedOffer;
             public bool ScopedGrant;
@@ -440,11 +441,23 @@ namespace SailwindCoop.Sync
                     else if (manifest.Generation != item.Generation) wait = "reconcile manifest generation";
                     else if (items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, item.Snapshot.LiveItems,
                         out item.ReconciledDeck, out var reason))
+                    {
                         item.ReconciledBoat = boat;
+                        item.NextReconcileRetryAt = Time.unscaledTime + 2f;
+                    }
                     else wait = "reconcile " + reason;
                 }
                 if (wait == null && !items.HandoverDeckReady(boat, item.Snapshot.LiveItems, item.ReconciledDeck, out var failure))
+                {
                     wait = "deck-ready " + failure;
+                    // Selectively retry deck reconciliation when cached evidence becomes stale,
+                    // keeping physics and authority fences intact.
+                    if (Time.unscaledTime >= item.NextReconcileRetryAt)
+                    {
+                        item.NextReconcileRetryAt = Time.unscaledTime + 2f;
+                        item.ReconciledBoat = null;
+                    }
+                }
             }
             if (wait != null)
             {
@@ -530,7 +543,8 @@ namespace SailwindCoop.Sync
             item.WaitReports++;
             item.ReportedWait = reason;
             Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
-                item.Snapshot.BoatIndex + " (" + reason + "); item simulation remains frozen.");
+                item.Snapshot.BoatIndex + " (" + reason + "; Transfer=" + item.Snapshot.HandoverId +
+                " Gen=" + item.Generation + "); item simulation remains frozen.");
         }
 
         private bool EnsureStagingHold(ushort index, Transform hull)

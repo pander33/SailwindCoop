@@ -593,8 +593,17 @@ internal static class ItemReliabilityTests
                     instr[i-7].OpCode == Mono.Cecil.Cil.OpCodes.Ldarg_0 &&
                     instr[i-8].Operand is FieldReference fund && fund.FullName == "System.Int32[] PlayerGold::currency").ToArray();
                 Assert(sites.Length == 1, method + " no longer matches the supported native wallet debit site");
-                Assert(Calls(Method(carrier, method), "LogTransaction") && Calls(Method(carrier, method), "PlayNotif"),
-                    method + " lacks the paired native accounting effect");
+                int MatchSingleCall(string targetName)
+                {
+                    var hits = Enumerable.Range(0, instr.Count).Where(i =>
+                        instr[i].Operand is MethodReference m && m.Name == targetName).ToArray();
+                    return hits.Length == 1 ? hits[0] : -1;
+                }
+                int journal = MatchSingleCall("LogTransaction");
+                int sound = MatchSingleCall("PlayGoldSound");
+                int notif = MatchSingleCall("PlayNotif");
+                Assert(journal > sites[0] && sound > journal && notif > sound,
+                    method + " lacks unique ordered native accounting effects (LogTransaction -> PlayGoldSound -> PlayNotif)");
             }
 
             var hooks = plugin.MainModule.GetType("SailwindCoop.Sync.PaidCartNativeHooks");

@@ -39,6 +39,9 @@ namespace SailwindCoop.WorldServer
             return Math.Acos(Math.Min(1, Math.Max(-1, up))) * 180 / Math.PI;
         }
 
+        private static bool IsSubmerged(VesselRecord vessel) =>
+            vessel.RealPos.y < -12f || (vessel.RealPos.y < -4f && vessel.WaterLevel >= .5f);
+
         internal void Observe(VesselRecord vessel, long nowMs, bool parked = false, string leader = "",
             int members = 0, Vector3 wind = default)
         {
@@ -54,7 +57,7 @@ namespace SailwindCoop.WorldServer
 
             if (!state.Flooding && vessel.WaterLevel >= .5f) { state.Flooding = true; Alert("Flooding50"); }
             if (!state.Critical && vessel.WaterLevel >= .95f) { state.Critical = true; Alert("FloodingCritical"); }
-            if (!state.Submerged && vessel.RealPos.y < -4f) { state.Submerged = true; Alert("Submerged"); }
+            if (!state.Submerged && IsSubmerged(vessel)) { state.Submerged = true; Alert("Submerged"); }
             if (!state.Capsized && state.TiltSince.HasValue && nowMs - state.TiltSince.Value >= 2000)
             {
                 state.Capsized = true;
@@ -63,7 +66,7 @@ namespace SailwindCoop.WorldServer
             if (parked)
             {
                 state.TiltSince = null;
-                if (vessel.WaterLevel >= .5f || vessel.RealPos.y < -4f) Alert("ParkedFlooded");
+                if (vessel.WaterLevel >= .5f || IsSubmerged(vessel)) Alert("ParkedFlooded");
             }
 
             void Alert(string kind)

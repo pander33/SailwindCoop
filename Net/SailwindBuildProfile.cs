@@ -69,9 +69,10 @@ namespace SailwindCoop.Net
                 SharedNative,
                 "328d3e1ac7c47bb341e2c64507b83a454dab728e2de8a6edcabe52ded0ebed9e",
                 Metadata106),
-            // 27660374: same five native contracts and 32 freight ports. No optional checkout grants.
+            // 27660374: same five native contracts, 32 freight ports, and verified CargoCarrier PaidCart IL.
+            // No CarrierFees, VanillaWarehouse, VanillaShelf or EconomyOverhaul grants.
             new SailwindBuildProfile("1.0.7", "27660374", Assembly107, "49688f5d-3fcb-4006-adf8-11d16422a6c2",
-                SharedNative,
+                SharedNative | SailwindBuildCapability.PaidCart,
                 "ed1cc123b304a87374b3c677d29687e5a628aabe59af7e700042fee3d2f28f45",
                 Metadata107),
         };

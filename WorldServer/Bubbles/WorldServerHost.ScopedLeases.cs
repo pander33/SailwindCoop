@@ -13,7 +13,14 @@ namespace SailwindCoop.WorldServer
         // first stamped sample, otherwise they can reach a still-staged Unity body.
         private readonly Dictionary<ushort, ScopedLease> _deckAwaitingPose = new Dictionary<ushort, ScopedLease>();
         private HashSet<uint> _scopedYieldingNetIds;
-        private const long ScopedLeaseBackoffMs = 30_000;
+        private static readonly long[] ScopedLeaseBackoffScheduleMs = { 30_000, 60_000, 120_000, 240_000, 300_000 };
+        private const long ScopedPrepareRepeatLogIntervalMs = 300_000;
+
+        private static long ScopedBackoffDurationMs(int consecutiveTimeouts)
+        {
+            int index = Math.Max(0, Math.Min(consecutiveTimeouts - 1, ScopedLeaseBackoffScheduleMs.Length - 1));
+            return ScopedLeaseBackoffScheduleMs[index];
+        }
 
         private bool ScopedLeaseStillOwns(VesselRecord vessel, ActiveBubble bubble)
         {
@@ -219,27 +226,39 @@ namespace SailwindCoop.WorldServer
 
         private bool SendScopedLeasePrepare(WorldClientSession s, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {
+            if (!Handovers.TryGetActive(snapshot.BoatIndex, out var pending) ||
+                pending.NewLeaderNetId != s.NetId || !ReferenceEquals(snapshot, pending.OfferedSnapshot))
+                return false;
             if (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
-                !Handovers.TryGetActive(snapshot.BoatIndex, out var pending) ||
-                pending.NewLeaderNetId != s.NetId || !ReferenceEquals(snapshot, pending.OfferedSnapshot) ||
                 pending.NewEpoch != s.Routing.BubbleEpoch || pending.NewBubbleId != s.Routing.BubbleId ||
                 !Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) ||
                 vessel.IsStored || vessel.VesselId != pending.VesselId || vessel.Generation != snapshot.Generation)
+            {
+                pending.LastPrepareDispatch = "route_or_state_mismatch";
                 return false;
+            }
 
             var lease = new ScopedLease(s.ScopedJoin, vessel.VesselId, vessel.BoatIndex, vessel.Generation,
                 pending.NewBubbleId, pending.NewEpoch, pending.HandoverId, snapshot.Tick);
-            if (!lease.IsValid) return false;
+            if (!lease.IsValid)
+            {
+                pending.LastPrepareDispatch = "invalid_lease";
+                return false;
+            }
             if (pending.ScopedOffer.HasValue)
             {
                 if (!pending.ScopedOffer.Value.Equals(lease) || !ScopedVesselBasisUnchanged(pending, vessel))
+                {
+                    pending.LastPrepareDispatch = "basis_changed";
                     return false;
+                }
             }
             else
             {
                 pending.ScopedManifest = BuildVesselManifest(vessel, out bool truncatedDeck);
                 if (truncatedDeck)
                 {
+                    pending.LastPrepareDispatch = "manifest_overflow";
                     if (!pending.ScopedManifestOverflow)
                     {
                         pending.ScopedManifestOverflow = true;
@@ -253,11 +272,20 @@ namespace SailwindCoop.WorldServer
                 pending.ScopedVesselBasis = DigestScopedVesselBasis(vessel, pending.ScopedManifest);
             }
 
-            if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, lease.Bubble, lease.Epoch)) return false;
-            if (!TryPrepareStagedPaidVesselOffer(vessel, lease, nowMs, out var paid)) return false;
+            if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, lease.Bubble, lease.Epoch))
+            {
+                pending.LastPrepareDispatch = "lamp_baseline_failed";
+                return false;
+            }
+            if (!TryPrepareStagedPaidVesselOffer(vessel, lease, nowMs, out var paid))
+            {
+                pending.LastPrepareDispatch = "paid_offer_failed";
+                return false;
+            }
             if (!SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
                 new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs))
             {
+                pending.LastPrepareDispatch = "prewarm_overflow";
                 pending.ScopedManifestOverflow = true;
                 return false;
             }
@@ -267,6 +295,8 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                     PaidVesselProofWire.PackOffer(paid));
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snapshot);
+            pending.LastPrepareDispatch = "sent";
+            pending.PrepareDispatchCount++;
             return true;
         }
 
@@ -312,21 +342,41 @@ namespace SailwindCoop.WorldServer
             }
 
             if (NoteLateScopedReady(s, ready)) return;
-            if (!Handovers.TryGetActive(ready.Boat, out var pending) ||
-                pending.ScopedRetired || !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready) ||
-                CurrentLogicMs() - pending.SnapshotAtMs >= HandoverCoordinator.ScopedPrepareTimeoutMs ||
-                !Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
+            if (!Handovers.TryGetActive(ready.Boat, out var pending)) return;
+            bool matchesCandidate = ready.Transfer == pending.HandoverId && s.NetId == pending.NewLeaderNetId;
+            if (matchesCandidate) pending.AnyReadyReceived = true;
+            if (pending.ScopedRetired)
+            {
+                if (matchesCandidate) pending.LastReadyReject = "retired";
+                return;
+            }
+            if (!pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready))
+            {
+                if (matchesCandidate) pending.LastReadyReject = "offer_mismatch";
+                return;
+            }
+            if (CurrentLogicMs() - pending.SnapshotAtMs >= HandoverCoordinator.ScopedPrepareTimeoutMs)
+            {
+                pending.LastReadyReject = "expired";
+                return;
+            }
+            if (!Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
                 !ShipyardRigContinuity.CanSimulate(s, vessel) || vessel.VesselId != ready.Vessel || vessel.Generation != ready.Generation ||
                 vessel.AssignedBubbleId != ready.Bubble ||
                 s.Routing.BubbleId != ready.Bubble || s.Routing.BubbleEpoch != ready.Epoch ||
                 !Clusterer.CurrentBubbles.TryGetValue(ready.Bubble, out var bubble) ||
                 bubble.BubbleEpoch != ready.Epoch || bubble.LeaderNetId != s.NetId ||
-                !bubble.SimulatedBoatIndices.Contains(ready.Boat)) return;
+                !bubble.SimulatedBoatIndices.Contains(ready.Boat))
+            {
+                pending.LastReadyReject = "vessel_or_route_mismatch";
+                return;
+            }
 
             if (!ready.MatchesSnapshot(pending.OfferedSnapshot) || !ScopedVesselBasisUnchanged(pending, vessel) ||
                 (pending.Stage == HandoverStage.SnapshotForwarded &&
                  !ApplyHandoverSnapshotToDb(pending.OfferedSnapshot, pending.OldLeaderNetId, commit: true)))
             {
+                pending.LastReadyReject = "basis_or_snapshot_mismatch";
                 // Fence this confirm; a still-live exact source must supply a
                 // new Final, not be snapped back to the last durable pose.
                 if (pending.ScopedContinuingSource.HasValue)
@@ -336,7 +386,11 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!Handovers.CommitScoped(s.NetId, ready)) return;
+            if (!Handovers.CommitScoped(s.NetId, ready))
+            {
+                pending.LastReadyReject = "commit_failed";
+                return;
+            }
             InstallScopedLease(ready);
             RecordFormerLeaderQueueBarrier(s, ready);
             _pendingPaidShipyardPose.Remove(ready.Boat);
@@ -398,6 +452,9 @@ namespace SailwindCoop.WorldServer
                 !s.TryGetScopedBoatFailure(vessel, out var failure) || !failure.Unprepared ||
                 !failure.Offer.Equals(ready)) return false;
             failure.Unprepared = false;
+            failure.ConsecutiveTimeouts = 0;
+            failure.SuppressedLogCount = 0;
+            failure.LastLoggedAtMs = 0;
             EmitLog("Late preparation confirmed for boat #" + ready.Boat + "; offering it again.");
             StepClustering(CurrentLogicMs(), forceRun: true);
             return true;
@@ -482,11 +539,16 @@ namespace SailwindCoop.WorldServer
             if (!Database.TryGetVesselByBoatIndex(old.BoatIndex, out var vessel) || vessel.VesselId != old.VesselId)
                 return;
             candidate.TryGetScopedBoatFailure(vessel, out var earlier);
+            int consecutive = (earlier != null ? earlier.ConsecutiveTimeouts : 0) + 1;
+            long backoffMs = ScopedBackoffDurationMs(consecutive);
             var failure = new WorldClientSession.ScopedBoatFailure
             {
                 Offer = old.ScopedOffer ?? new ScopedLease(candidate.ScopedJoin, vessel.VesselId, vessel.BoatIndex,
                     vessel.Generation, old.NewBubbleId, old.NewEpoch, old.HandoverId, 0L),
-                RetryAtMs = nowMs + ScopedLeaseBackoffMs,
+                RetryAtMs = nowMs + backoffMs,
+                ConsecutiveTimeouts = consecutive,
+                LastLoggedAtMs = earlier?.LastLoggedAtMs ?? 0L,
+                SuppressedLogCount = earlier?.SuppressedLogCount ?? 0,
                 Unprepared = true,
                 YieldedLead = earlier?.YieldedLead == true,
             };
@@ -494,6 +556,14 @@ namespace SailwindCoop.WorldServer
             // A refit replaced the offered hull meanwhile. The new generation was never offered to anyone.
             if (failure.Offer.Generation != vessel.Generation) return;
 
+            string dispatch = string.IsNullOrEmpty(old.LastPrepareDispatch) ? "not_sent" : old.LastPrepareDispatch;
+            string FormatDetail(int suppressedCount)
+            {
+                string d = "attempts=" + consecutive + ", nextRetry=" + (backoffMs / 1000L) + "s, dispatch=" + dispatch;
+                if (suppressedCount > 0) d += ", suppressed=" + suppressedCount;
+                if (!string.IsNullOrEmpty(old.LastReadyReject)) d += ", readyReject=" + old.LastReadyReject;
+                return d;
+            }
             if (Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) && bubble.LeaderNetId == candidate.NetId)
             {
                 bool idle = !ManagesAnotherScopedBoat(bubble, vessel);
@@ -513,15 +583,28 @@ namespace SailwindCoop.WorldServer
                                 (fresh ? member.HasFailedScopedBoat(vessel) : member.IsScopedBoatBackedOff(vessel, nowMs)))
                                 yieldedLeaders.Add(netId);
                     }
-                    NotePrepareTimeout(old.BoatIndex, candidate, yields: true);
+                    int suppressed = failure.SuppressedLogCount;
+                    failure.LastLoggedAtMs = nowMs;
+                    failure.SuppressedLogCount = 0;
+                    NotePrepareTimeout(old, candidate, yields: true, attempts: consecutive, backoffMs: backoffMs, suppressed: suppressed);
                     EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex + " on " + SanitizeForLog(candidate.PlayerName) +
-                        "; closing that authority offer and choosing a ready leader.");
+                        "; closing that authority offer and choosing a ready leader (" + FormatDetail(suppressed) + ").");
                     return;
                 }
             }
-            NotePrepareTimeout(old.BoatIndex, candidate, yields: false);
+            bool shouldLog = consecutive == 1 || failure.LastLoggedAtMs == 0L ||
+                nowMs - failure.LastLoggedAtMs >= ScopedPrepareRepeatLogIntervalMs;
+            if (!shouldLog)
+            {
+                failure.SuppressedLogCount++;
+                return;
+            }
+            int priorSuppressed = failure.SuppressedLogCount;
+            failure.LastLoggedAtMs = nowMs;
+            failure.SuppressedLogCount = 0;
+            NotePrepareTimeout(old, candidate, yields: false, attempts: consecutive, backoffMs: backoffMs, suppressed: priorSuppressed);
             EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex + " on " + SanitizeForLog(candidate.PlayerName) +
-                "; pausing offers for that boat while its leader keeps the other vessels.");
+                "; pausing offers for that boat while its leader keeps the other vessels (" + FormatDetail(priorSuppressed) + ").");
         }
 
         private bool ManagesAnotherScopedBoat(ActiveBubble bubble, VesselRecord except)

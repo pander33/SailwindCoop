@@ -2531,65 +2531,121 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private readonly struct TimedOutJoin
+        {
+            internal readonly uint SessionId;
+            internal readonly PeerJoinStage Stage;
+            internal readonly string Reason;
+            internal readonly string ClientMessage;
+            internal readonly long ElapsedMs;
+            internal readonly long BudgetMs;
+
+            internal TimedOutJoin(uint sessionId, PeerJoinStage stage, string reason, string clientMessage,
+                long elapsedMs, long budgetMs)
+            {
+                SessionId = sessionId;
+                Stage = stage;
+                Reason = reason;
+                ClientMessage = clientMessage;
+                ElapsedMs = elapsedMs;
+                BudgetMs = budgetMs;
+            }
+        }
+
         private void CheckLoadingDeadlines(long nowMs)
         {
             long maxLoadMs = Math.Max(5, Config.CatchUpMaxLoadSeconds) * 1000L;
             long maxSceneMs = Math.Max(maxLoadMs, ScopedJoinTiming.SceneApplyMs);
             const long maxHandshakeMs = 30000L;
-            var timedOut = new List<uint>();
+            var timedOut = new List<TimedOutJoin>();
             foreach (var s in _sessionsById.Values)
             {
                 if ((s.Stage == PeerJoinStage.Connected || s.Stage == PeerJoinStage.Handshaked) &&
                     s.ConnectedAtMs > 0 &&
                     nowMs - s.ConnectedAtMs > maxHandshakeMs)
                 {
-                    timedOut.Add(s.SessionId);
+                    timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "handshake-timeout",
+                        "Join handshake deadline exceeded.", nowMs - s.ConnectedAtMs, maxHandshakeMs));
                 }
                 else if (s.Stage == PeerJoinStage.WaitingSpawnChoice)
                 {
                     long startedMs = s.SpawnChoiceStartedMs > 0 ? s.SpawnChoiceStartedMs : s.ConnectedAtMs;
                     if (startedMs > 0 && nowMs - startedMs > ScopedPreBootstrapWaitMs)
-                        timedOut.Add(s.SessionId);
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "spawn-choice-timeout",
+                            "Spawn selection timed out.", nowMs - startedMs, ScopedPreBootstrapWaitMs));
                 }
                 else if (s.Stage == PeerJoinStage.WaitingScopedBootstrap)
                 {
-                    if (nowMs - s.DeferredReturningBootstrapAtMs > ScopedPreBootstrapWaitMs)
-                        timedOut.Add(s.SessionId);
+                    long startedMs = s.DeferredReturningBootstrapAtMs > 0 ? s.DeferredReturningBootstrapAtMs : s.ConnectedAtMs;
+                    if (startedMs > 0 && nowMs - startedMs > ScopedPreBootstrapWaitMs)
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "bootstrap-queue-timeout",
+                            "Join load deadline exceeded.", nowMs - startedMs, ScopedPreBootstrapWaitMs));
                 }
                 else if (s.Stage == PeerJoinStage.CheckingMods)
                 {
                     long enteredMs = s.ModCheckEnteredMs > 0 ? s.ModCheckEnteredMs : s.ConnectedAtMs;
                     long lastProgressMs = s.ModCheckLastProgressMs > 0 ? s.ModCheckLastProgressMs : enteredMs;
                     // A download that still moves may take as long as it needs; its size is limited per session.
-                    if ((enteredMs > 0 && nowMs - enteredMs > 900000L && nowMs - lastProgressMs > 30000L) ||
-                        (lastProgressMs > 0 && nowMs - lastProgressMs > 180000L))
+                    if (enteredMs > 0 && nowMs - enteredMs > 900000L && nowMs - lastProgressMs > 30000L)
                     {
-                        timedOut.Add(s.SessionId);
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "mod-check-timeout",
+                            "Mod synchronization timed out.", nowMs - enteredMs, 900000L));
+                    }
+                    else if (lastProgressMs > 0 && nowMs - lastProgressMs > 180000L)
+                    {
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "mod-check-timeout",
+                            "Mod synchronization timed out.", nowMs - lastProgressMs, 180000L));
                     }
                 }
                 else if (s.Stage == PeerJoinStage.StreamingTemplate)
                 {
                     long startedMs = s.TemplateStartedMs > 0 ? s.TemplateStartedMs : s.ConnectedAtMs;
                     if (startedMs > 0 && nowMs - startedMs > maxLoadMs)
-                        timedOut.Add(s.SessionId);
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "loading-timeout",
+                            "Join load deadline exceeded.", nowMs - startedMs, maxLoadMs));
                 }
                 else if (s.Stage == PeerJoinStage.LoadingBootstrap &&
                          s.DeferredScopedSceneReady is ScopedSceneReady ready)
                 {
-                    if (nowMs - ready.EnqueuedAtMs >= ScopedJoinTiming.ReadyQueueWaitMs)
-                        timedOut.Add(s.SessionId);
+                    long elapsed = nowMs - ready.EnqueuedAtMs;
+                    if (elapsed >= ScopedJoinTiming.ReadyQueueWaitMs)
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "loading-timeout",
+                            "Join load deadline exceeded.", elapsed, ScopedJoinTiming.ReadyQueueWaitMs));
                 }
                 else if ((s.Stage == PeerJoinStage.LoadingBootstrap || s.Stage == PeerJoinStage.WaitingCatchUpAck) &&
-                         s.LoadingStartedMs > 0 &&
-                         nowMs - s.LoadingStartedMs > (s.Stage == PeerJoinStage.WaitingCatchUpAck ? maxSceneMs : maxLoadMs))
+                         s.LoadingStartedMs > 0)
                 {
-                    timedOut.Add(s.SessionId);
+                    long budget = s.Stage == PeerJoinStage.WaitingCatchUpAck ? maxSceneMs : maxLoadMs;
+                    long elapsed = nowMs - s.LoadingStartedMs;
+                    if (elapsed > budget)
+                        timedOut.Add(new TimedOutJoin(s.SessionId, s.Stage, "loading-timeout",
+                            "Join load deadline exceeded.", elapsed, budget));
                 }
+            }
+            int totalTemplateChunks = 0;
+            if (timedOut.Count > 0 && Checkpoints?.TemplateBytes != null)
+            {
+                int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.TemplateChunkBytes));
+                totalTemplateChunks = Math.Max(1, (Checkpoints.TemplateBytes.Length + chunkSize - 1) / chunkSize);
             }
             for (int i = 0; i < timedOut.Count; i++)
             {
-                DisconnectJoinPeer(timedOut[i], RejectReason.SessionLocked, "Join load deadline exceeded.", deadline: true);
-                OnPeerDisconnected(timedOut[i], "loading-timeout");
+                var t = timedOut[i];
+                if (_sessionsById.TryGetValue(t.SessionId, out var peer) && peer != null)
+                {
+                    bool initialSpawnDone = peer.PlayerId != Guid.Empty &&
+                        Database.Players.TryGetValue(peer.PlayerId, out var pr) && pr != null &&
+                        pr.HasCompletedInitialSpawn;
+                    EmitLog("[JoinTimeout] player=\"" + SanitizeForLog(peer.PlayerName) + "\" NetId=" + peer.NetId +
+                        " stage=" + t.Stage + " reason=" + t.Reason +
+                        " elapsed=" + t.ElapsedMs + "ms budget=" + t.BudgetMs + "ms" +
+                        " initialSpawn=" + initialSpawnDone + " deferredReady=" + peer.DeferredScopedSceneReady.HasValue +
+                        " template=" + peer.TemplateNextChunkIndex + "/" + totalTemplateChunks +
+                        " queueBytes=" + peer.ScopedQueueBytes +
+                        " rtt=" + peer.PingMs + "ms");
+                }
+                DisconnectJoinPeer(t.SessionId, RejectReason.SessionLocked, t.ClientMessage, deadline: true);
+                OnPeerDisconnected(t.SessionId, t.Reason);
             }
         }
 

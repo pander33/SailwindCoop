@@ -73,6 +73,67 @@ internal static partial class Program
             Assert(Removed().Where(r => Convert.ToInt64(r["itemId"]) == twice).Select(r => (string)r["cause"]).SequenceEqual(new[] { "returned", "sold" }),
                 "each removal of one item keeps its own cause");
 
+            // Operation results correlate with despawns in either arrival order, while failed ops and real sales keep precedence.
+            uint sliced = Add(37, 40), soupFood = Add(49, 41), soupPot = Add(156, 41.5f), failedOp = Add(41, 42), soldWithOp = Add(44, 43);
+            // 1) Operation before despawn -> food_sliced
+            SendModWireMsg(host, 80, new ItemOperationResultMsg
+            {
+                OperationId = 701, Actor = net, Status = ItemOperationBody.Applied,
+                Consumed = new[] { (int)sliced },
+                Created = new[] { new CreatedItemState { LocalId = 1, State = new ItemStateMsg { PrefabIndex = 357 } } },
+            });
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)sliced });
+            // 2) Despawn before operation -> soup_ingredient
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)soupFood });
+            SendModWireMsg(host, 80, new ItemOperationResultMsg
+            {
+                OperationId = 702, Actor = net, Status = ItemOperationBody.Applied,
+                Consumed = new[] { (int)soupFood },
+                Changed = new[] { new ItemStateMsg { InstanceId = (int)soupPot, PrefabIndex = 156 } },
+            });
+            // 3) Failed operation (PartialFault) must not hide unknown
+            SendModWireMsg(host, 80, new ItemOperationResultMsg
+            {
+                OperationId = 703, Actor = net, Status = ItemOperationBody.PartialFault,
+                Consumed = new[] { (int)failedOp },
+            });
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)failedOp });
+            // 4) Sale still wins over operation_consumed
+            SendModWireMsg(host, 80, new ItemOperationResultMsg
+            {
+                OperationId = 704, Actor = net, Status = ItemOperationBody.Applied,
+                Consumed = new[] { (int)soldWithOp },
+            });
+            SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)soldWithOp, WalletTrade = true });
+            SendModWireMsg(host, 80, new WalletDeltaMsg { Seq = 3, Delta = new[] { 5, 0, 0, 0 }, Sale = true, TradeId = Guid.NewGuid(), TradeItems = new[] { soldWithOp } });
+
+            host.TickDiagnostics(host.ClockMs + 3 * WorldServerHost.RemovalVerdictMs);
+            Assert(Cause(sliced) == "food_sliced", "operation before despawn classifies food_sliced, got " + Cause(sliced));
+            Assert(Cause(soupFood) == "soup_ingredient", "despawn before operation classifies soup_ingredient, got " + Cause(soupFood));
+            Assert(Cause(failedOp) == "unknown", "failed operation must not classify removal, got " + Cause(failedOp));
+            Assert(Cause(soldWithOp) == "sold", "paid sale keeps priority over operation evidence, got " + Cause(soldWithOp));
+            var slicedRow = Removed().Single(r => Convert.ToInt64(r["itemId"]) == sliced);
+            var createdPrefabs = slicedRow.TryGetValue("createdPrefabs", out object rawPrefabs) && rawPrefabs is System.Collections.IEnumerable seq
+                ? seq.Cast<object>().Select(Convert.ToInt32).ToArray() : Array.Empty<int>();
+            Assert(Convert.ToUInt32(slicedRow["opId"]) == 701u && SimpleJson.GetString(slicedRow, "actor", "") == "Ann" &&
+                Convert.ToInt64(slicedRow["removedUtcMs"]) > 0 && createdPrefabs.SequenceEqual(new[] { 357 }),
+                "correlated operation row includes opId, actor, removedUtcMs and createdPrefabs");
+
+            // WaitingSpawnChoice deadline logs structured stage details and reports spawn-choice-timeout.
+            var timeoutLogs = new System.Collections.Generic.List<string>();
+            host.LogSink = msg => timeoutLogs.Add(msg);
+            var idleSession = new WorldClientSession
+            {
+                SessionId = 81, NetId = 81, PlayerId = Guid.NewGuid(), PlayerName = "Deciding",
+                Stage = PeerJoinStage.WaitingSpawnChoice, ConnectedAtMs = host.ClockMs, SpawnChoiceStartedMs = host.ClockMs,
+            };
+            host.Sessions.ById.Add(idleSession.SessionId, idleSession);
+            host.Tick(host.ClockMs + 305_000L);
+            Assert(!host.Sessions.TryGetBySessionId(81, out _), "idle spawn-choice peer was disconnected after 300s");
+            Assert(timeoutLogs.Any(l => l.Contains("[JoinTimeout]") && l.Contains("stage=WaitingSpawnChoice") &&
+                l.Contains("reason=spawn-choice-timeout") && l.Contains("template=0/")),
+                "structured JoinTimeout log distinguishes spawn-choice-timeout and template progress");
+
             uint last = Add(16, 20);
             SendModWireMsg(host, 80, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)last });
             host.OnPeerDisconnected(80, "left");
@@ -81,7 +142,7 @@ internal static partial class Program
             var ends = HistoryRows(file).Where(r => (string)r["kind"] == "boat_leader" && Convert.ToInt32(r["boat"]) == ship.BoatIndex).ToArray();
             Assert(ends.Length == 2 && SimpleJson.GetString(ends[1], "to", "?") == "" && SimpleJson.GetString(ends[1], "from", "").StartsWith("Ann "),
                 "a ship nobody simulates any more says so");
-            Assert(Removed().Length == 9 && Cause(last) == "unknown", "a stopping server writes what still waits");
+            Assert(Removed().Length == 13 && Cause(last) == "unknown", "a stopping server writes what still waits");
         }
         finally { host.SimulateCrashDispose(); }
     }

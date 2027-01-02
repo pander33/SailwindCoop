@@ -253,6 +253,17 @@ internal static partial class Program
         }
         Assert(logs.Count == 85 && monitor.Recent().Count == 50 && monitor.Recent(41).Count == 0, "bounded alert ring");
 
+        var waveLogs = new List<string>();
+        var waveMonitor = new VesselIncidentMonitor(waveLogs.Add);
+        var drySailing = new VesselRecord { BoatIndex = 42, VesselId = Guid.NewGuid(), PrefabIndex = 40,
+            RealPos = new Vector3(40000, -6.5f, -50000), Rot = Quaternion.identity, WaterLevel = .11f };
+        waveMonitor.Observe(drySailing, 0);
+        waveMonitor.Observe(drySailing, 1000, true);
+        Assert(waveLogs.Count == 0, "dry vessel in storm wave trough must not alert");
+        drySailing.RealPos.y = -13f;
+        waveMonitor.Observe(drySailing, 2000);
+        Assert(waveLogs.Count == 1 && waveLogs[0].Contains("event=Submerged"), "deeply submerged dry vessel alerts");
+
         using var host = new WorldServerHost(Path.Combine(root, "rescue-alerts"), new NullTransport(), new ServerConfig { Port = 0 });
         var db = host.Database;
         db.Vessels[v.VesselId] = v;

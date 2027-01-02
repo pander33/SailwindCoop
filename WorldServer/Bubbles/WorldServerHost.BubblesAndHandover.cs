@@ -1611,8 +1611,15 @@ namespace SailwindCoop.WorldServer
 
         private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {
-            if (snapshot == null || Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out var required) &&
-                !ShipyardRigContinuity.CanSimulate(session, required)) return;
+            if (snapshot == null) return;
+            if (Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out var required) &&
+                !ShipyardRigContinuity.CanSimulate(session, required))
+            {
+                if (Handovers.TryGetActive(snapshot.BoatIndex, out var blocked) &&
+                    ReferenceEquals(snapshot, blocked.OfferedSnapshot))
+                    blocked.LastPrepareDispatch = "rig_incompatible";
+                return;
+            }
             if (RequiresScopedAuthorityV1)
             {
                 SendScopedLeasePrepare(session, snapshot, nowMs);

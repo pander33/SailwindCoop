@@ -852,6 +852,7 @@ namespace SailwindCoop.WorldServer
                             }
                             if (channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered)
                                 ObserveNativeFoodOperation(stateBubble, session, result);
+                            NoteOperationConsumed(stateBubble, session, result);
                             payload = PrepareItemOperationRelay(stateBubble, session, result, payload);
                         }
                         else if (type == MsgType.SpawnObject)

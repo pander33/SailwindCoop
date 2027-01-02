@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
     internal static class PaidCartNativeHooks
     {
         private static readonly HashSet<MethodBase> StagedMethods = new HashSet<MethodBase>();
+        private static readonly HashSet<MethodBase> LoggedMismatchMethods = new HashSet<MethodBase>();
+        private static bool _loggedUnsupportedBuild;
         private static Attempt _current;
         private static bool VerifiedGame() => NativeSailwindBuild.Supports(SailwindBuildCapability.PaidCart);
 
@@ -180,7 +182,16 @@ namespace SailwindCoop.Sync
             if (!VerifiedGame())
             {
                 StagedMethods.Remove(__originalMethod);
-                Plugin.Logger?.LogWarning("[Items] Unverified game binary; native cart fee patch not applied.");
+                if (!_loggedUnsupportedBuild)
+                {
+                    _loggedUnsupportedBuild = true;
+                    var profile = NativeSailwindBuild.ObservedExactProfile;
+                    if (profile != null)
+                        Plugin.Logger?.LogInfo("[Items] Native cart fee guard not qualified for Sailwind " +
+                            profile.GameVersion + "; native behavior preserved.");
+                    else
+                        Plugin.Logger?.LogWarning("[Items] Unverified game binary; native cart fee patch not applied.");
+                }
                 return original;
             }
             var wallet = AccessTools.Field(typeof(PlayerGold), nameof(PlayerGold.currency));
@@ -204,7 +215,8 @@ namespace SailwindCoop.Sync
             if (debits.Length != 1 || journal <= debits[0] || goldSound <= journal || notification <= goldSound)
             {
                 StagedMethods.Remove(__originalMethod);
-                Plugin.Logger?.LogWarning("[Items] Cart wallet guard not installed for " + __originalMethod.Name + "; native behavior preserved.");
+                if (LoggedMismatchMethods.Add(__originalMethod))
+                    Plugin.Logger?.LogWarning("[Items] Cart wallet guard IL mismatch for " + __originalMethod.Name + "; native behavior preserved.");
                 return original;
             }
 

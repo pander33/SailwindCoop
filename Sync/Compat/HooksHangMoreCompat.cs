@@ -39,6 +39,9 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _attachedItems; // internal static Dictionary<PickupableItem, AttachableItemHolder>
         private static MethodInfo _hookedRodPostfix; // AttachableFishingRodPatches+FishingRodFishPatches.Postfix
         private static MethodInfo _hookedFoodDry;    // HangableFoodPatches+FoodStatePatches.HangDry
+        private static MethodInfo _anchorAwakePatch; // AttachableAnchorPatches+AnchorPatches.AwakePatch
+        private static FieldInfo _attachedOffsetsField; // Offsets.AttachedItems
+        private const string CloneAnchorSuffix = "_CoopClone_";
 
         // Suppress outgoing hook events during remote playback.
         private static bool _applying;
@@ -53,6 +56,8 @@ namespace SailwindCoop.Sync
             _syncEnabled = false;
             _hookedRodPostfix = null;
             _hookedFoodDry = null;
+            _anchorAwakePatch = null;
+            _attachedOffsetsField = null;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -80,6 +85,8 @@ namespace SailwindCoop.Sync
 
                 _hookedRodPostfix = ResolveHookedRodPostfix(asm);
                 _hookedFoodDry = ResolveHookedFoodDry(asm);
+                _anchorAwakePatch = ResolveAnchorAwakePatch(asm);
+                _attachedOffsetsField = asm?.GetType("HooksHangMore.Offsets")?.GetField("AttachedItems", BindingFlags.Public | BindingFlags.Static);
 
                 _syncEnabled = _attachItem != null && _detachItem != null && _attachedItem != null && _holder != null && _attachedItems != null;
                 if (_syncEnabled)
@@ -110,6 +117,31 @@ namespace SailwindCoop.Sync
             var type = asm?.GetType("HooksHangMore.HangableFoodPatches+FoodStatePatches");
             var method = type != null ? AccessTools.DeclaredMethod(type, "HangDry", new[] { typeof(FoodState), typeof(ShipItemFood) }) : null;
             return method != null && method.IsStatic ? method : null;
+        }
+
+        private static MethodInfo ResolveAnchorAwakePatch(Assembly asm)
+        {
+            if (asm == null) return null;
+            try
+            {
+                var type = asm.GetType("HooksHangMore.AttachableAnchorPatches+AnchorPatches");
+                if (type == null)
+                {
+                    try { type = asm.GetTypes().FirstOrDefault(t => t != null && t.Name == "AnchorPatches"); }
+                    catch (ReflectionTypeLoadException rtle)
+                    {
+                        type = rtle.Types?.FirstOrDefault(t => t != null && t.Name == "AnchorPatches");
+                    }
+                }
+                var method = type != null ? AccessTools.DeclaredMethod(type, "AwakePatch") : null;
+                if (method == null || !method.IsStatic) return null;
+                var args = method.GetParameters();
+                return args.Length >= 1 && args[0].ParameterType == typeof(Anchor) ? method : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
@@ -154,6 +186,26 @@ namespace SailwindCoop.Sync
             if (!IsInstalled) return;
             TryPatchGuardPrefix(harmony, _hookedRodPostfix, nameof(PreHookedRodFishUpdate), "hooked rod catch guard");
             TryPatchGuardPrefix(harmony, _hookedFoodDry, nameof(PreHookedFoodDry), "hanging food dry guard");
+            if (_anchorAwakePatch != null && _attachedOffsetsField != null)
+                TryPatchGuardPrefix(harmony, _anchorAwakePatch, nameof(PreAnchorAwakeEnsureCloneOffset), "clone anchor offset alias");
+        }
+
+        private static void PreAnchorAwakeEnsureCloneOffset(Anchor __0)
+        {
+            if (__0 == null || _attachedOffsetsField == null) return;
+            string name = __0.name;
+            if (string.IsNullOrEmpty(name)) return;
+            int mark = name.LastIndexOf(CloneAnchorSuffix, StringComparison.Ordinal);
+            if (mark <= 0) return;
+            try
+            {
+                if (!(_attachedOffsetsField.GetValue(null) is IDictionary dict) || dict.Contains(name))
+                    return;
+                string baseName = name.Substring(0, mark);
+                if (dict.Contains(baseName))
+                    dict[name] = dict[baseName];
+            }
+            catch (Exception error) { Report(error); }
         }
 
         private static void TryPatchGuardPrefix(HarmonyLib.Harmony harmony, MethodInfo target, string prefixName, string label)

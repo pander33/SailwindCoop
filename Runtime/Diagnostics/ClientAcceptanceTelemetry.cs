@@ -26,23 +26,51 @@ namespace SailwindCoop.Runtime
         public readonly double WorldOpenMs;
         public readonly double HandshakeMs;
         public readonly double BootstrapMs;
+        public readonly double SpawnWaitMs;
         public readonly double SceneLoadMs;
         public readonly double CatchUpMs;
         public readonly bool IsEmbedded;
         public readonly bool IsReconnect;
 
         public PublishedJoinSample(long joinTicket, double totalMs, double worldOpenMs, double handshakeMs,
-            double bootstrapMs, double sceneLoadMs, double catchUpMs, bool isEmbedded, bool isReconnect)
+            double bootstrapMs, double sceneLoadMs, double catchUpMs, bool isEmbedded, bool isReconnect,
+            double spawnWaitMs = 0.0)
         {
             JoinTicket = joinTicket;
             TotalMs = totalMs;
             WorldOpenMs = worldOpenMs;
             HandshakeMs = handshakeMs;
             BootstrapMs = bootstrapMs;
+            SpawnWaitMs = spawnWaitMs;
             SceneLoadMs = sceneLoadMs;
             CatchUpMs = catchUpMs;
             IsEmbedded = isEmbedded;
             IsReconnect = isReconnect;
+        }
+    }
+
+    internal readonly struct AbandonedJoinSample
+    {
+        public readonly long JoinTicket;
+        public readonly string LastStage;
+        public readonly double TotalMs;
+        public readonly double HandshakeMs;
+        public readonly double BootstrapMs;
+        public readonly double SpawnWaitMs;
+        public readonly double SceneLoadMs;
+        public readonly double CatchUpMs;
+
+        public AbandonedJoinSample(long joinTicket, string lastStage, double totalMs, double handshakeMs,
+            double bootstrapMs, double spawnWaitMs, double sceneLoadMs, double catchUpMs)
+        {
+            JoinTicket = joinTicket;
+            LastStage = lastStage ?? "connect";
+            TotalMs = totalMs;
+            HandshakeMs = handshakeMs;
+            BootstrapMs = bootstrapMs;
+            SpawnWaitMs = spawnWaitMs;
+            SceneLoadMs = sceneLoadMs;
+            CatchUpMs = catchUpMs;
         }
     }
 
@@ -58,14 +86,17 @@ namespace SailwindCoop.Runtime
         public readonly double WorldOpenP95Ms;
         public readonly double HandshakeP95Ms;
         public readonly double BootstrapP95Ms;
+        public readonly double SpawnWaitP95Ms;
         public readonly double SceneLoadP95Ms;
         public readonly double CatchUpP95Ms;
         public readonly PublishedJoinSample[] Samples;
+        public readonly AbandonedJoinSample? LastAbandoned;
 
         public ClientJoinTelemetrySnapshot(int publishedCount, int abandonedCount, double lastTotalMs,
             double totalP50Ms, double totalP95Ms, double totalP99Ms, double totalMaxMs,
             double worldOpenP95Ms, double handshakeP95Ms, double bootstrapP95Ms, double sceneLoadP95Ms,
-            double catchUpP95Ms, PublishedJoinSample[] samples)
+            double catchUpP95Ms, PublishedJoinSample[] samples,
+            double spawnWaitP95Ms = 0.0, AbandonedJoinSample? lastAbandoned = null)
         {
             PublishedCount = publishedCount;
             AbandonedCount = abandonedCount;
@@ -77,17 +108,27 @@ namespace SailwindCoop.Runtime
             WorldOpenP95Ms = worldOpenP95Ms;
             HandshakeP95Ms = handshakeP95Ms;
             BootstrapP95Ms = bootstrapP95Ms;
+            SpawnWaitP95Ms = spawnWaitP95Ms;
             SceneLoadP95Ms = sceneLoadP95Ms;
             CatchUpP95Ms = catchUpP95Ms;
             Samples = samples ?? Array.Empty<PublishedJoinSample>();
+            LastAbandoned = lastAbandoned;
         }
 
         public string FormatSummary()
         {
-            return string.Format(CultureInfo.InvariantCulture,
-                "published={0} abandoned={1} totalMs(p50={2:0.##},p95={3:0.##},p99={4:0.##},max={5:0.##}) stagesP95Ms(open={6:0.##},hs={7:0.##},boot={8:0.##},scene={9:0.##},catchup={10:0.##})",
+            string summary = string.Format(CultureInfo.InvariantCulture,
+                "published={0} abandoned={1} totalMs(p50={2:0.##},p95={3:0.##},p99={4:0.##},max={5:0.##}) stagesP95Ms(open={6:0.##},hs={7:0.##},boot={8:0.##},spawnWait={9:0.##},scene={10:0.##},catchup={11:0.##})",
                 PublishedCount, AbandonedCount, TotalP50Ms, TotalP95Ms, TotalP99Ms, TotalMaxMs,
-                WorldOpenP95Ms, HandshakeP95Ms, BootstrapP95Ms, SceneLoadP95Ms, CatchUpP95Ms);
+                WorldOpenP95Ms, HandshakeP95Ms, BootstrapP95Ms, SpawnWaitP95Ms, SceneLoadP95Ms, CatchUpP95Ms);
+            if (LastAbandoned.HasValue)
+            {
+                var a = LastAbandoned.Value;
+                summary += string.Format(CultureInfo.InvariantCulture,
+                    " lastAbandoned(stage={0},total={1:0.##},hs={2:0.##},boot={3:0.##},spawnWait={4:0.##},scene={5:0.##},catchup={6:0.##})",
+                    a.LastStage, a.TotalMs, a.HandshakeMs, a.BootstrapMs, a.SpawnWaitMs, a.SceneLoadMs, a.CatchUpMs);
+            }
+            return summary;
         }
     }
 
@@ -272,6 +313,7 @@ namespace SailwindCoop.Runtime
         private readonly Queue<PublishedJoinSample> _joinSamples = new Queue<PublishedJoinSample>(MaxJoinSamples);
         private int _publishedJoinCount;
         private int _abandonedJoinCount;
+        private AbandonedJoinSample? _lastAbandonedJoin;
 
         private readonly Dictionary<Guid, long> _activeOps = new Dictionary<Guid, long>();
         private readonly LinkedList<Guid> _activeOpOrder = new LinkedList<Guid>();
@@ -329,7 +371,7 @@ namespace SailwindCoop.Runtime
                 if (joinTicket <= _highestTicket) return;
                 long now = _clockTicks();
                 if (_activeJoin != null && !_activeJoin.Published)
-                    _abandonedJoinCount++;
+                    RecordAbandonedJoinLocked(_activeJoin, now);
                 _highestTicket = joinTicket;
                 bool matchedPendingOpen = _pendingWorldOpenTicket == joinTicket;
                 double openMs = matchedPendingOpen ? _pendingWorldOpenMs : 0.0;
@@ -458,15 +500,43 @@ namespace SailwindCoop.Runtime
                 double totalMs = TelemetryPercentiles.TicksToMs(end - connect, _frequency);
                 double handshakeMs = TelemetryPercentiles.TicksToMs(hs - connect, _frequency);
                 double bootstrapMs = TelemetryPercentiles.TicksToMs(boot - hs, _frequency);
+                double spawnWaitMs = TelemetryPercentiles.TicksToMs(sceneStart - boot, _frequency);
                 double sceneLoadMs = TelemetryPercentiles.TicksToMs(sceneEnd - sceneStart, _frequency);
                 double catchUpMs = TelemetryPercentiles.TicksToMs(catchUpEnd - sceneEnd, _frequency);
 
                 var sample = new PublishedJoinSample(
                     joinTicket, totalMs, _activeJoin.WorldOpenMs, handshakeMs, bootstrapMs, sceneLoadMs, catchUpMs,
-                    _activeJoin.IsEmbedded, _activeJoin.IsReconnect);
+                    _activeJoin.IsEmbedded, _activeJoin.IsReconnect, spawnWaitMs);
                 TelemetryPercentiles.EnqueueBounded(_joinSamples, sample, MaxJoinSamples);
                 _publishedJoinCount++;
             }
+        }
+
+        private void RecordAbandonedJoinLocked(ActiveJoin join, long now)
+        {
+            _abandonedJoinCount++;
+            long connect = join.ConnectTicks;
+            long end = now >= connect ? now : connect;
+            long hs = join.HasHandshakeAck ? ClampMonotonic(join.HandshakeAckTicks, connect, end) : connect;
+            long boot = join.HasBootstrapReady ? ClampMonotonic(join.BootstrapReadyTicks, hs, end) : hs;
+            long sceneStart = join.HasSceneLoadStart ? ClampMonotonic(join.SceneLoadStartTicks, boot, end) : boot;
+            long sceneEnd = join.HasSceneLoaded ? ClampMonotonic(join.SceneLoadedTicks, sceneStart, end) : sceneStart;
+            long catchUpEnd = join.HasCatchUpComplete ? ClampMonotonic(join.CatchUpCompleteTicks, sceneEnd, end) : sceneEnd;
+            string stage = join.HasCatchUpComplete ? "publish"
+                : join.HasSceneLoaded ? "catchup"
+                : join.HasSceneLoadStart ? "scene_loading"
+                : join.HasBootstrapReady ? "spawn_wait"
+                : join.HasHandshakeAck ? "bootstrap"
+                : "handshake";
+            _lastAbandonedJoin = new AbandonedJoinSample(
+                join.Ticket,
+                stage,
+                TelemetryPercentiles.TicksToMs(end - connect, _frequency),
+                join.HasHandshakeAck ? TelemetryPercentiles.TicksToMs(hs - connect, _frequency) : 0.0,
+                join.HasBootstrapReady ? TelemetryPercentiles.TicksToMs(boot - hs, _frequency) : 0.0,
+                join.HasSceneLoadStart ? TelemetryPercentiles.TicksToMs(sceneStart - boot, _frequency) : 0.0,
+                join.HasSceneLoaded ? TelemetryPercentiles.TicksToMs(sceneEnd - sceneStart, _frequency) : 0.0,
+                join.HasCatchUpComplete ? TelemetryPercentiles.TicksToMs(catchUpEnd - sceneEnd, _frequency) : 0.0);
         }
 
         internal void AbandonJoinAttempt(long joinTicket)
@@ -481,7 +551,7 @@ namespace SailwindCoop.Runtime
                 }
                 if (_activeJoin != null && _activeJoin.Ticket == joinTicket && !_activeJoin.Published)
                 {
-                    _abandonedJoinCount++;
+                    RecordAbandonedJoinLocked(_activeJoin, _clockTicks());
                     _activeJoin = null;
                 }
             }
@@ -494,13 +564,15 @@ namespace SailwindCoop.Runtime
                 int count = _joinSamples.Count;
                 if (count == 0)
                     return new ClientJoinTelemetrySnapshot(_publishedJoinCount, _abandonedJoinCount, 0.0,
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Array.Empty<PublishedJoinSample>());
+                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Array.Empty<PublishedJoinSample>(),
+                        0.0, _lastAbandonedJoin);
 
                 PublishedJoinSample[] copy = _joinSamples.ToArray();
                 var totals = new double[count];
                 var opens = new double[count];
                 var handshakes = new double[count];
                 var boots = new double[count];
+                var spawnWaits = new double[count];
                 var scenes = new double[count];
                 var catchUps = new double[count];
                 for (int i = 0; i < count; i++)
@@ -509,6 +581,7 @@ namespace SailwindCoop.Runtime
                     opens[i] = copy[i].WorldOpenMs;
                     handshakes[i] = copy[i].HandshakeMs;
                     boots[i] = copy[i].BootstrapMs;
+                    spawnWaits[i] = copy[i].SpawnWaitMs;
                     scenes[i] = copy[i].SceneLoadMs;
                     catchUps[i] = copy[i].CatchUpMs;
                 }
@@ -516,6 +589,7 @@ namespace SailwindCoop.Runtime
                 Array.Sort(opens);
                 Array.Sort(handshakes);
                 Array.Sort(boots);
+                Array.Sort(spawnWaits);
                 Array.Sort(scenes);
                 Array.Sort(catchUps);
 
@@ -532,7 +606,9 @@ namespace SailwindCoop.Runtime
                     TelemetryPercentiles.NearestRank(boots, count, 95),
                     TelemetryPercentiles.NearestRank(scenes, count, 95),
                     TelemetryPercentiles.NearestRank(catchUps, count, 95),
-                    copy);
+                    copy,
+                    TelemetryPercentiles.NearestRank(spawnWaits, count, 95),
+                    _lastAbandonedJoin);
             }
         }
 

@@ -39,6 +39,10 @@ namespace SailwindCoop.WorldServer
         internal bool ScopedReacquired;
         internal bool ScopedRetired;
         internal bool ScopedManifestOverflow;
+        internal string LastPrepareDispatch;
+        internal int PrepareDispatchCount;
+        internal bool AnyReadyReceived;
+        internal string LastReadyReject;
     }
 
     /// <summary>
