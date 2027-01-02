@@ -156,9 +156,10 @@ namespace SailwindCoop.Sync
             {
                 bool held = LocalHeld;
                 bool remote = SessionGateway.DrivesRemoteBoat(_boatId);
-                bool reattach = _gate.NeedsPickup(held, remote && SessionGateway.IsDedicatedPlaying);
-                if (held && remote) SendRequest(true, reattach);
-                else if (_gate.NeedsDrop(held, remote, SessionGateway.LocalNetId(), _holder))
+                if (!remote || !SessionGateway.HasRemoteAnchorWriter(_boatId)) return;
+                bool reattach = _gate.NeedsPickup(held, SessionGateway.IsDedicatedPlaying);
+                if (held) SendRequest(true, reattach);
+                else if (_gate.NeedsDrop(held, true, SessionGateway.LocalNetId(), _holder))
                 {
                     _holder = 0; // No blind replay; another retry needs fresh authoritative evidence.
                     SendRequest(false, true);
@@ -225,6 +226,7 @@ namespace SailwindCoop.Sync
             _holder = 0;
             _remoteHeldPose = null;
             _hasRemoteRopeLength = false;
+            _sentRequest = null;
             _sentReqNonZeroVel = false;
             _remotePoseTick = long.MinValue;
             ClearPlayback(); _haveFrame = false; _haveLast = false;
@@ -232,17 +234,22 @@ namespace SailwindCoop.Sync
             if (_collider != null) _collider.isTrigger = false;
             if (SessionGateway.SimulatesBoat(_boatId))
             {
+                _haveReqLast = false;
                 RestoreSlaved();
                 if (_body != null) _body.isKinematic = _anchor.IsSet() || HooksHangMoreCompat.IsAttached(_anchor);
                 SendState(reliable: true);
             }
             else if (SessionGateway.DrivesRemoteBoat(_boatId))
             {
-                SendRequest(false, true, throwVelocity);
+                if (SessionGateway.HasRemoteAnchorWriter(_boatId))
+                    SendRequest(false, true, throwVelocity);
+                else
+                    _haveReqLast = false;
                 EnsureSlaved(false);
             }
             else
             {
+                _haveReqLast = false;
                 RestoreSlaved();
             }
             Plugin.Logger.LogInfo("[AnchorSync] drop boat=" + _boatId);
@@ -694,10 +701,14 @@ namespace SailwindCoop.Sync
             ClearReleasedOutline();
         }
 
-        private void SendRequest(bool held, bool transition, Vector3 throwVelocity = default(Vector3))
+        private bool TryPrepareOutgoingRequest(bool held, bool transition, out uint request)
         {
-            if (Staging) return;
-            uint request = 0;
+            request = 0;
+            if (Staging || !SessionGateway.HasRemoteAnchorWriter(_boatId))
+            {
+                if (!held) _haveReqLast = false;
+                return false;
+            }
             if (transition)
             {
                 request = unchecked(++_nextRequest);
@@ -705,6 +716,12 @@ namespace SailwindCoop.Sync
                 _gate.ObserveHolder(0, 0);
                 _gate.Begin(request);
             }
+            return true;
+        }
+
+        private void SendRequest(bool held, bool transition, Vector3 throwVelocity = default(Vector3))
+        {
+            if (!TryPrepareOutgoingRequest(held, transition, out uint request)) return;
             long tick = _clock.ServerTick;
             bool onDeck = held && GameState.currentBoat == _boat;
             CoordFrame frame = onDeck ? CoordFrame.Boat : CoordFrame.World;
@@ -712,7 +729,7 @@ namespace SailwindCoop.Sync
             Vector3 vel;
             if (!held)
             {
-                vel = _body != null ? _body.velocity + throwVelocity : throwVelocity;
+                vel = (_body != null && !_body.isKinematic ? _body.velocity : Vector3.zero) + throwVelocity;
                 if (vel == Vector3.zero && _haveReqLast && tick - _reqLastTick >= 15)
                 {
                     Vector3 prevWorld = _reqLastFrame == CoordFrame.Boat && _boat != null
@@ -1204,7 +1221,7 @@ namespace SailwindCoop.Sync
         private FreeAnchorPlayback _freePlayback;
         private void ClearPlayback()
         {
-            _slave.Clear();
+            _slave?.Clear();
             _freePlayback = default;
         }
 

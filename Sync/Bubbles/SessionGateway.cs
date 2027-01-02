@@ -64,6 +64,12 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        internal static bool HasRemoteAnchorWriter(ushort boatId)
+        {
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            return dedicated == null || dedicated.HasRemoteAnchorWriter(boatId);
+        }
+
         /// <summary>
         /// True if <paramref name="boatId"/> is a vessel tracked by <c>WorldServer.Database</c>
         /// (or always true outside Dedicated/Embedded sessions). Unpurchased showroom hulls and

@@ -184,4 +184,308 @@ internal static partial class Program
             "late follower receives the current reliable anchor baseline");
 
     }
+
+    private static void TestAnchorGrantBeforeFirstHullPose(string root)
+    {
+        var cfg = new ServerConfig
+        {
+            WorldId = "anchor-grant-before-pose",
+            Port = 0,
+            RequireScopedAuthorityV1 = true,
+            UseRealStarterWorld = false,
+            ShareMods = false,
+        };
+        var wire = new CapturingTransport { CaptureEnvelopePayload = true };
+        using (var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg))
+        {
+            var pos = new Vector3(1500, 8, 1500);
+            var boat = host.Database.AddStarterVessel(101, pos);
+            boat.PrefabIndex = 90;
+            boat.Generation = 2;
+            uint deckItemId = host.Database.AllocateItemId();
+            host.Database.Items[deckItemId] = new ItemRecord
+            {
+                ItemId = deckItemId,
+                PrefabIndex = 12,
+                Placement = ItemPlacementKind.VesselDeck,
+                VesselId = boat.VesselId,
+                LocalPos = new Vector3(0f, 1f, 0f),
+                LocalRot = Quaternion.identity,
+            };
+
+            WorldClientSession Join(uint sid)
+            {
+                var key = ScopedBegin(host, cfg, wire, sid, Vector3.zero, boat);
+                ScopedSceneReady(host, key);
+                ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
+                return host.Sessions.ById[sid];
+            }
+
+            var leader = Join(90);
+            var follower = Join(91);
+
+            // Notification form 1 (BubbleAssignMsg) before lease grant: AnchorTransfers[boat] == 0, FencedBoatIndices has boat.
+            var preAssign = wire.Sent.Where(p => p.SessionId == 91).Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
+            int preIdx = Array.IndexOf(preAssign.SlavedBoatIndices, boat.BoatIndex);
+            Assert(preIdx >= 0 && preAssign.AnchorTransfers != null && preAssign.AnchorTransfers[preIdx] == 0u &&
+                preAssign.FencedBoatIndices != null && preAssign.FencedBoatIndices.Contains(boat.BoatIndex),
+                "before scoped lease grant, follower BubbleAssign carries AnchorTransfer == 0 and fenced hull");
+
+            // While transfer == 0, outgoing anchor requests MUST be dropped (not routed to leader) and deck items fenced.
+            wire.Sent.Clear();
+            ScopedSend(host, 91, new AnchorRequestMsg
+            {
+                BoatIndex = boat.BoatIndex,
+                Generation = boat.Generation,
+                Frame = CoordFrame.World,
+                Rot = Quaternion.identity,
+                RequestId = 10,
+                Held = true,
+            });
+            Assert(!wire.Sent.Any(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorRequest),
+                "anchor request must be dropped while transfer == 0");
+
+            ScopedSend(host, 91, new ItemRequestMsg
+            {
+                IsInteraction = true,
+                InstanceId = (int)deckItemId,
+                PrefabIndex = 12,
+                Action = ItemAction.Pickup,
+                Frame = CoordFrame.Boat,
+                BoatIndex = boat.BoatIndex,
+                RequestId = 101,
+            });
+            Assert(!wire.Sent.Any(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.ItemRequest),
+                "deck item request must be blocked while transfer == 0");
+            Assert(wire.Sent.Any(p => p.SessionId == 91 && p.Msg is BubbleControlEnvelopeMsg env &&
+                DeckFenceWire.TryReadItemRequestRejected(env, out var rej) &&
+                rej.RequestId == 101 && rej.Reason == ItemRejectReason.HandoverFence),
+                "deck item request receives HandoverFence rejection before grant");
+
+            // Grant lease T (still BEFORE first stamped hull pose).
+            wire.Sent.Clear();
+            var lease = AcquireScopedLease(host, wire, 90, boat.BoatIndex);
+            Assert(lease.Transfer != 0u, "acquired scoped lease must carry non-zero transfer T");
+
+            // Notification form 2 (DeckFenceStateFrame): Fenced == true, AuthorityTransfer == T.
+            Assert(wire.Sent.Any(p => p.SessionId == 91 && p.Msg is BubbleControlEnvelopeMsg env &&
+                DeckFenceWire.TryReadFenceState(env, out var frame) &&
+                frame.BoatIndex == boat.BoatIndex && frame.Generation == boat.Generation &&
+                frame.Fenced && frame.AuthorityTransfer == lease.Transfer &&
+                p.Method == DeliveryMethod.ReliableOrdered),
+                "DeckFenceStateFrame delivers transfer T while keeping item deck fenced");
+
+            // Notification form 1 (BubbleAssignMsg) while still awaiting first stamped pose:
+            // joining a third member triggers BubbleAssign with AnchorTransfer == T and FencedBoatIndices still containing boat.
+            wire.Sent.Clear();
+            var follower2 = Join(92);
+            var grantedAssign = wire.Sent.Where(p => p.SessionId == 91).Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
+            int grantedIdx = Array.IndexOf(grantedAssign.SlavedBoatIndices, boat.BoatIndex);
+            Assert(grantedIdx >= 0 && grantedAssign.AnchorTransfers != null &&
+                grantedAssign.AnchorTransfers[grantedIdx] == lease.Transfer &&
+                grantedAssign.FencedBoatIndices != null && grantedAssign.FencedBoatIndices.Contains(boat.BoatIndex),
+                "BubbleAssign notification form also delivers transfer T while hull remains fenced awaiting first pose");
+
+            // Anchor control IS routed before first stamped hull pose.
+            wire.Sent.Clear();
+            ScopedSend(host, 91, new AnchorRequestMsg
+            {
+                BoatIndex = boat.BoatIndex,
+                Generation = boat.Generation,
+                Frame = CoordFrame.World,
+                Rot = Quaternion.identity,
+                RequestId = 11,
+                Held = true,
+            });
+            Assert(wire.Sent.Count(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e &&
+                e.InnerMsgType == MsgType.AnchorRequest && e.TrueSenderNetId == follower.NetId) == 1,
+                "after grant T, valid anchor control request routes before first stamped hull pose");
+
+            // Stale generation requests are rejected even after grant T.
+            wire.Sent.Clear();
+            foreach (uint staleGen in new[] { boat.Generation - 1, boat.Generation + 1 })
+            {
+                ScopedSend(host, 91, new AnchorRequestMsg
+                {
+                    BoatIndex = boat.BoatIndex,
+                    Generation = staleGen,
+                    Frame = CoordFrame.World,
+                    Rot = Quaternion.identity,
+                    RequestId = 12,
+                    Held = true,
+                });
+            }
+            Assert(!wire.Sent.Any(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorRequest),
+                "stale generation anchor requests must be rejected");
+
+            // Stale writer / stale generation AnchorStateMsg rejected; valid writer T relayed before first pose.
+            void SendAnchorState(uint sid, uint bubble, uint epoch, uint senderNetId, uint generation, uint transfer)
+            {
+                var state = new AnchorStateMsg
+                {
+                    BoatIndex = boat.BoatIndex,
+                    Generation = generation,
+                    AuthorityTransfer = transfer,
+                    Frame = CoordFrame.World,
+                    Rot = Quaternion.identity,
+                    Revision = 1,
+                    RequesterNetId = follower.NetId,
+                    RequestId = 11,
+                };
+                var bw = new NetDataWriter();
+                state.Serialize(bw);
+                var env = new RelayStampedEnvelopeMsg
+                {
+                    BubbleId = bubble,
+                    BubbleEpoch = epoch,
+                    TrueSenderNetId = senderNetId,
+                    InnerMsgType = MsgType.AnchorState,
+                    InnerPayload = bw.CopyData(),
+                };
+                var w = new NetDataWriter();
+                env.Serialize(w);
+                host.OnPacketReceived(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    MsgType.RelayStampedEnvelope, new ArraySegment<byte>(w.CopyData()));
+            }
+
+            wire.Sent.Clear();
+            SendAnchorState(90, lease.Bubble, lease.Epoch, leader.NetId, boat.Generation, 0u);
+            SendAnchorState(90, lease.Bubble, lease.Epoch, leader.NetId, boat.Generation, lease.Transfer + 1u);
+            SendAnchorState(90, lease.Bubble, lease.Epoch, leader.NetId, boat.Generation - 1u, lease.Transfer);
+            SendAnchorState(90, lease.Bubble, lease.Epoch + 1u, leader.NetId, boat.Generation, lease.Transfer);
+            SendAnchorState(91, lease.Bubble, lease.Epoch, follower.NetId, boat.Generation, lease.Transfer);
+            Assert(!wire.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorState),
+                "stale transfer, zero transfer, stale generation, stale epoch and wrong writer must be rejected");
+
+            SendAnchorState(90, lease.Bubble, lease.Epoch, leader.NetId, boat.Generation, lease.Transfer);
+            Assert(wire.Sent.Count(p => p.SessionId == 91 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorState) == 1 &&
+                wire.Sent.Count(p => p.SessionId == 92 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorState) == 1,
+                "current writer T anchor state reaches followers before first stamped hull pose");
+
+            // Deck item custody MUST stay gated before first stamped hull pose.
+            wire.Sent.Clear();
+            ScopedSend(host, 91, new ItemRequestMsg
+            {
+                IsInteraction = true,
+                InstanceId = (int)deckItemId,
+                PrefabIndex = 12,
+                Action = ItemAction.Pickup,
+                Frame = CoordFrame.Boat,
+                BoatIndex = boat.BoatIndex,
+                RequestId = 102,
+            });
+            Assert(!wire.Sent.Any(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.ItemRequest),
+                "deck custody must remain gated until first stamped hull pose");
+            Assert(wire.Sent.Any(p => p.SessionId == 91 && p.Msg is BubbleControlEnvelopeMsg env &&
+                DeckFenceWire.TryReadItemRequestRejected(env, out var rej) &&
+                rej.RequestId == 102 && rej.Reason == ItemRejectReason.HandoverFence),
+                "deck item request still rejected with HandoverFence before first stamped hull pose");
+
+            // First stamped hull pose opens the deck fence while keeping the same transfer T.
+            wire.Sent.Clear();
+            ScopedSend(host, 90, new BoatStateMsg
+            {
+                BoatIndex = boat.BoatIndex,
+                Tick = 1500,
+                RealPos = pos,
+                Rot = Quaternion.identity,
+            }, stamps: new[] { new ScopedPoseStamp(lease) });
+            Assert(wire.Sent.Any(p => p.SessionId == 91 && p.Msg is BubbleControlEnvelopeMsg env &&
+                DeckFenceWire.TryReadFenceState(env, out var frame) &&
+                frame.BoatIndex == boat.BoatIndex && frame.Generation == boat.Generation &&
+                !frame.Fenced && frame.AuthorityTransfer == lease.Transfer),
+                "first stamped pose clears deck fence with same transfer T");
+
+            wire.Sent.Clear();
+            ScopedSend(host, 91, new ItemRequestMsg
+            {
+                IsInteraction = true,
+                InstanceId = (int)deckItemId,
+                PrefabIndex = 12,
+                Action = ItemAction.Pickup,
+                Frame = CoordFrame.Boat,
+                BoatIndex = boat.BoatIndex,
+                RequestId = 103,
+            });
+            Assert(wire.Sent.Count(p => p.SessionId == 90 && p.Msg is RelayStampedEnvelopeMsg e &&
+                e.InnerMsgType == MsgType.ItemRequest && e.TrueSenderNetId == follower.NetId) == 1,
+                "deck custody opens once first stamped hull pose arrives");
+        }
+
+        // Normal non-scoped mode: AnchorGrant returns bubble.BoatSetRevision and routes anchor control normally.
+        var legacyCfg = new ServerConfig
+        {
+            WorldId = "anchor-grant-legacy-rev",
+            Port = 0,
+            ShareMods = false,
+            UseRealStarterWorld = false,
+            RequireScopedAuthorityV1 = false,
+        };
+        var legacyTx = new ModApiSmokeTransport();
+        using (var legacyHost = new WorldServerHost(Path.Combine(root, legacyCfg.WorldId), legacyTx, legacyCfg))
+        {
+            var pos = legacyHost.Database.DefaultSpawnPos;
+            var vessel = legacyHost.Database.AddStarterVessel(101, pos);
+            vessel.PrefabIndex = 90;
+            uint JoinLegacy(uint sid)
+            {
+                uint id = AuthenticateModClient(legacyHost, legacyTx, sid, IdentityCrypto.GenerateIdentity(), "Legacy " + sid, null, out bool denied);
+                Assert(!denied && id != 0, "legacy join");
+                SendModWireMsg(legacyHost, sid, new PlayerStateMsg { NetId = id, Frame = CoordFrame.World, Pos = pos, Rot = Quaternion.identity });
+                return id;
+            }
+            uint first = JoinLegacy(82), second = JoinLegacy(83);
+            legacyHost.StepClustering(legacyHost.ClockMs + 500, true);
+            var bubble = legacyHost.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(first));
+            uint leaderNet = bubble.LeaderNetId;
+            uint leaderSid = legacyHost.Sessions.ByNetId[leaderNet].SessionId;
+            uint followerNet = leaderNet == first ? second : first;
+            uint followerSid = legacyHost.Sessions.ByNetId[followerNet].SessionId;
+
+            var assign = legacyTx.Sent.Where(p => p.SessionId == followerSid).Select(p => p.Msg).OfType<BubbleAssignMsg>().Last();
+            var decoded = (BubbleAssignMsg)DecodeScoped(assign);
+            int idx = Array.IndexOf(decoded.SlavedBoatIndices, vessel.BoatIndex);
+            Assert(idx >= 0 && decoded.AnchorTransfers[idx] == bubble.BoatSetRevision && bubble.BoatSetRevision != 0u,
+                "non-scoped BubbleAssign carries normal BoatSetRevision");
+
+            legacyTx.Sent.Clear();
+            SendModWireMsg(legacyHost, followerSid, new AnchorRequestMsg
+            {
+                BoatIndex = vessel.BoatIndex,
+                Generation = vessel.Generation,
+                Frame = CoordFrame.World,
+                Rot = Quaternion.identity,
+                RequestId = 21,
+                Held = true,
+            });
+            Assert(legacyTx.Sent.Count(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg e &&
+                e.InnerMsgType == MsgType.AnchorRequest && e.TrueSenderNetId == followerNet) == 1,
+                "non-scoped anchor request routes immediately without scoped lease");
+
+            void EmitLegacy(uint transfer)
+            {
+                var st = new AnchorStateMsg
+                {
+                    BoatIndex = vessel.BoatIndex,
+                    Generation = vessel.Generation,
+                    AuthorityTransfer = transfer,
+                    Frame = CoordFrame.World,
+                    Rot = Quaternion.identity,
+                    Revision = 4,
+                };
+                var w = new NetDataWriter();
+                Assert(ScopedItemStreams.TryWrite(w, bubble.BubbleId, bubble.BubbleEpoch, leaderNet, st), "legacy anchor envelope");
+                legacyHost.OnPacketReceived(leaderSid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    MsgType.RelayStampedEnvelope, new ArraySegment<byte>(w.Data, 1, w.Length - 1));
+            }
+            legacyTx.Sent.Clear();
+            EmitLegacy(0u);
+            EmitLegacy(bubble.BoatSetRevision + 1u);
+            Assert(!legacyTx.Sent.Any(p => p.SessionId == followerSid && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorState),
+                "non-scoped zero and stale BoatSetRevision anchor states rejected");
+            EmitLegacy(bubble.BoatSetRevision);
+            Assert(legacyTx.Sent.Count(p => p.SessionId == followerSid && p.Msg is RelayStampedEnvelopeMsg e && e.InnerMsgType == MsgType.AnchorState) == 1,
+                "non-scoped current BoatSetRevision anchor state relayed");
+        }
+    }
 }

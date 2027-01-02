@@ -1,6 +1,7 @@
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.Runtime
 {
@@ -38,17 +39,6 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        // Only the current reliable cut is retained. The item-deck fence has a
-        // different meaning from the writer grant (a valid writer can precede the first pose).
-        private readonly struct AnchorWriterCut
-        {
-            internal readonly uint Transfer;
-            internal readonly bool Fenced;
-            internal AnchorWriterCut(uint transfer, bool fenced) { Transfer = transfer; Fenced = fenced; }
-            internal bool NeedsBaseline(AnchorWriterCut previous, bool routeChanged) =>
-                Transfer != 0 && (routeChanged || previous.Transfer != Transfer || (previous.Fenced && !Fenced));
-        }
-
         private readonly System.Collections.Generic.Dictionary<ushort,AnchorWriterCut> _anchorTransfers =
             new System.Collections.Generic.Dictionary<ushort,AnchorWriterCut>();
 
@@ -60,46 +50,77 @@ namespace SailwindCoop.Runtime
             int i = 0;
             if (assign.AnchorTransfers != null)
             {
-                foreach (ushort boat in assign.SimulatedBoatIndices) next[boat] = new AnchorWriterCut(assign.AnchorTransfers[i++], fenced.Contains(boat));
-                foreach (ushort boat in assign.SlavedBoatIndices) next[boat] = new AnchorWriterCut(assign.AnchorTransfers[i++], fenced.Contains(boat));
-            }
-            foreach (var old in _anchorTransfers)
-            {
-                bool removed = !next.TryGetValue(old.Key, out var value);
-                if (routeChanged || removed || (old.Value.Transfer != 0 && old.Value.Transfer != value.Transfer))
+                foreach (ushort boat in assign.SimulatedBoatIndices)
                 {
-                    // A non-scoped transfer is the entire bubble's roster revision.
-                    // The retained hull has the same writer and existing applied pose;
-                    // invalidate only the anchor stream, not the hull pose readiness
-                    // needed e.g. by a suspended pier refit preview.
-                    bool resetBoatPoseReadiness = routeChanged || removed || SupportsScopedAuthorityV1;
-                    CoopBehaviour.Instance?.Anchor?.ForgetRemoteWriter(old.Key, resetBoatPoseReadiness);
+                    uint gen = !routeChanged && _anchorTransfers.TryGetValue(boat, out var prev) ? prev.Generation : 0u;
+                    next[boat] = new AnchorWriterCut(assign.AnchorTransfers[i++], fenced.Contains(boat), gen);
+                }
+                foreach (ushort boat in assign.SlavedBoatIndices)
+                {
+                    uint gen = !routeChanged && _anchorTransfers.TryGetValue(boat, out var prev) ? prev.Generation : 0u;
+                    next[boat] = new AnchorWriterCut(assign.AnchorTransfers[i++], fenced.Contains(boat), gen);
                 }
             }
 
-            // The assignment may already have activated the hull and tried to send
-            // against the old table. Reannounce from Update only AFTER installing the cut.
+            var forget = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<ushort, bool>>();
             var refresh = new System.Collections.Generic.List<ushort>();
+            foreach (var old in _anchorTransfers)
+            {
+                bool hasNext = next.TryGetValue(old.Key, out var value);
+                var transition = AnchorWriterCut.DecideTransition(
+                    hadPrevious: true, old.Value, hasNext, value, routeChanged, SupportsScopedAuthorityV1);
+                if (transition.ForgetWriter)
+                    forget.Add(new System.Collections.Generic.KeyValuePair<ushort, bool>(old.Key, transition.ResetBoatPoseReadiness));
+                if (transition.RefreshBaseline)
+                    refresh.Add(old.Key);
+            }
             foreach (var pair in next)
             {
-                _anchorTransfers.TryGetValue(pair.Key, out var previous);
-                if (pair.Value.NeedsBaseline(previous, routeChanged)) refresh.Add(pair.Key);
+                if (_anchorTransfers.ContainsKey(pair.Key)) continue;
+                var transition = AnchorWriterCut.DecideTransition(
+                    hadPrevious: false, default, hasNext: true, pair.Value, routeChanged, SupportsScopedAuthorityV1);
+                if (transition.ForgetWriter)
+                    forget.Add(new System.Collections.Generic.KeyValuePair<ushort, bool>(pair.Key, transition.ResetBoatPoseReadiness));
+                if (transition.RefreshBaseline)
+                    refresh.Add(pair.Key);
             }
+
+            // Install the new cut before resetting or rearming anchor sync so any
+            // follow-up sees the updated transfer table.
             _anchorTransfers.Clear();
             foreach (var pair in next) _anchorTransfers.Add(pair.Key, pair.Value);
-            foreach (ushort boat in refresh)
-                CoopBehaviour.Instance?.Anchor?.RefreshAnchorBaseline(boat, _authority.IsBubbleLeader);
+
+            var anchor = CoopBehaviour.Instance?.Anchor;
+            if (anchor == null) return;
+            for (int f = 0; f < forget.Count; f++)
+                anchor.ForgetRemoteWriter(forget[f].Key, forget[f].Value);
+            for (int r = 0; r < refresh.Count; r++)
+                anchor.RefreshAnchorBaseline(refresh[r], _authority.IsBubbleLeader);
         }
 
         private void ObserveAnchorFence(in DeckFenceStateFrame frame)
         {
             if (!_anchorTransfers.TryGetValue(frame.BoatIndex, out var old)) return;
-            var next = new AnchorWriterCut(frame.AuthorityTransfer, frame.Fenced);
-            if (old.Transfer != 0 && old.Transfer != next.Transfer)
-                CoopBehaviour.Instance?.Anchor?.ForgetRemoteWriter(frame.BoatIndex);
+            uint gen = frame.Generation != 0 ? frame.Generation : old.Generation;
+            var next = new AnchorWriterCut(frame.AuthorityTransfer, frame.Fenced, gen);
+            var transition = AnchorWriterCut.DecideTransition(
+                hadPrevious: true, old, hasNext: true, next, routeChanged: false, SupportsScopedAuthorityV1);
             _anchorTransfers[frame.BoatIndex] = next;
-            if (next.NeedsBaseline(old, routeChanged: false))
-                CoopBehaviour.Instance?.Anchor?.RefreshAnchorBaseline(frame.BoatIndex, _authority.IsBubbleLeader);
+            var anchor = CoopBehaviour.Instance?.Anchor;
+            if (anchor == null) return;
+            if (transition.ForgetWriter)
+                anchor.ForgetRemoteWriter(frame.BoatIndex, transition.ResetBoatPoseReadiness);
+            if (transition.RefreshBaseline)
+                anchor.RefreshAnchorBaseline(frame.BoatIndex, _authority.IsBubbleLeader);
+        }
+
+        internal bool HasRemoteAnchorWriter(ushort boat)
+        {
+            if (State != DedicatedClientState.Playing || !_authority.HasBubbleAssignment ||
+                _authority.IsBubbleLeader || !_authority.DrivesRemoteBoat(boat))
+                return false;
+            if (!SupportsScopedAuthorityV1) return true;
+            return _anchorTransfers.TryGetValue(boat, out var cut) && cut.Transfer != 0;
         }
 
         internal bool IsCurrentAnchorWriter(AnchorStateMsg a) =>

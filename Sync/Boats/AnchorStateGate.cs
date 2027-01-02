@@ -2,6 +2,61 @@ using System;
 
 namespace SailwindCoop.Sync
 {
+    internal readonly struct AnchorWriterCutTransition
+    {
+        internal readonly bool ForgetWriter;
+        internal readonly bool ResetBoatPoseReadiness;
+        internal readonly bool RefreshBaseline;
+
+        internal AnchorWriterCutTransition(bool forgetWriter, bool resetBoatPoseReadiness, bool refreshBaseline)
+        {
+            ForgetWriter = forgetWriter;
+            ResetBoatPoseReadiness = resetBoatPoseReadiness;
+            RefreshBaseline = refreshBaseline;
+        }
+    }
+
+    // Only the current reliable cut is retained. The item-deck fence has a
+    // different meaning from the writer grant (a valid writer can precede the first pose).
+    internal readonly struct AnchorWriterCut
+    {
+        internal readonly uint Transfer;
+        internal readonly bool Fenced;
+        internal readonly uint Generation;
+
+        internal AnchorWriterCut(uint transfer, bool fenced, uint generation = 0)
+        {
+            Transfer = transfer;
+            Fenced = fenced;
+            Generation = generation;
+        }
+
+        internal bool NeedsBaseline(AnchorWriterCut previous, bool routeChanged, bool generationChanged = false) =>
+            Transfer != 0 && (routeChanged || generationChanged || previous.Transfer != Transfer || (previous.Fenced && !Fenced));
+
+        internal static AnchorWriterCutTransition DecideTransition(
+            bool hadPrevious,
+            AnchorWriterCut previous,
+            bool hasNext,
+            AnchorWriterCut next,
+            bool routeChanged,
+            bool scoped)
+        {
+            bool removed = hadPrevious && !hasNext;
+            bool generationChanged = hadPrevious && hasNext &&
+                previous.Generation != 0 && next.Generation != 0 && previous.Generation != next.Generation;
+            bool activeTransferChanged = hadPrevious && previous.Transfer != 0 &&
+                (!hasNext || previous.Transfer != next.Transfer);
+            bool scopedOpening = scoped && hasNext && next.Transfer != 0 && (!hadPrevious || previous.Transfer == 0);
+            bool forgetWriter = removed || routeChanged || generationChanged ||
+                activeTransferChanged || scopedOpening;
+            bool resetBoatPoseReadiness = forgetWriter &&
+                (removed || routeChanged || generationChanged || (scoped && activeTransferChanged));
+            bool refreshBaseline = hasNext && next.NeedsBaseline(hadPrevious ? previous : default, routeChanged, generationChanged);
+            return new AnchorWriterCutTransition(forgetWriter, resetBoatPoseReadiness, refreshBaseline);
+        }
+    }
+
     /// <summary>Snapshots cannot undo a local pickup/drop before its authenticated host reply.</summary>
     internal sealed class AnchorStateGate
     {

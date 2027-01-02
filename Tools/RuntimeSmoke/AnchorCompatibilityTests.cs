@@ -17,6 +17,7 @@ internal static partial class Program
             VerifyNativeAnchorWinchInput);
         Test("Anchor tension: stationary winch load, phase and terminal reliable zero", VerifyAnchorTensionSamples);
         Test("Anchor baseline is reannounced on new grant and reopened deck without resetting pending hand", VerifyAnchorGrantBaseline);
+        Test("Anchor writer cut transitions gate 0->T requests and reset stale gates without 5s stall", TestAnchorWriterCutTransitions);
         Test("Anchor roster changes preserve the retained hull pose readiness", VerifyAnchorRosterReadiness);
         Test("Anchor drop retry and stale matching receipts retain their correlation", VerifyAnchorDropRetry);
         Test("Free anchor playback and the deferred game dispatcher use the checked path", VerifyAnchorProductionEntry);
@@ -114,6 +115,12 @@ internal static partial class Program
                 Exhaust();
                 Call(scoped,"ObserveAnchorFence",Fence(77u,true));
                 Assert(Attempts()==0,"late scoped grant must rearm exhausted follower");
+                // Scoped 0 -> T is a writer cut transition; establish an active hand/ACK under writer 77.
+                var activeGate=Field(child,"_gate").GetValue(child);
+                Assert(!ReferenceEquals(activeGate,gate) && !(bool)activeGate.GetType().GetProperty("HasPending").GetValue(activeGate),
+                    "0 -> T writer cut must clear any stale pre-grant gate");
+                Call(activeGate,"Begin",55u);
+                Set(child,"_holder",3u);
                 Exhaust();
                 Call(scoped,"ObserveAnchorFence",Fence(77u,false));
                 Assert(Attempts()==0,"same-transfer deck opening must rearm follower");
@@ -124,13 +131,364 @@ internal static partial class Program
                 Install(scoped,b,false,77,true,false);
                 Install(scoped,b,false,77,false,false);
                 Assert(Attempts()==0,"assignment can also communicate an actual deck reopening");
-                Assert(ReferenceEquals(Field(child,"_gate").GetValue(child),gate) &&
-                    (bool)gate.GetType().GetProperty("HasPending").GetValue(gate) &&
+                Assert(ReferenceEquals(Field(child,"_gate").GetValue(child),activeGate) &&
+                    (bool)activeGate.GetType().GetProperty("HasPending").GetValue(activeGate) &&
                     (uint)Field(child,"_holder").GetValue(child)==3u,
                     "baseline recovery must not replace the exact local hand/ACK");
             }
             finally { instance.SetValue(null,previous); }
         });
+    }
+
+    private static void TestAnchorWriterCutTransitions()
+    {
+        var pureClock = AnchorStateGate.Clock;
+        long now = 10_000;
+        AnchorStateGate.Clock = () => now;
+        try
+        {
+            // 1. Pure AnchorWriterCut.DecideTransition truth table.
+            AnchorWriterCut Cut(uint transfer, bool fenced, uint gen = 0) => new AnchorWriterCut(transfer, fenced, gen);
+            void ExpectCut(string label, bool hadPrev, AnchorWriterCut prev, bool hasNext, AnchorWriterCut next,
+                bool routeChanged, bool scoped, bool forget, bool poseReset, bool baseline)
+            {
+                var tr = AnchorWriterCut.DecideTransition(hadPrev, prev, hasNext, next, routeChanged, scoped);
+                Assert(tr.ForgetWriter == forget && tr.ResetBoatPoseReadiness == poseReset && tr.RefreshBaseline == baseline,
+                    label + $" (got forget={tr.ForgetWriter}, poseReset={tr.ResetBoatPoseReadiness}, baseline={tr.RefreshBaseline})");
+            }
+            ExpectCut("missing -> 0 same route", false, default, true, Cut(0, true), false, true, false, false, false);
+            ExpectCut("missing -> T scoped same route", false, default, true, Cut(77, true), false, true, true, false, true);
+            ExpectCut("0 -> 0 same route", true, Cut(0, true, 1), true, Cut(0, true, 1), false, true, false, false, false);
+            ExpectCut("0 -> T scoped clean opening (fenced)", true, Cut(0, true, 1), true, Cut(77, true, 1), false, true, true, false, true);
+            ExpectCut("0 -> T scoped clean opening (unfenced)", true, Cut(0, true, 1), true, Cut(77, false, 1), false, true, true, false, true);
+            ExpectCut("0 -> T scoped route change", true, Cut(0, true, 1), true, Cut(77, true, 1), true, true, true, true, true);
+            ExpectCut("0 -> T scoped generation change", true, Cut(0, true, 1), true, Cut(77, true, 2), false, true, true, true, true);
+            ExpectCut("T -> T deck open", true, Cut(77, true, 1), true, Cut(77, false, 1), false, true, false, false, true);
+            ExpectCut("T -> T idempotent duplicate", true, Cut(77, false, 1), true, Cut(77, false, 1), false, true, false, false, false);
+            ExpectCut("T -> T generation change", true, Cut(77, false, 1), true, Cut(77, false, 2), false, true, true, true, true);
+            ExpectCut("T -> T bubble/route change", true, Cut(77, false, 1), true, Cut(77, false, 1), true, true, true, true, true);
+            ExpectCut("T -> 0 scoped revocation", true, Cut(77, false, 1), true, Cut(0, true, 1), false, true, true, true, false);
+            ExpectCut("T -> U scoped replacement", true, Cut(77, false, 1), true, Cut(88, true, 1), false, true, true, true, true);
+            ExpectCut("T -> removed", true, Cut(77, false, 1), false, default, false, true, true, true, false);
+            ExpectCut("0 -> removed", true, Cut(0, true, 1), false, default, false, true, true, true, false);
+            ExpectCut("retained non-scoped T -> U", true, Cut(7, false), true, Cut(8, false), false, false, true, false, true);
+            ExpectCut("non-scoped route change T -> U", true, Cut(8, false), true, Cut(9, false), true, false, true, true, true);
+
+            // 2. Single pickup after 0 -> T, drop only on fresh authoritative holder, 5s timeout for real packet loss.
+            var postGrantGate = new AnchorStateGate();
+            const uint localPlayer = 3u, otherPlayer = 4u;
+            Assert(postGrantGate.NeedsPickup(held: true, follows: true), "next tick with held hand sends single pickup");
+            postGrantGate.Begin(91u);
+            Assert(!postGrantGate.NeedsPickup(held: true, follows: true), "pending pickup suppresses duplicate pickup");
+            now += 100;
+            Assert(!postGrantGate.Receive(5u, 0u, 0u, localPlayer) && postGrantGate.HasPending,
+                "real pending request holds back unrelated snapshots before 5s timeout");
+            now += AnchorStateGate.PendingTimeoutMs;
+            Assert(postGrantGate.ConsumePendingExpiry() && !postGrantGate.HasPending,
+                "real packet loss still expires after 5000ms");
+            Assert(postGrantGate.Receive(6u, 0u, 0u, localPlayer), "fresh baseline accepted after timeout");
+            postGrantGate.ObserveHolder(localPlayer, localPlayer);
+            Assert(!postGrantGate.NeedsPickup(held: true, follows: true), "confirmed hand does not re-send pickup");
+
+            var dropGate = new AnchorStateGate();
+            Assert(!dropGate.NeedsDrop(held: false, follows: true, local: localPlayer, owner: 0u),
+                "dropped during gap must not blindly send drop before authoritative holder");
+            Assert(!dropGate.NeedsDrop(held: false, follows: true, local: localPlayer, owner: otherPlayer),
+                "must never drop another player's anchor");
+            Assert(dropGate.Receive(1u, 0u, 0u, localPlayer), "fresh authoritative state accepted immediately");
+            Assert(dropGate.NeedsDrop(held: false, follows: true, local: localPlayer, owner: localPlayer),
+                "retry drop runs only when fresh authoritative state confirms holder == local");
+            dropGate.Begin(92u);
+            Assert(!dropGate.NeedsDrop(held: false, follows: true, local: localPlayer, owner: localPlayer),
+                "only one drop retry while pending");
+            Assert(!dropGate.Receive(2u, localPlayer, 91u, localPlayer) && dropGate.HasPending,
+                "stale ACK id rejected");
+            Assert(dropGate.Receive(2u, localPlayer, 92u, localPlayer) && !dropGate.HasPending,
+                "matching ACK closes drop gate");
+        }
+        finally
+        {
+            AnchorStateGate.Clock = pureClock;
+        }
+
+        // 3. End-to-end DedicatedClientSession + AnchorSync + BoatSync transitions on the compiled plugin assembly.
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type Get(string name) => assembly.GetType("SailwindCoop." + name, true);
+            object Uninitialized(Type type) => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            FieldInfo Field(object o, string name) => o.GetType().GetField(name, members);
+            void Set(object o, string name, object value) => Field(o, name).SetValue(o, value);
+            object Call(object o, string name, params object[] args) => o.GetType().GetMethods(members)
+                .Single(x => x.Name == name && x.GetParameters().Length == args.Length).Invoke(o, args);
+
+            var gateType = Get("Sync.AnchorStateGate");
+            var clockField = gateType.GetField("Clock", stat);
+            var previousRuntimeClock = clockField.GetValue(null);
+            long runtimeNow = 20_000;
+            clockField.SetValue(null, (Func<long>)(() => runtimeNow));
+
+            const ushort boat = 205;
+            const uint localNet = 3u;
+            var anchorType = Get("Sync.AnchorSync");
+            var child = Uninitialized(anchorType);
+            var fleetOwner = Uninitialized(anchorType);
+            var fleet = Uninitialized(Field(fleetOwner, "_fleet").FieldType);
+            var anchors = (System.Collections.IList)Activator.CreateInstance(Field(fleet, "_existing").FieldType);
+            anchors.Add(child);
+            Set(fleet, "_existing", anchors);
+            Set(fleetOwner, "_fleet", fleet);
+            Set(child, "_boatId", boat);
+            var stream = Activator.CreateInstance(Field(child, "_stream").FieldType, true);
+            Set(child, "_stream", stream);
+            Set(child, "_slave", Activator.CreateInstance(Field(child, "_slave").FieldType, true));
+            Set(child, "_gate", Activator.CreateInstance(gateType, true));
+
+            var boats = Uninitialized(Get("Sync.BoatSync"));
+            var clientBoats = (System.Collections.IDictionary)Activator.CreateInstance(Field(boats, "_clientBoats").FieldType);
+            Set(boats, "_clientBoats", clientBoats);
+            var hull = Uninitialized(boats.GetType().GetNestedType("ClientBoat", BindingFlags.NonPublic));
+            clientBoats.Add(boat, hull);
+            var poseField = Field(hull, "RemotePose");
+            bool HullReady() => (bool)poseField.FieldType.GetProperty("Ready", members).GetValue(poseField.GetValue(hull));
+            void MakeHullReady()
+            {
+                var pose = Activator.CreateInstance(poseField.FieldType);
+                Call(pose, "Receive", 100L);
+                Call(pose, "Receive", 101L);
+                Call(pose, "Placed", 101d);
+                poseField.SetValue(hull, pose);
+                Assert(HullReady(), "hull pose fixture must be ready");
+            }
+
+            var coopType = Get("Runtime.CoopBehaviour");
+            var coopInstance = coopType.GetField("<Instance>k__BackingField", stat);
+            var prevCoop = coopInstance.GetValue(null);
+            var coop = Uninitialized(coopType);
+            Set(coop, "<Anchor>k__BackingField", fleetOwner);
+            Set(coop, "<Boats>k__BackingField", boats);
+
+            var session = Uninitialized(Get("Runtime.DedicatedClientSession"));
+            var auth = Activator.CreateInstance(Field(session, "_authority").FieldType, true);
+            Set(session, "_authority", auth);
+            Set(session, "_anchorTransfers", Activator.CreateInstance(Field(session, "_anchorTransfers").FieldType));
+            Set(session, "<State>k__BackingField", Enum.Parse(Get("Runtime.DedicatedClientState"), "Playing"));
+            Set(session, "<SupportsScopedAuthorityV1>k__BackingField", true);
+            Set(coop, "<Dedicated>k__BackingField", session);
+            Set(coop, "<Authority>k__BackingField", auth);
+            coopInstance.SetValue(null, coop);
+
+            var nextReqField = anchorType.GetField("_nextRequest", stat);
+            var tryPrepareMethod = anchorType.GetMethod("TryPrepareOutgoingRequest", members);
+            bool TryPrepare(bool held, bool transition, out uint reqId)
+            {
+                var args = new object[] { held, transition, 0u };
+                bool ok = (bool)tryPrepareMethod.Invoke(child, args);
+                reqId = (uint)args[2];
+                return ok;
+            }
+            var retryField = Field(child, "_resyncRetry");
+            int RetryAttempts() => (int)retryField.FieldType.GetProperty("Attempts").GetValue(retryField.GetValue(child));
+            void ExhaustRetry()
+            {
+                object r = retryField.GetValue(child);
+                Call(r, "Arm");
+                for (int i = 0; i < 6; i++) Assert((bool)Call(r, "ShouldSendNow", 1f, .75f, 6), "retry budget");
+                Assert(!(bool)Call(r, "ShouldSendNow", 1f, .75f, 6), "budget exhausted");
+                retryField.SetValue(child, r);
+            }
+            bool WriterReady() => (bool)Call(session, "HasRemoteAnchorWriter", boat);
+            object Gate() => Field(child, "_gate").GetValue(child);
+            bool GatePending(object g) => (bool)gateType.GetProperty("HasPending").GetValue(g);
+            object AssignMsg(bool leader, uint transfer, bool fenced, bool includeBoat = true)
+            {
+                var msg = Activator.CreateInstance(Get("Net.BubbleAssignMsg"));
+                ushort[] boatsArr = includeBoat ? new[] { boat } : Array.Empty<ushort>();
+                Set(msg, "SimulatedBoatIndices", leader ? boatsArr : Array.Empty<ushort>());
+                Set(msg, "SlavedBoatIndices", leader ? Array.Empty<ushort>() : boatsArr);
+                Set(msg, "AnchorTransfers", includeBoat ? new[] { transfer } : Array.Empty<uint>());
+                Set(msg, "FencedBoatIndices", includeBoat && fenced ? new[] { boat } : Array.Empty<ushort>());
+                return msg;
+            }
+            void Assign(uint bubble, uint epoch, bool leader, uint transfer, bool fenced, bool routeChanged, bool includeBoat = true)
+            {
+                ushort[] boatsArr = includeBoat ? new[] { boat } : Array.Empty<ushort>();
+                Call(auth, "ApplyBubbleAssign", bubble, epoch, leader ? localNet : 2u, localNet,
+                    leader ? boatsArr : Array.Empty<ushort>(), leader ? Array.Empty<ushort>() : boatsArr, true);
+                Call(session, "InstallAnchorAssignment", AssignMsg(leader, transfer, fenced, includeBoat), routeChanged);
+            }
+            object FenceFrame(uint bubble, uint epoch, uint gen, uint transfer, bool fenced) =>
+                Activator.CreateInstance(Get("Net.DeckFenceStateFrame"), members, null,
+                    new object[] { bubble, epoch, boat, gen, fenced, transfer }, null);
+
+            try
+            {
+                // Missing entry in _anchorTransfers on a scoped follower blocks outgoing requests before _gate.Begin.
+                Call(auth, "ApplyBubbleAssign", 4u, 5u, 2u, localNet, Array.Empty<ushort>(), new[] { boat }, true);
+                Assert(!WriterReady(), "scoped follower without _anchorTransfers entry must not have ready anchor writer");
+                uint reqBefore = (uint)nextReqField.GetValue(null);
+                Set(child, "_haveReqLast", true);
+                Assert(!TryPrepare(true, true, out uint blockedPickupReq) && blockedPickupReq == 0u &&
+                    (uint)nextReqField.GetValue(null) == reqBefore && !GatePending(Gate()),
+                    "direct pickup SendRequest with missing entry must not increment request id or arm gate");
+                Assert(!TryPrepare(false, true, out uint blockedDropReq) && blockedDropReq == 0u &&
+                    (uint)nextReqField.GetValue(null) == reqBefore && !GatePending(Gate()) &&
+                    !(bool)Field(child, "_haveReqLast").GetValue(child),
+                    "direct drop SendRequest with missing entry must not arm gate and must clear stale carry velocity");
+
+                // 0 -> 0 stays blocked and idempotent (neither resets gate nor hull pose readiness).
+                Assign(4u, 5u, leader: false, transfer: 0u, fenced: true, routeChanged: true);
+                MakeHullReady();
+                var preGrantGate = Gate();
+                Assert((bool)Call(preGrantGate, "Receive", 100u, 0u, 0u, localNet), "seed high revision before grant");
+                Call(preGrantGate, "Begin", 55u);
+                Set(child, "_holder", localNet);
+                ExhaustRetry();
+                Assert(!WriterReady(), "transfer == 0 must block outgoing anchor requests");
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 1u, 0u, true));
+                Assert(!WriterReady() && ReferenceEquals(Gate(), preGrantGate) && HullReady() && RetryAttempts() == 6,
+                    "0 -> 0 fence must stay blocked without resetting gate, retry, or hull readiness");
+                Assign(4u, 5u, leader: false, transfer: 0u, fenced: true, routeChanged: false);
+                Assert(!WriterReady() && ReferenceEquals(Gate(), preGrantGate) && HullReady() && RetryAttempts() == 6,
+                    "0 -> 0 assignment must stay blocked without resetting gate, retry, or hull readiness");
+                Assert(!TryPrepare(true, true, out uint zeroBlockedReq) && zeroBlockedReq == 0u &&
+                    (uint)nextReqField.GetValue(null) == reqBefore,
+                    "transfer == 0 must block TryPrepareOutgoingRequest before allocating a request id");
+
+                // 0 -> T via ObserveAnchorFence after only 100 ms (no 5000 ms stall), preserving ready hull pose.
+                runtimeNow += 100;
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 1u, 77u, true));
+                Assert(WriterReady(), "0 -> T grant opens remote anchor writer even while deck remains fenced");
+                Assert(HullReady(), "clean 0 -> T opening must keep already ready hull pose");
+                Assert(RetryAttempts() == 0, "0 -> T must rearm baseline resync");
+                var gateAfterFence = Gate();
+                Assert(!ReferenceEquals(gateAfterFence, preGrantGate) && !GatePending(gateAfterFence) &&
+                    (uint)Field(child, "_holder").GetValue(child) == 0u,
+                    "0 -> T via ObserveAnchorFence must reset stale gate, pending request and holder");
+                Assert((bool)Call(gateAfterFence, "Receive", 1u, 0u, 0u, localNet),
+                    "fresh baseline with lower revision must be accepted in 100ms without 5000ms stall");
+                Assert(TryPrepare(true, true, out uint grantedReq) && grantedReq != 0u && GatePending(gateAfterFence),
+                    "after 0 -> T grant (even while deck fenced), outgoing pickup request arms gate normally");
+                Assert((bool)Call(gateAfterFence, "Receive", 2u, localNet, grantedReq, localNet) && !GatePending(gateAfterFence),
+                    "matching ACK closes post-grant pickup gate");
+
+                // T -> T (fenced -> unfenced and duplicate) must NOT reset gate or holder.
+                Call(gateAfterFence, "Begin", 61u);
+                Set(child, "_holder", localNet);
+                ExhaustRetry();
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 1u, 77u, false));
+                Assert(ReferenceEquals(Gate(), gateAfterFence) && GatePending(gateAfterFence) &&
+                    (uint)Field(child, "_holder").GetValue(child) == localNet && RetryAttempts() == 0 && HullReady(),
+                    "T -> T deck opening preserves exact gate/holder and rearms baseline");
+                ExhaustRetry();
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 1u, 77u, false));
+                Assert(ReferenceEquals(Gate(), gateAfterFence) && RetryAttempts() == 6,
+                    "duplicate T -> T open frame is completely idempotent");
+
+                // T -> 0 -> U: T -> 0 invalidates hull pose readiness and blocks requests; 0 -> U via InstallAnchorAssignment
+                // resets stale gate in 100ms without invalidating a hull pose ready during 0.
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 1u, 0u, true));
+                Assert(!WriterReady() && !HullReady() && !ReferenceEquals(Gate(), gateAfterFence),
+                    "T -> 0 must block requests, reset gate, and invalidate hull pose readiness");
+                MakeHullReady();
+                var gapGate = Gate();
+                Assert((bool)Call(gapGate, "Receive", 200u, 0u, 0u, localNet), "seed revision in 0 gap");
+                Call(gapGate, "Begin", 62u);
+                runtimeNow += 100;
+                Assign(4u, 5u, leader: false, transfer: 88u, fenced: true, routeChanged: false);
+                var gateAfterInstall = Gate();
+                Assert(WriterReady() && HullReady() && !ReferenceEquals(gateAfterInstall, gapGate) &&
+                    !GatePending(gateAfterInstall) && (bool)Call(gateAfterInstall, "Receive", 2u, 0u, 0u, localNet),
+                    "0 -> U via InstallAnchorAssignment resets stale gate in 100ms while preserving hull readiness");
+
+                // Generation change on same transfer performs full reset including hull pose readiness.
+                MakeHullReady();
+                Call(session, "ObserveAnchorFence", FenceFrame(4u, 5u, 2u, 88u, false));
+                Assert(!HullReady() && !ReferenceEquals(Gate(), gateAfterInstall),
+                    "hull generation change must perform full reset including hull pose readiness");
+
+                // Bubble/route change with same transfer performs full reset.
+                MakeHullReady();
+                var beforeBubble = Gate();
+                Assign(5u, 1u, leader: false, transfer: 88u, fenced: false, routeChanged: true);
+                Assert(!HullReady() && !ReferenceEquals(Gate(), beforeBubble),
+                    "bubble/route change must perform full reset even if transfer number matches");
+
+                // Direct T -> U in scoped mode performs full reset.
+                MakeHullReady();
+                var beforeReplace = Gate();
+                Assign(5u, 1u, leader: false, transfer: 99u, fenced: true, routeChanged: false);
+                Assert(!HullReady() && !ReferenceEquals(Gate(), beforeReplace),
+                    "scoped T -> U replacement must invalidate hull pose readiness and gate");
+
+                // Simulator idempotent T -> T never resets remote hand or stream state.
+                Assign(6u, 1u, leader: true, transfer: 50u, fenced: false, routeChanged: true);
+                Assert(Call(stream, "Next", false).ToString() == "Reliable" && Call(stream, "Next", false).ToString() == "None",
+                    "consume initial simulator baseline");
+                Set(child, "_holder", 9u);
+                Assign(6u, 1u, leader: true, transfer: 50u, fenced: false, routeChanged: false);
+                Assert((uint)Field(child, "_holder").GetValue(child) == 9u && Call(stream, "Next", false).ToString() == "None",
+                    "idempotent T -> T on simulator must never reset simulator hand or stream");
+
+                // Retained non-scoped mode is never blocked by transfer == 0 or missing entry,
+                // and preserves ready hull pose across roster revision bumps.
+                Set(session, "<SupportsScopedAuthorityV1>k__BackingField", false);
+                Assign(7u, 1u, leader: false, transfer: 0u, fenced: false, routeChanged: true, includeBoat: true);
+                Assert(WriterReady(), "non-scoped follower must not be blocked when transfer == 0");
+                ((System.Collections.IDictionary)Field(session, "_anchorTransfers").GetValue(session)).Clear();
+                Assert(WriterReady(), "non-scoped follower must not be blocked when _anchorTransfers entry is missing");
+                Assign(7u, 1u, leader: false, transfer: 10u, fenced: false, routeChanged: true);
+                MakeHullReady();
+                Assign(7u, 1u, leader: false, transfer: 11u, fenced: false, routeChanged: false);
+                Assert(HullReady() && WriterReady(), "retained non-scoped follower preserves ready hull pose across roster change");
+            }
+            finally
+            {
+                clockField.SetValue(null, previousRuntimeClock);
+                coopInstance.SetValue(null, prevCoop);
+            }
+        });
+
+        // 4. Cecil IL verification on the shipped plugin assembly.
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var types = plugin.MainModule.Types;
+            MethodDefinition Find(string type, string method) => types.Single(t => t.Name == type).Methods.Single(m => m.Name == method);
+            string[] Calls(string type, string method) => Find(type, method).Body.Instructions
+                .Where(i => i.Operand is MethodReference)
+                .Select(i => ((MethodReference)i.Operand).Name).ToArray();
+
+            var tick = Calls("AnchorSync", "Tick");
+            int tickGuard = Array.IndexOf(tick, "HasRemoteAnchorWriter");
+            int tickPickup = Array.IndexOf(tick, "NeedsPickup");
+            int tickDrop = Array.IndexOf(tick, "NeedsDrop");
+            int tickSend = Array.IndexOf(tick, "SendRequest");
+            Assert(tickGuard >= 0 && tickGuard < tickPickup && tickGuard < tickDrop && tickGuard < tickSend,
+                "AnchorSync.Tick must guard remote anchor writer readiness before NeedsPickup, NeedsDrop and SendRequest");
+
+            var sendReq = Calls("AnchorSync", "SendRequest");
+            var prepReq = Calls("AnchorSync", "TryPrepareOutgoingRequest");
+            int prepGuard = Array.IndexOf(prepReq, "HasRemoteAnchorWriter");
+            int prepBegin = Array.IndexOf(prepReq, "Begin");
+            Assert(sendReq.Length > 0 && sendReq[0] == "TryPrepareOutgoingRequest" &&
+                prepGuard >= 0 && prepGuard < prepBegin,
+                "AnchorSync.SendRequest must guard remote anchor writer readiness before _gate.Begin");
+            var dropCore = Calls("AnchorSync", "NotifyDropCore");
+            int dropGuard = Array.IndexOf(dropCore, "HasRemoteAnchorWriter");
+            int dropSend = Array.IndexOf(dropCore, "SendRequest");
+            int dropSlaved = Array.IndexOf(dropCore, "EnsureSlaved");
+            Assert(dropGuard >= 0 && dropGuard < dropSend && dropSend < dropSlaved,
+                "AnchorSync.NotifyDropCore must guard SendRequest on remote writer readiness while restoring slaved state");
+
+            var install = Calls("DedicatedClientSession", "InstallAnchorAssignment");
+            var observe = Calls("DedicatedClientSession", "ObserveAnchorFence");
+            Assert(install.Contains("DecideTransition") && observe.Contains("DecideTransition"),
+                "both InstallAnchorAssignment and ObserveAnchorFence must share AnchorWriterCut.DecideTransition");
+            Assert(Array.IndexOf(install, "Add") < Array.IndexOf(install, "RefreshAnchorBaseline") &&
+                Array.IndexOf(observe, "set_Item") < Array.IndexOf(observe, "RefreshAnchorBaseline"),
+                "both paths must install the new AnchorWriterCut before RefreshAnchorBaseline");
+        }
     }
 
     private static void VerifyAnchorRosterReadiness()
