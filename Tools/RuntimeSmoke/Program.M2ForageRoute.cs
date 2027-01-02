@@ -53,6 +53,59 @@ internal static partial class Program
         WithRuntimeAssembly(VerifyForageSessionProof);
     }
 
+    private static void VerifyForageNativeExport(string tempRoot)
+    {
+        WithVanillaSaveTypes((plugin, save) =>
+        {
+            const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+            var dbType = plugin.GetType("SailwindCoop.WorldServer.WorldDatabase", true);
+            var pack = plugin.GetType("SailwindCoop.Sync.WorldPackExporter", true);
+            var host = plugin.GetType("SailwindCoop.WorldServer.WorldServerHost", true);
+            var synth = plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+            var cooldown = save.GetField("itemSpawnerCooldowns");
+            var source = FormatterServices.GetUninitializedObject(save);
+            save.GetField("modData").SetValue(source, new System.Collections.Generic.Dictionary<string, string>());
+            save.GetField("day").SetValue(source, 10);
+            save.GetField("time").SetValue(source, 12f);
+            save.GetField("gameVersion").SetValue(source, 1);
+            var initial = new[] { -999f, 30f, -5f, 2f, 0f };
+            cooldown.SetValue(source, initial);
+            var db = dbType.GetMethod("CreateDefault").Invoke(null, new object[] { "forage-export" });
+            dbType.GetField("GameDay").SetValue(db, 10);
+            dbType.GetField("TimeOfDay").SetValue(db, 12f);
+            host.GetMethod("SeedForageIntoEphemeralSidecar", all).Invoke(null, new[] { db, (object)initial });
+            // Use the sanitized neutral template that today's import creates.
+            synth.GetMethod("SanitizeItemSpawnerCooldowns", all).Invoke(null, new[] { source });
+            byte[] template;
+            using (var stream = new System.IO.MemoryStream())
+            {
+                new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Serialize(stream, source);
+                template = stream.ToArray();
+            }
+            dbType.GetField("GameDay").SetValue(db, 11);
+            string path = System.IO.Path.Combine(tempRoot, "forage-export-fresh.save");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { db, path, template, (object)Guid.Empty, false, null });
+            using (var stream = System.IO.File.OpenRead(path))
+            {
+                var native = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(stream);
+                var actual = (float[])cooldown.GetValue(native);
+                Assert(actual.SequenceEqual(new[] { -999f, 6f, -5f, 0f, 0f }),
+                    "Export into an empty slot must restore the world sidecar's remaining active and permanent timers, preserve unused slots and clear expired state: " +
+                    string.Join(",", actual));
+            }
+            // Existing player disk fallback must not override newer world state.
+            cooldown.SetValue(source, new[] { -999f, 100f, -5f, 100f, -999f });
+            using (var stream = System.IO.File.Create(path))
+                new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Serialize(stream, source);
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { db, path, template, (object)Guid.NewGuid(), false, null });
+            using (var stream = System.IO.File.OpenRead(path))
+            {
+                var native = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(stream);
+                Assert(((float[])cooldown.GetValue(native)).SequenceEqual(new[] { -999f, 6f, -5f, 0f, 0f }),
+                    "A stale disk overlay cannot resurrect a collected spot or replace a server timer");
+            }
+        });
+    }
     private static void VerifyForageSessionProof(Assembly asm)
     {
         const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;

@@ -317,6 +317,7 @@ internal static partial class Program
         Test("M2 NPC horizon and kinematics follow the published WorldServer without Classic", VerifyM2NpcHorizonRoute);
         Test("Ocean phases may be published only by the assigned current WorldServer link", VerifyM2WavePhasePublisher);
         Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
+        Test("Native forage export restores authoritative cooldowns without a local scene", () => VerifyForageNativeExport(dir));
         Test("M2 ordered frame and Solo gates use real steps without a Classic object", VerifyM2OrderedFrameWithoutClassic);
         Test("Name settings and money hand UI work without a Classic transport", VerifyM2MenuNamesWithoutClassic);
         Test("M8 ships no Classic transport, version or redirect", VerifyM8ClassicTransportRemoved);
@@ -724,6 +725,7 @@ internal static partial class Program
             if (args.Contains("--m2-forage-only"))
             {
                 Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
+                Test("Native forage export restores authoritative cooldowns without a local scene", () => VerifyForageNativeExport(dir));
                 Console.WriteLine("M2 forage: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

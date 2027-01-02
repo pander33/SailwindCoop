@@ -140,8 +140,9 @@ namespace SailwindCoop.WorldServer
 
         // Initial LAB adapters cannot assert that an arbitrary sidecar has no references to
         // an item. Fail closed even for an apparently unrelated mod instead of erasing its data.
-        internal static bool KnownSidecar(string k)=>k==Key||WorldPrefabAuthority.IsReserved(k)||AdminItemTrash.IsReserved(k)||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
-            k=="world_spawn"||k=="world_houses"||k==HostCrewRecord.Key||k==ServerModCompatCoordinator.SidecarPinnedCaps;
+        internal static bool KnownSidecar(string k,byte[] payload=null)=>k==Key||WorldPrefabAuthority.IsReserved(k)||AdminItemTrash.IsReserved(k)||AdminSpawnLedger.IsReserved(k)||k==DurableWorldLayout.FeatureSidecar||
+            k=="world_spawn"||k=="world_houses"||k==HostCrewRecord.Key||k==ServerModCompatCoordinator.SidecarPinnedCaps||
+            WorldServerHost.IsForageSeedMetadata(k,payload);
         // A paid shelf transition can disappear or be reinstated by wallet resolution.
         internal static bool TradeSafe(ItemRecord i)=>i!=null&&!i.UnpaidPurchase&&i.BeforeSale==null;
 
@@ -166,7 +167,7 @@ namespace SailwindCoop.WorldServer
             if (restore && !db.AllowsPrefab(current.PrefabIndex)) { reason="Unknown item prefab. Require its mod first."; return false; }
             reason="Unknown item references in this world's private data.";
             foreach(var kv in db.Sidecars){
-                if(KnownSidecar(kv.Key))continue;
+                if(KnownSidecar(kv.Key,kv.Value))continue;
                 if(kv.Key==EconomyEngine.AdminReceiptHistoryKey&&EconomyEngine.IsCanonicalAdminReceiptHistory(kv.Value))continue;
                 if(kv.Key==EmbeddedWorldOrigin.SidecarKey&&EmbeddedWorldOrigin.TryDecode(kv.Value,out var owner)&&owner.WorldId.ToString("N")==db.WorldId&&owner.Epoch==db.WorldEpoch)continue;
                 if(kv.Key==ModStateStore.SidecarKey&&ModStateStore.QuarantineSafeSidecar(kv.Value))continue;

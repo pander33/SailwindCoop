@@ -29,6 +29,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!VanillaSaveImporter.TryImportToDatabase(_save, worldId, out var db, out var parsed, out string error))
                 throw new InvalidDataException("The save cannot be imported: " + error);
+            if (!parsed.HasReadableForageBaseline)
+                throw new InvalidDataException("The source save contains an unreadable forage baseline. No world was imported.");
             ShipyardRigGeneration.RequireRawRepresentable(db, parsed);
             FleetWarning = parsed.FleetWarning;
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);

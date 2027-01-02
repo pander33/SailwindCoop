@@ -135,6 +135,9 @@ internal static partial class Program
         using(var pack=StoppedWorldPackPreparation.CreateVerifiedStage(f.Source,stage,target,StoppedWorldPackPreparation.TargetShell.Dedicated,f.Fingerprint,f.OwnerKey)){
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(stage,out var db,out _,out var m)&&m.DurableFingerprint()==f.Fingerprint,"staged cut mismatch");
             AdminQuarantineVault.Validate(db);
+            Assert(db.Sidecars.TryGetValue("world_forage_seed_v1",out var forageProof) &&
+                WorldServerHost.IsForageSeedMetadata("world_forage_seed_v1",forageProof),
+                "Full WorldPack preserves the exact world forage baseline proof");
             Assert(AdminQuarantineVault.Contains(db,id)&&AdminQuarantineVault.TryReceipt(db,op,out var r)&&r.Actor==actor&&r.Origin==spawn&&
                 r.Plan.Source.PrefabIndex==NativeCaulkCatalog.OakumPrefab&&r.Plan.Source.Health==0f&&r.Plan.Source.Amount==200f&&r.Plan.Source.OwnerPlayerId==actor,
                 "full WorldPack lost canonical vault image or receipt");

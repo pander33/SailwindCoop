@@ -81,6 +81,22 @@ internal static partial class Program
             Assert(host.WriteEmbeddedCheckpoint().Generation > 0, "Save the server's real cooldown state");
             host.SimulateCrashDispose();
         }
+        // A default world has a known marker template, not an NRBF source save.
+        // Its old player slot may still carry timers from before expiration.
+        var staleSlot = new float[64];
+        staleSlot[renewing] = 48f;
+        staleSlot[permanent] = -999f;
+        staleSlot[33] = -5f;
+        void RequireReadyExport(WorldServerHost host)
+        {
+            var snapshot = host.CaptureVanillaExportSnapshot(shuttingDown: false);
+            Assert(!snapshot.Sidecars.ContainsKey("world_ephemeral"),
+                "No ephemeral row remains once both timers have expired");
+            var exported = WorldServerHost.ProjectForageCooldownsForNativeSave(snapshot, staleSlot);
+            Assert(exported[renewing] == 0f && exported[permanent] == 0f && exported[33] == -5f &&
+                staleSlot[renewing] == 48f && staleSlot[permanent] == -999f,
+                "Default world export clears expired shared timers from the retained old slot without rewriting unused slots or the source array");
+        }
         var freshWire = new CapturingTransport();
         using (var restart = new WorldServerHost(world, freshWire, cfg))
         {
@@ -106,7 +122,11 @@ internal static partial class Program
             Assert(!restart.ForageRespawnHoursInternal.ContainsKey(renewing) &&
                 Takes(freshWire, next.Session).Any(f => f.Spawner == renewing && f.Cooldown == 0f),
                 "Crossing a whole game hour prunes expired forage and notifies playing clients");
+            RequireReadyExport(restart);
+            restart.ExecuteAdminCommand("save");
         }
+        using (var afterExpiration = new WorldServerHost(world, new NullTransport(), cfg))
+            RequireReadyExport(afterExpiration);
 
         // SecretItemRespawnDays = 0 preserves vanilla permanent (-999f / PositiveInfinity) and live secretrespawn migrates it.
         var vanillaCfg = new ServerConfig

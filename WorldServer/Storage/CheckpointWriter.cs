@@ -333,6 +333,18 @@ namespace SailwindCoop.WorldServer
             _lockStream.Flush(true);
         }
 
+        private const string NeutralTemplateText = "SW_NEUTRAL_TEMPLATE_V1\n";
+
+        internal static bool IsBlankNeutralTemplate(byte[] bytes)
+        {
+            // Generated non-NRBF sentinel. A prefix, truncated or future marker does
+            // not prove that the imported world carried no native timers.
+            if (bytes == null || bytes.Length != NeutralTemplateText.Length) return false;
+            for (int i = 0; i < bytes.Length; i++)
+                if (bytes[i] != NeutralTemplateText[i]) return false;
+            return true;
+        }
+
         public void EnsureTemplate(byte[] initialBytes = null, bool overwrite = false)
         {
             if (_soloGenesis != null)
@@ -367,7 +379,7 @@ namespace SailwindCoop.WorldServer
             if (overwrite || !File.Exists(templatePath))
             {
                 RequireWorldPackMutation();
-                byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
+                byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes(NeutralTemplateText);
                 WriteFileDurable(templatePath, seed);
             }
             _templateBytes = File.ReadAllBytes(templatePath);

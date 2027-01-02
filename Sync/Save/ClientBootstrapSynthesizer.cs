@@ -1609,6 +1609,10 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("Your current save could not be read. It was not overwritten.");
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
+            // The overlay supplies the native spawner layout, but shared timers are
+            // owned by the checkpoint, including when no scene or old slot was available.
+            container.itemSpawnerCooldowns = WorldServerHost.ProjectForageCooldownsForNativeSave(
+                managedSave, container.itemSpawnerCooldowns, templateBytes);
             ClimateSaveBaseline.WriteNativeForExport(container.modData, climate, managedSave, importedModData);
             ApplyManagedHammockSave(container, managedSave, originalPrefabs, diskFallback?.savedPrefabs);
             if (managedSave != null)

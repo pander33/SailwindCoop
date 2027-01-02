@@ -344,6 +344,9 @@ internal static partial class Program
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
+        Test("Legacy forage template migrates only once", () => TestLegacyForageTemplateMigration(tempRoot));
+        Test("Full blank checkpoint capacity keeps world usable", () => TestFullForageCheckpointCapacity(tempRoot, false));
+        Test("Full legacy checkpoint capacity defers forage migration safely", () => TestFullForageCheckpointCapacity(tempRoot, true));
         Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
         Test("Sleep clock pacer closed-loop pacing, safety caps and hysteresis", TestSleepClockPacer);
         Test("WorldServer adaptive sea sleep ramps 4x->16x, ignores moored bubble, and drops on proximity", () => TestWorldServerAdaptiveSeaSleep(tempRoot));
@@ -957,6 +960,10 @@ internal static partial class Program
             if (args.Contains("--forage-only"))
             {
                 Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
+                Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
+                Test("Legacy forage template migrates only once", () => TestLegacyForageTemplateMigration(tempRoot));
+                Test("Full blank checkpoint capacity keeps world usable", () => TestFullForageCheckpointCapacity(tempRoot, false));
+                Test("Full legacy checkpoint capacity defers forage migration safely", () => TestFullForageCheckpointCapacity(tempRoot, true));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--worldserver-sleep-only"))

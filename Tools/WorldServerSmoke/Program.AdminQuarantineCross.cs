@@ -115,6 +115,23 @@ internal static partial class Program
             Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"malformed known key must fail closed");
         }
         db.Sidecars[key]=history;
+        const string forageKey="world_forage_seed_v1";
+        Assert(db.Sidecars.TryGetValue(forageKey,out byte[] forageProof) &&
+            forageProof.SequenceEqual(new byte[]{1}),"expected the real world forage baseline flag");
+        foreach(var malformed in new byte[][]{null,Array.Empty<byte>(),new byte[]{0},new byte[]{2},new byte[]{1,0},BitConverter.GetBytes(id)})
+        {
+            db.Sidecars[forageKey]=malformed;
+            Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),
+                "A malformed forage baseline key is not a trusted no-item-reference sidecar");
+            bool refused=false;
+            try { WorldServerHost.ProjectForageCooldownsForNativeSave(db,new[]{-999f,-5f}); }
+            catch(InvalidDataException){refused=true;}
+            Assert(refused,"Malformed world baseline proof cannot clear native cooldowns");
+        }
+        db.Sidecars[forageKey]=forageProof;
+        db.Sidecars[forageKey+".other"]=new byte[]{1};
+        Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"Similar prefix remains opaque");
+        db.Sidecars.Remove(forageKey+".other");
         db.Sidecars["third-party.item.references"]=Encoding.UTF8.GetBytes(operation+":"+digest+"\n");
         Assert(!AdminQuarantineVault.TryPlan(db,actor,id,false,out _,out _),"unknown sidecar remains opaque");
         db.Sidecars.Remove("third-party.item.references");

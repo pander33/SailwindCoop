@@ -612,7 +612,9 @@ namespace SailwindCoop.WorldServer
                 foreach (var item in Database.Items.Values)
                     if (item.MissionIndex >= 0) _liveMissionCargoItemIds.Add(item.ItemId);
                 LoadUnlockedOnsenSidecar();
-                LoadEphemeralWorldSidecar();
+                // Keep the seed marker and migrated server timers in the same checkpoint,
+                // before accepting gameplay, rather than extending a legacy timer every restart.
+                bool forageMigrated = LoadEphemeralWorldSidecar() && !offlineMaintenanceMode;
                 if (!offlineMaintenanceMode)
                 {
                     // A hot backup or crash may contain hands from the previous process.
@@ -625,9 +627,11 @@ namespace SailwindCoop.WorldServer
                     PrepareCargoCarrierFees();
                     Economy.RecoverDiceEscrows(refundOpen: true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 }
-                if (needsCheckpointUpgrade)
+                if (needsCheckpointUpgrade || forageMigrated)
                 {
-                    WriteAndPruneCheckpoint(adminBaseline: true);
+                    var upgraded = WriteAndPruneCheckpoint(adminBaseline: true);
+                    if (forageMigrated && upgraded == null)
+                        throw new IOException("Could not save migrated world forage cooldowns.");
                 }
                 if (!offlineMaintenanceMode)
                 {
@@ -1268,6 +1272,7 @@ namespace SailwindCoop.WorldServer
                         ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."
                         : PendingDiceExportMessage);
                 var snapshot = Database.CloneCommittedSnapshot();
+                SaveEphemeralWorldSidecarTo(snapshot, requireCompleteForExport: true);
                 if (ModApi != null && ModApi.EnumerateKeys(GalleyScopedItem.ModId, ModStateScope.Item).Count != 0)
                     ModApi.SaveToSidecar(snapshot); // Include the latest bound recipes, not just the previous checkpoint.
                 return snapshot;

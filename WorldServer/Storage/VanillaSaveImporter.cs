@@ -63,6 +63,9 @@ namespace SailwindCoop.WorldServer
         public int[] PlayerReputation = new int[8];
         public float[] CurrencyRates;
         public float[] ItemSpawnerCooldowns;
+        // Exact native root with an absent/null or successfully resolved Single[] field.
+        // An unknown root or an unresolved/wrong-typed field is not an empty baseline.
+        internal bool HasReadableForageBaseline;
         public float Food = 100f;
         public float Water = 100f;
         public float Sleep = 100f;
@@ -776,10 +779,12 @@ namespace SailwindCoop.WorldServer
                 {
                     parsed.CurrencyRates = rates;
                 }
-                if (reader.Resolve(GetField(root, "itemSpawnerCooldowns")) is float[] cooldowns && cooldowns.Length > 0)
-                {
+                object rawCooldowns = GetField(root, "itemSpawnerCooldowns");
+                var cooldowns = reader.Resolve(rawCooldowns) as float[];
+                parsed.HasReadableForageBaseline = root.ClassName == "SaveContainer" &&
+                    (rawCooldowns == null || cooldowns != null);
+                if (cooldowns != null && cooldowns.Length > 0)
                     parsed.ItemSpawnerCooldowns = cooldowns;
-                }
 
                 ObserveNativePorts(reader, root, parsed);
 
