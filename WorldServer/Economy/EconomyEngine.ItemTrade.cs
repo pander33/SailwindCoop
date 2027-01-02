@@ -8,6 +8,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         private const byte ItemTradeFacts = 23;
+        private const byte ItemTradeCartFacts = 25;
 
         // The normal spawn/despawn route has already projected these rows. Journal the
         // exact versions together with all currency legs, never a second item operation.
@@ -58,14 +59,23 @@ namespace SailwindCoop.WorldServer
                         journalRows[i].ItemId != payment.TradeItems[i] ||
                         (journalRows[i].Placement == ItemPlacementKind.Tombstone) != payment.Sale) return false;
                 }
+                // Keep the existing item codec and the ordinary trade facts unchanged.
+                // Cargo access (crew/personal/public) does not identify the cart depositor.
+                bool recordsCartOwner = Array.Exists(journalRows, row => WorldServerHost.CargoCarrierIndex(row) >= 0);
                 byte[] facts = EncodeFacts(w =>
                 {
-                    w.Write(ItemTradeFacts);
+                    w.Write(recordsCartOwner ? ItemTradeCartFacts : ItemTradeFacts);
                     w.Write(mode);
                     w.Write(payment.Sale);
                     for (int c = 0; c < 4; c++) w.Write(deltas[c]);
                     w.Write(items.Length);
-                    foreach (var item in journalRows) WorldDatabase.WriteItem(w, item, 7);
+                    foreach (var item in journalRows)
+                    {
+                        WorldDatabase.WriteItem(w, item, 7);
+                        if (recordsCartOwner)
+                            w.Write((WorldServerHost.CargoCarrierIndex(item) >= 0
+                                ? item.CargoCarrierOwnerPlayerId : Guid.Empty).ToByteArray());
+                    }
                 });
                 if (facts.Length > WalJournal.MaxRecordBytes - 1024) return false;
                 var receipt = CommitAndReceipt(WalOpKind.WalletDelta, player, payment.TradeId, utc,
@@ -91,7 +101,7 @@ namespace SailwindCoop.WorldServer
             AdvanceOp(op);
         }
 
-        private void ReplayItemTrade(BinaryReader reader, WalRecord record)
+        private void ReplayItemTrade(BinaryReader reader, WalRecord record, bool recordsCartOwner = false)
         {
             byte mode = reader.ReadByte();
             byte sale = reader.ReadByte();
@@ -122,10 +132,18 @@ namespace SailwindCoop.WorldServer
                 if (item.ItemId == 0 || !seen.Add(item.ItemId) ||
                     (item.Placement == ItemPlacementKind.Tombstone) != (sale == 1))
                     throw new InvalidDataException("Invalid item trade row.");
+                if (recordsCartOwner)
+                {
+                    byte[] owner = reader.ReadBytes(16);
+                    if (owner.Length != 16) throw new InvalidDataException("Missing item trade cart owner.");
+                    item.CargoCarrierOwnerPlayerId = new Guid(owner);
+                    if (WorldServerHost.CargoCarrierIndex(item) < 0 && item.CargoCarrierOwnerPlayerId != Guid.Empty)
+                        throw new InvalidDataException("Unexpected item trade cart owner.");
+                }
             }
             if (reader.BaseStream.Position != reader.BaseStream.Length)
                 throw new InvalidDataException("Trailing item trade facts.");
-            foreach (var row in rows) ApplyItem(row);
+            foreach (var row in rows) ApplyItem(row, cartOwnerRecorded: recordsCartOwner);
             ApplyTradeWallet(wallet, delta, record.OperationId);
         }
     }

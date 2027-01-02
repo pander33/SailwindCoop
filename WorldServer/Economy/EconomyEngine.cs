@@ -288,7 +288,8 @@ namespace SailwindCoop.WorldServer
                             break;
                         }
                         case ItemTradeFacts:
-                            ReplayItemTrade(br, record);
+                        case ItemTradeCartFacts:
+                            ReplayItemTrade(br, record, recordsCartOwner: tag == ItemTradeCartFacts);
                             break;
                         case 9:
                         {

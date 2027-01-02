@@ -1855,7 +1855,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void ApplyItem(ItemRecord item)
+        private void ApplyItem(ItemRecord item, bool cartOwnerRecorded = false)
         {
             if (item.ItemId == 0) throw new InvalidDataException("Invalid journaled item.");
             _db.Items[item.ItemId] = item;
@@ -1870,7 +1870,9 @@ namespace SailwindCoop.WorldServer
                 RestoreBeltSlot(item, holder);
             if (WorldServerHost.CargoCarrierIndex(item) >= 0)
             {
-                if (item.CargoCarrierOwnerPlayerId == Guid.Empty &&
+                // Old facts had no cart owner; keep their documented personal-owner migration.
+                // An owner explicitly recorded by newer facts, including empty, is authoritative.
+                if (!cartOwnerRecorded && item.CargoCarrierOwnerPlayerId == Guid.Empty &&
                     item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != Guid.Empty)
                     item.CargoCarrierOwnerPlayerId = item.OwnerPlayerId;
             }

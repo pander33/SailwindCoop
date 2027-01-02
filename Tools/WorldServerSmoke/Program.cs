@@ -288,6 +288,9 @@ internal static partial class Program
         Test("Virtual Crew BTB: guest native sale survives checkpoint before wallet", () => TestGuestCrewSaleCheckpoint(tempRoot));
         Test("Virtual Crew BTB: abandoned guest sale permits ordinary sale after rejoin", () => TestGuestCrewSaleAfterReconnect(tempRoot));
         Test("A bought or sold item survives a crash before the next checkpoint", () => TestItemsSurviveCrash(tempRoot));
+        Test("Paid cart trade crew depositor survives WAL-only restart", () => TestPaidCartTradeCrash(tempRoot, shared: true));
+        Test("Paid cart trade personal and ordinary items survive WAL-only restart", () => TestPaidCartTradeCrash(tempRoot, shared: false));
+        Test("Paid cart trade legacy records recover only proven personal owner", () => TestLegacyPaidCartTradeReplay(tempRoot));
         Test("Trade settlement: bounded evidence preserves a pending purchase", () => TestTradeEvidenceSaturation(tempRoot));
         Test("Trade settlement: all pending evidence retires a purchase before eviction", () => TestAllPendingTradeEvidenceCap(tempRoot));
         Test("Trade settlement: hand return and late rejected/accepted requests", () => TestSaleReturnAndLateRejectedReceipt(tempRoot));

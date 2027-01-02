@@ -858,14 +858,14 @@ internal static partial class Program
         internal bool Has(int id) => Host.Database.Items.ContainsKey((uint)id);
         internal bool Gone(int id) => Host.Database.Items[(uint)id].Placement == ItemPlacementKind.Tombstone;
 
-        internal void Spawn(int id, TestUdpClient author, bool purchased = false, int crate = 0, float amount = 1, int beltSlot = -1, bool trade = false)
+        internal void Spawn(int id, TestUdpClient author, bool purchased = false, int crate = 0, float amount = 1, int beltSlot = -1, bool trade = false, int cargoPort = -1)
         {
             Leader.Send(new SpawnObjectMsg
             {
                 Kind = (byte)NetObjKind.Item, InstanceId = id, PrefabIndex = 55, Revision = 1,
-                Frame = CoordFrame.Boat, BoatIndex = Boat, Pos = new Vector3(1, 2, 0),
+                Frame = cargoPort >= 0 ? CoordFrame.World : CoordFrame.Boat, BoatIndex = cargoPort >= 0 ? ushort.MaxValue : Boat, Pos = new Vector3(1, 2, 0),
                 Rot = Quaternion.identity, Sold = true, Health = 81, Amount = amount, CrateId = crate, Purchased = purchased, WalletTrade = trade,
-                InventorySlot = beltSlot, HolderNetId = beltSlot < 0 ? 0u : author.AssignedNetId,
+                InventorySlot = beltSlot, CargoPort = cargoPort, HolderNetId = beltSlot < 0 ? 0u : author.AssignedNetId,
                 AuthorRequester = author == Leader ? 0u : author.AssignedNetId, AuthorRequestId = author == Leader ? 0u : (uint)id
             });
             Wait(() => Has(id));
@@ -908,12 +908,12 @@ internal static partial class Program
 
     // Plays until the server dies, then opens the same world again.
     private static void CrashDurabilityWorld(string root, string name, Action<DurabilityWorld> play,
-        Action<WorldServerHost> check, bool reopen = false, ItemOwnershipPolicy ownershipPolicy = ItemOwnershipPolicy.CoopProtected)
+        Action<WorldServerHost> check, bool reopen = false, ItemOwnershipPolicy ownershipPolicy = ItemOwnershipPolicy.CoopProtected, bool sharedWallet = false)
     {
         var cfg = new ServerConfig
         {
             WorldId = name, Port = 0, UseRealStarterWorld = true, CheckpointIntervalSeconds = 3600,
-            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+            CrewMode = sharedWallet ? ServerConfig.CrewModeSingleCrew : ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
             ItemOwnershipPolicy = ownershipPolicy
         };
         var dir = Path.Combine(root, name);
@@ -1241,6 +1241,88 @@ internal static partial class Program
         }
     }
 
+    private static void TestPaidCartTradeCrash(string root, bool shared)
+    {
+        Guid buyer = Guid.Empty, observer = Guid.Empty, crewId = Guid.Empty;
+        int paidBalance = 0;
+        void Check(WorldServerHost host)
+        {
+            var db = host.Database;
+            var cart = db.Items[4300];
+            Assert(WorldServerHost.CargoCarrierIndex(cart) == 1 && cart.CargoCarrierOwnerPlayerId == buyer,
+                "the paid cart still belongs to the exact depositor after replay");
+            Assert(shared ? cart.AccessMode == ItemAccessMode.Crew && cart.OwnerCrewId == crewId :
+                cart.AccessMode == ItemAccessMode.Personal && cart.OwnerPlayerId == buyer,
+                "cargo access and personal cart ownership are separate facts");
+            Assert(db.Items[4301].Placement == ItemPlacementKind.VesselDeck &&
+                db.Items[4301].CargoCarrierOwnerPlayerId == Guid.Empty && DurableMoney(host, buyer) == paidBalance,
+                "ordinary purchased item and debit survive with no cart owner");
+            var mine = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(buyer, 0)).Items;
+            var theirs = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(observer, 0)).Items;
+            Assert(mine.Any(i => i.ItemId == 4300) && !theirs.Any(i => i.ItemId == 4300),
+                "cold bootstrap only projects the buyer's private cart");
+        }
+        CrashDurabilityWorld(root, "paid-cart-replay-" + shared, w =>
+        {
+            buyer = w.FollowerId;
+            observer = w.LeaderId;
+            crewId = w.Host.Database.Players[buyer].CrewId;
+            var wallet = w.Host.Economy.ResolveActiveWallet(w.Host.Database.Players[buyer], out var treasury);
+            Assert((treasury != null) == shared, "fixture uses the selected wallet");
+            if (shared) Assert(w.Host.Database.Players[observer].CrewId == crewId, "observer is in the same crew");
+            wallet[0] = 100;
+            w.Checkpoint();
+            w.Spawn(4300, w.Follower, purchased: true, trade: true, cargoPort: 1);
+            w.Spawn(4301, w.Follower, purchased: true, trade: true);
+            uint seq = shared ? 0x80000001u : 1u;
+            w.Pay(w.Follower, seq, -3, 4300, 4301);
+            paidBalance = 97;
+            Check(w.Host);
+            // No checkpoint after the successful ordinary purchase; it must survive in the WAL alone.
+        }, Check, reopen: true, sharedWallet: shared);
+    }
+
+    private static void TestLegacyPaidCartTradeReplay(string root)
+    {
+        Guid buyer = Guid.Empty, crewId = Guid.Empty;
+        CrashDurabilityWorld(root, "legacy-paid-cart-replay", w =>
+        {
+            buyer = w.FollowerId;
+            crewId = w.Host.Database.Players[buyer].CrewId;
+            w.Host.Economy.ResolveActiveWallet(w.Host.Database.Players[buyer], out _)[0] = 100;
+            w.Checkpoint();
+            ItemRecord Row(uint id, ItemAccessMode access) => new ItemRecord
+            {
+                ItemId = id, PrefabIndex = 55, IsSold = true, Amount = 1, Health = 81,
+                Placement = ItemPlacementKind.WorldShore, SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 101),
+                LocalPos = new Vector3(1, 2, 0), LocalRot = Quaternion.identity, AccessMode = access,
+                OwnerPlayerId = access == ItemAccessMode.Personal ? buyer : Guid.Empty,
+                OwnerCrewId = access == ItemAccessMode.Crew ? crewId : Guid.Empty,
+            };
+            using var storage = new MemoryStream();
+            using (var writer = new BinaryWriter(storage, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write((byte)23); // Existing v7 item-trade body contains no separate cart owner.
+                writer.Write((byte)1); // Personal wallet.
+                writer.Write(false);   // Purchase.
+                writer.Write(-2); writer.Write(0); writer.Write(0); writer.Write(0);
+                writer.Write(2);
+                WorldDatabase.WriteItem(writer, Row(4300, ItemAccessMode.Personal), 7);
+                WorldDatabase.WriteItem(writer, Row(4301, ItemAccessMode.Crew), 7);
+            }
+            w.Host.Wal.Append(new WalRecord
+            {
+                OperationId = w.Host.Database.LastOperationId + 1, OpKind = (ushort)WalOpKind.WalletDelta,
+                PlayerId = buyer, ClientRequestGuid = Guid.NewGuid(), UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Facts = storage.ToArray(),
+            });
+        }, host =>
+        {
+            Assert(host.Database.Items[4300].CargoCarrierOwnerPlayerId == buyer &&
+                host.Database.Items[4301].CargoCarrierOwnerPlayerId == Guid.Empty && DurableMoney(host, buyer) == 98,
+                "legacy personal owner remains recoverable; a legacy crew row has no proof of its depositor");
+        }, reopen: true);
+    }
     private static void TestPurchasesSurviveCrash(string root)
     {
         Guid buyer = Guid.Empty;
