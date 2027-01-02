@@ -79,6 +79,17 @@ namespace SailwindCoop.Sync
             return new string(s.Take(n).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
         }
 
+        // A compatibility alias is a second directory slot pointing at the exact
+        // same template whose SaveablePrefab already names its canonical slot.
+        // It is not a second saved item ID, and must not change admission or be
+        // advertised as a late item when a vendor registers it before LoadGame.
+        // Distinct templates (even identical metadata), missing canonical entries,
+        // invalid IDs and unverified aliases stay in the ordinary strict catalog.
+        internal static bool IsCanonicalAlias<T>(T[] directory, int slot, int savedId) where T : class =>
+            directory != null && slot > 0 && slot <= ushort.MaxValue && slot < directory.Length &&
+            savedId > 0 && savedId <= ushort.MaxValue && savedId < directory.Length && slot != savedId &&
+            directory[slot] != null && ReferenceEquals(directory[slot], directory[savedId]);
+
         internal static bool Matches(ClientPrefabGroup[] offered, ClientPrefabGroup[] live) =>
             offered.Length == live.Length && offered.Zip(live, (a, b) =>
                 string.Equals(a.OwnerGuid, b.OwnerGuid, StringComparison.OrdinalIgnoreCase) &&

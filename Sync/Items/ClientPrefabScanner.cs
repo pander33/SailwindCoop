@@ -97,7 +97,7 @@ namespace SailwindCoop.Sync
                 if (prefab == null || VanillaItemCatalog.Items.ContainsKey(id)) continue;
                 var item = prefab.GetComponent<ShipItem>();
                 var saved = prefab.GetComponent<SaveablePrefab>();
-                if (item == null || saved == null) continue;
+                if (item == null || saved == null || PrefabInventoryBuilder.IsCanonicalAlias(slots, id, saved.prefabIndex)) continue;
                 string owner = PrefabInventoryBuilder.Owner(
                     SharedPrefabRegistry.BoundOwner(id, prefab),
                     PluginOwners(prefab.GetComponentsInChildren<Component>(true)

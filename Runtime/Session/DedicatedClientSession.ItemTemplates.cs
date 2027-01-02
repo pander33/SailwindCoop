@@ -35,7 +35,9 @@ namespace SailwindCoop.Runtime
             for (int i = 1; i < slots.Length && i <= ushort.MaxValue; i++)
             {
                 if (ReferenceEquals(slots[i], null) || CanPublishPrefab(i) || _lateSlots.Contains(i) ||
-                    slots[i] == null || slots[i].GetComponent<ShipItem>() == null || slots[i].GetComponent<SaveablePrefab>() == null) continue;
+                    slots[i] == null || slots[i].GetComponent<ShipItem>() == null) continue;
+                var saved = slots[i].GetComponent<SaveablePrefab>();
+                if (saved == null || PrefabInventoryBuilder.IsCanonicalAlias(slots, i, saved.prefabIndex)) continue;
                 foreach (var group in ClientPrefabScanner.Scan())
                     foreach (int id in group.PrefabIndices)
                         if (!CanPublishPrefab(id) && _lateSlots.Add(id))

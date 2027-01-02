@@ -57,6 +57,50 @@ internal static partial class Program
             "labels preserve surrogate pairs and a changed digest invalidates the offer");
     }
 
+    private static void VerifyCanonicalPrefabAliases()
+    {
+        const string owner = "com.vikingdmike.adornosmod";
+        var directory = new FakeTemplate[23551];
+        var savedIds = new Dictionary<int, int>();
+        for (int id = 23400; id < 23438; id++) { directory[id] = new FakeTemplate(); savedIds[id] = id; }
+        for (int id = 23530; id <= 23550; id++) { directory[id] = new FakeTemplate(); savedIds[id] = id; }
+
+        bool IsAlias(int slot, int savedId) => PrefabInventoryBuilder.IsCanonicalAlias(directory, slot, savedId);
+        SailwindCoop.Net.ClientPrefabGroup[] Scan() => PrefabInventoryBuilder.Build(savedIds
+            .Where(p => directory[p.Key] != null && !IsAlias(p.Key, p.Value))
+            .Select(p => new Row { Slot = p.Key, SavedId = p.Value, Owner = owner, Name = "Item " + p.Value, Component = "AdornoItem" }), _ => false);
+
+        var title = Scan();
+        Assert(title.Single().PrefabIndices.Length == 59, "title catalog contains 59 distinct saved item IDs");
+        // Keepsakes 1.3.1 RegistrarAntiguos installs these exact 21 shared-object aliases before LoadGame.
+        for (int id = 20530; id <= 20550; id++) { directory[id] = directory[id + 3000]; savedIds[id] = id + 3000; }
+        var gameplay = Scan();
+        Assert(PrefabInventoryBuilder.Matches(title, gameplay) && gameplay.Single().PrefabIndices.Length == 59 &&
+            !gameplay.Single().PrefabIndices.Contains((ushort)20530) && gameplay.Single().PrefabIndices.Contains((ushort)23530),
+            "legacy exact aliases must leave the title/gameplay admission catalog unchanged and canonical-only");
+        Assert(IsAlias(20530, 23530) && !IsAlias(23530, 23530) && !IsAlias(20530, 0) &&
+            !IsAlias(20530, 65536) && !IsAlias(20530, 23529), "alias proof requires a different, present, valid canonical slot");
+
+        // Matching metadata without the same template is not proof; neither is a missing canonical slot.
+        directory[20530] = new FakeTemplate();
+        Assert(!IsAlias(20530, 23530) && Scan().Single().PrefabIndices.Contains((ushort)20530) &&
+            !PrefabInventoryBuilder.Matches(title, Scan()), "distinct template remains in strict admission");
+        directory[20530] = directory[23530];
+        directory[23530] = null;
+        Assert(!IsAlias(20530, 23530) && Scan().Single().PrefabIndices.Contains((ushort)20530),
+            "a missing canonical template never proves an alias");
+        directory[23000] = new FakeTemplate(); savedIds[23000] = 23000;
+        Assert(Scan().Single().PrefabIndices.Contains((ushort)23000), "genuine new late prefab remains visible to strict admission");
+
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        bool CallsProof(string type, string method) => plugin.MainModule.GetType(type).Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
+            i.Operand is MethodReference call && call.Name == "IsCanonicalAlias" && call.DeclaringType.Name == "PrefabInventoryBuilder");
+        Assert(CallsProof("SailwindCoop.Sync.ClientPrefabScanner", "Scan") &&
+            CallsProof("SailwindCoop.Runtime.DedicatedClientSession", "CheckLatePrefabs") &&
+            !CallsProof("SailwindCoop.Runtime.DedicatedClientSession", "CanPublishPrefab"),
+            "scanner and late diagnostics share exact alias proof; publication must not admit alias IDs");
+    }
+
     private static void VerifyResolvePatchOwner()
     {
         var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
