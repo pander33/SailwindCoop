@@ -695,6 +695,26 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        // A QueryId wait is opened only after this exact cut has queued its reliable
+        // request. This is a local dispatch result, not a server acknowledgement.
+        internal bool TrySendSwapLureSlotQuery(in SwapLureQueryCut expected)
+        {
+            if (!HasPublishedWorldSession || !IsConnected || !ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this) ||
+                AssignedNetId == 0 || !SwapLureWire.ValidId(expected.Rod) || _authority?.HasBubbleAssignment != true)
+                return false;
+            var current = new SwapLureQueryCut(SessionId, JoinTicket, WorldEpoch,
+                _authority.ActiveBubbleId, _authority.ActiveBubbleEpoch, expected.Rod);
+            if (!current.Equals(expected)) return false;
+            var msg = new ModPacketReliableMsg
+            {
+                RoutingTarget = ModRoutingTarget.ToWorldServer, ModId = SwapLureWire.ModId,
+                MessageId = SwapLureWire.QueryId, PeerNetId = AssignedNetId, BubbleEpoch = expected.BubbleEpoch,
+                Payload = SwapLureWire.WrapIngress(expected.Bubble, expected.BubbleEpoch, BitConverter.GetBytes(expected.Rod))
+            };
+            if (!CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return false;
+            PeerExt.Send(_serverPeer, msg, DeliveryMethod.ReliableOrdered);
+            return true;
+        }
         internal bool CanSendReliableItemState(ItemStateMsg state, ulong expectedSession, long expectedTicket,
             uint expectedBubble, uint expectedEpoch)
         {

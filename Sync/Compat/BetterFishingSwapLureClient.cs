@@ -41,12 +41,11 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<uint,float> AckSentAt=new Dictionary<uint,float>();
         private static float _nextAck;
         private static double MonotonicNowSeconds() => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
-        private static bool SendSlotQuery(DedicatedClientSession client, uint bubble, uint epoch, uint rodId)
+        private static bool SendSlotQuery(DedicatedClientSession client, SwapLureQueryCut cut)
         {
             try
             {
-                SendOnCut(client, Wire.QueryId, bubble, epoch, BitConverter.GetBytes(rodId));
-                return true;
+                return client.TrySendSwapLureSlotQuery(in cut);
             }
             catch (Exception e)
             {
@@ -146,9 +145,9 @@ namespace SailwindCoop.Sync
                 !Wire.ValidId(rodId)||!Wire.ValidId(sourceId)||ItemSync.Instance==null)return false;
             if(PendingByRod.ContainsKey(rodId))return true; // Repeated clicks cannot issue a second replacement.
             if(PendingByRod.Count>=1||PendingByRod.Values.Any(x=>x.Request.Incoming==sourceId))return false;
-            var queryCut = new SwapLureQueryCut(client.SessionId, client.JoinTicket, Epoch, bubble, epoch, rodId);
+            var queryCut = new SwapLureQueryCut(client.SessionId, client.JoinTicket, client.WorldEpoch, bubble, epoch, rodId);
             var waitOutcome = SlotQueries.EvaluateClick(in queryCut, rod.health > 0f, Slots.ContainsKey(rodId),
-                MonotonicNowSeconds(), id => SendSlotQuery(client, bubble, epoch, id));
+                MonotonicNowSeconds(), id => id == queryCut.Rod && SendSlotQuery(client, queryCut));
             if (waitOutcome == SwapLureSlotWaitOutcome.Waiting) return true;
             if (waitOutcome == SwapLureSlotWaitOutcome.SendFailed) return false;
             if(!ItemSync.Instance.TryPrepareSwapLureInputs(rod,input,out uint preparedRodId,out uint rodRev,out uint preparedSourceId,out uint sourceRev)||
@@ -189,8 +188,10 @@ namespace SailwindCoop.Sync
             if(SlotQueries.QueuedCount>0 && nowMonotonic>=_nextQuery && TryCut(out var client,out var bubble,out var epoch))
             {
                 _nextQuery=nowMonotonic+0.1;
-                SlotQueries.TryPumpNext(client.SessionId,client.JoinTicket,Epoch,bubble,epoch,nowMonotonic,
-                    id=>SendSlotQuery(client,bubble,epoch,id));
+                ulong session = client.SessionId, worldEpoch = client.WorldEpoch;
+                long ticket = client.JoinTicket;
+                SlotQueries.TryPumpNext(session,ticket,worldEpoch,bubble,epoch,nowMonotonic,
+                    id=>SendSlotQuery(client,new SwapLureQueryCut(session,ticket,worldEpoch,bubble,epoch,id)));
             }
             foreach(var p in Slots.Values.ToArray())TryApply(p);
             PumpProjectionAck();

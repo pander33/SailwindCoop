@@ -465,6 +465,39 @@ internal static partial class Program
             tickCalls.Contains("TryPumpNext") && tickCalls.Contains("MonotonicNowSeconds") &&
             clientType.Methods.Any(m => m.Name == "SendSlotQuery"),
             "BetterFishingSwapLureClient must route both TryRequest and Tick through unified SendSlotQuery and monotonic SwapLureSlotQueryTracker");
+        // The tracker can only distinguish a refused send if its real adapter returns the
+        // dispatcher result. A void Send followed by true masks a disconnected peer.
+        var querySender = clientType.Methods.Single(m => m.Name == "SendSlotQuery");
+        Assert(querySender.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+            m.Name == "TrySendSwapLureSlotQuery" && m.ReturnType.FullName == "System.Boolean"),
+            "QueryId must return actual qualified dispatch result, not unconditional success after void Send");
+        var sessionQuery = session.Methods.Single(m => m.Name == "TrySendSwapLureSlotQuery");
+        var queryCalls = sessionQuery.Body.Instructions.Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name).ToList();
+        Assert(queryCalls.Contains("get_IsConnected") && queryCalls.Contains("get_HasPublishedWorldSession") &&
+            queryCalls.Contains("get_SessionId") && queryCalls.Contains("get_JoinTicket") && queryCalls.Contains("get_WorldEpoch") &&
+            queryCalls.Contains("get_ActiveBubbleId") && queryCalls.Contains("get_ActiveBubbleEpoch") && queryCalls.Contains("get_Dedicated") &&
+            queryCalls.Contains("Equals") && queryCalls.Contains("CanSendScopedMessage") && queryCalls.Contains("Send"),
+            "qualified QueryId dispatch must require a connected published session and exact cut before queueing: " + string.Join(", ", queryCalls));
+        tracker.Clear();
+        var refusedCut = new SwapLureQueryCut(10, 1, 5, 2, 3, 505);
+        tracker.OnItemRegistered(505);
+        Assert(tracker.EvaluateClick(in refusedCut, true, false, 60.0, _ => false) == SwapLureSlotWaitOutcome.SendFailed &&
+            !tracker.IsWaiting(505), "refused dispatch must not open a false wait on click");
+        tracker.OnItemRegistered(505);
+        Assert(!tracker.TryPumpNext(10, 1, 5, 2, 3, 60.1, _ => false) && !tracker.IsWaiting(505),
+            "refused background dispatch must not open a false wait");        Assert(refusedCut.Equals(new SwapLureQueryCut(10, 1, 5, 2, 3, 505)) &&
+            !refusedCut.Equals(new SwapLureQueryCut(11, 1, 5, 2, 3, 505)) &&
+            !refusedCut.Equals(new SwapLureQueryCut(10, 2, 5, 2, 3, 505)) &&
+            !refusedCut.Equals(new SwapLureQueryCut(10, 1, 6, 2, 3, 505)) &&
+            !refusedCut.Equals(new SwapLureQueryCut(10, 1, 5, 4, 3, 505)) &&
+            !refusedCut.Equals(new SwapLureQueryCut(10, 1, 5, 2, 4, 505)),
+            "session, ticket, world, bubble and bubble epoch are all part of an exact query cut");
+        tracker.OnItemRegistered(505);
+        Assert(tracker.EvaluateClick(in refusedCut, true, false, 70.0, _ => true) == SwapLureSlotWaitOutcome.Waiting &&
+            tracker.EvaluateClick(in refusedCut, true, false, 70.9, _ => false) == SwapLureSlotWaitOutcome.Waiting &&
+            tracker.EvaluateClick(in refusedCut, true, false, 71.1, _ => false) == SwapLureSlotWaitOutcome.Proceed,
+            "after a refused dispatch, a later accepted query opens only its own bounded wait window");
     }
     private static void VerifySwapLureGrantFence()
     {
