@@ -77,6 +77,7 @@ internal static class M9ClientTelemetryTests
                abandonedAfter3.LastAbandoned.Value.JoinTicket == 3L &&
                abandonedAfter3.LastAbandoned.Value.LastStage == "bootstrap" &&
                Approx(abandonedAfter3.LastAbandoned.Value.HandshakeMs, 50.0) &&
+               Approx(abandonedAfter3.LastAbandoned.Value.BootstrapMs, 8000.0) &&
                Approx(abandonedAfter3.LastAbandoned.Value.TotalMs, 8050.0),
             "Abandoned join attempt must preserve partial stage timings: " + abandonedAfter3.FormatSummary());
 
@@ -121,6 +122,7 @@ internal static class M9ClientTelemetryTests
                Approx(snap.Samples[2].SpawnWaitMs, 0.0) &&
                snap.LastAbandoned.HasValue && snap.LastAbandoned.Value.JoinTicket == 4L &&
                snap.LastAbandoned.Value.LastStage == "handshake" &&
+               Approx(snap.LastAbandoned.Value.HandshakeMs, 10.0) &&
                snap.FormatSummary().Contains("spawnWait=") && snap.FormatSummary().Contains("lastAbandoned("),
             "Sample 2 and abandoned summary mismatch: " + snap.FormatSummary());
 
@@ -137,7 +139,7 @@ internal static class M9ClientTelemetryTests
                abandonedSpawnChoice.LastAbandoned.Value.JoinTicket == 6L &&
                abandonedSpawnChoice.LastAbandoned.Value.LastStage == "spawn_choice" &&
                Approx(abandonedSpawnChoice.LastAbandoned.Value.HandshakeMs, 20.0) &&
-               Approx(abandonedSpawnChoice.LastAbandoned.Value.BootstrapMs, 0.0) &&
+               Approx(abandonedSpawnChoice.LastAbandoned.Value.BootstrapMs, 20.0) &&
                Approx(abandonedSpawnChoice.LastAbandoned.Value.SpawnWaitMs, 300010.0) &&
                Approx(abandonedSpawnChoice.LastAbandoned.Value.TotalMs, 300050.0),
             "Abandoned join on retried spawn picker must report spawn_choice stage and accumulated SpawnWaitMs: " + abandonedSpawnChoice.FormatSummary());
@@ -159,6 +161,7 @@ internal static class M9ClientTelemetryTests
                Approx(abandonedCatchup.LastAbandoned.Value.BootstrapMs, 30.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.SpawnWaitMs, 15.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.SceneLoadMs, 100.0) &&
+               Approx(abandonedCatchup.LastAbandoned.Value.CatchUpMs, 40.0) &&
                Approx(abandonedCatchup.LastAbandoned.Value.TotalMs, 205.0),
             "Abandoned join during catchup must report catchup stage and completed prior stages: " + abandonedCatchup.FormatSummary());
         Assert(abandonedCatchup.PublishedCount == 3 && abandonedCatchup.AbandonedCount == 4,
